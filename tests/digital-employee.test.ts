@@ -46,6 +46,13 @@ import {
   describeRunningFor,
   ROUTER_SYSTEM_PROMPT,
   parseMentions,
+  capRouterRoster,
+  ROUTER_MAX_ROSTER,
+  resolveNoMentionDispatch,
+  formatNoMentionReceipt,
+  isDeicticStatusQuery,
+  pickDeicticTask,
+  formatDeicticTaskStatus,
   DEFAULT_EMPLOYEE_MODULE_SETTINGS,
   parseEmployeeModuleSettings,
 } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
@@ -317,16 +324,20 @@ test('TC-172 句首裸称呼优先于引用（2026-11-08 用户口径：@ > 句�
   if (v2.kind === 'quote') assert.equal(v2.targets[0].employeeId, 'e_xiaoli')
 })
 
-test('TC-171 状态类短句不派活；严格模式关闭时走 status 分支', () => {
+test('TC-171 状态类短句不派活；严格模式也一律由助理直答（2026-11-09）', () => {
   // 明确命中的状态句（忙不忙）→ true；祈使句（帮我整理进度表）→ false
   assert.equal(isStatusQuery('你们现在忙不忙'), true)
   assert.equal(isStatusQuery('帮我整理一下项目进度表'), false)
-  // 严格模式关闭时，命中状态句走 status 分支
+  // 2026-11-09：状态类不再受 strictMode 影响，两种模式都走 status
   const v = resolveL0({ text: '你们现在忙不忙', mentions: [], quotes: [], roster: rosterAll, strict: false })
   assert.equal(v.kind, 'status')
-  // 严格模式开 → 交 router
   const vStrict = resolveL0({ text: '你们现在忙不忙', mentions: [], quotes: [], roster: rosterAll, strict: true })
-  assert.equal(vStrict.kind, 'router')
+  assert.equal(vStrict.kind, 'status')
+  // 交付物名词不再参与祈使排除：「那个报表好了吗」是状态类，不是派活
+  assert.equal(isStatusQuery('上面说的那个报表好了吗'), true)
+  assert.equal(looksLikeTask('上面说的那个报表好了吗'), false)
+  const vReport = resolveL0({ text: '上面说的那个报表好了吗', mentions: [], quotes: [], roster: rosterAll, strict: false })
+  assert.equal(vReport.kind, 'status')
 })
 
 test('TC-171[澄清] 文档真实诉求=「不惊动员工/不建任务」：「在吗」由寒暄层判噪声（非 status 标签，但行为正确）', () => {
@@ -358,18 +369,103 @@ test('TC-173 Router 提示词带忙闲标记；不抢运行中沙箱（只标注
   assert.match(prompt, /不要默认判给它/)
 })
 
-test('TC-174 判不出归属 → 明说 + 手动转交，绝不静默给 Lead', () => {
+// 2026-11-09 口径变更：Router 降为「管家不可用 / 投喂失败」时的兜底，
+// 判不出归属仍明说 + 手动转交（此时不重复转管家，因为管家已确认接不上）。
+test('TC-174 兜底判不出归属 → 明说 + 手动转交，不重复转管家', () => {
   const hint = formatNoOwnerHint(['小丽', '小东'])
   assert.match(hint, /没有明确负责人/)
-  assert.doesNotMatch(hint, /已转交.*管家.*处理/) // 不静默派给 Lead
+  assert.doesNotMatch(hint, /已转交.*管家.*处理/) // 不静默派给管家
   assert.match(ROUTER_SYSTEM_PROMPT, /不确定时必须输出 none/)
-  // 模型输出 lead → 折成 none（旧提示词产物，不能静默转管家）
+  // 模型输出 lead → 折成 none（旧提示词产物，不做一次错误派发）
   const r = parseRouterVerdict('{"target":"lead"}', rosterAll)
   assert.equal(r?.kind, 'none')
   const rNone = parseRouterVerdict('{"target":"none"}', rosterAll)
   assert.equal(rNone?.kind, 'none')
   const rEmp = parseRouterVerdict('```json\n{"target":"e_xiaodong"}\n```', rosterAll)
   assert.equal(rEmp?.kind, 'employee')
+})
+
+// 2026-11-09 TC-111 实跑守护：roster 默认含全库在职员工（实测 167 人），
+// 名字全拼进回执会超过聊天消息 2000 字上限 → say() 写库失败 → 群里彻底静默。
+test('TC-174b 大 roster 时未派发回执不超聊天消息上限', () => {
+  const names = Array.from({ length: 167 }, (_, i) => `员工${i}`)
+  const hint = formatNoOwnerHint(names)
+  assert.ok(hint.length < 2000, `回执超长：${hint.length} 字`)
+  assert.match(hint, /没有明确负责人/)
+  assert.match(hint, /等 167 人/)
+  assert.match(hint, /「员工0」/)
+  assert.doesNotMatch(hint, /「员工100」/)
+})
+
+// 2026-11-09 定版：L0 全未命中时「反馈与派发解耦」的分流矩阵。
+// 非任务类（在不在/收到/好）在非严格模式下助理即时回执后终止，零唤醒；
+// 严格模式下助理回执后仍立即唤醒管家（一切无 @ 消息都交管家参与）。
+test('TC-174c 无 @ 消息分流：寒暄零唤醒 / 严格模式唤醒管家 / 派活走管家主路径', () => {
+  assert.equal(looksLikeTask('在不在'), false)
+  assert.equal(looksLikeTask('收到，谢谢'), false)
+  assert.equal(looksLikeTask('帮我整理一下会议纪要'), true)
+
+  const casual = resolveNoMentionDispatch({ isTask: false, isCasual: true, strictMode: false })
+  assert.deepEqual(casual, { kind: 'casual', wakeLead: false })
+  assert.match(formatNoMentionReceipt(casual), /不打扰大家/)
+
+  const casualStrict = resolveNoMentionDispatch({ isTask: false, isCasual: true, strictMode: true })
+  assert.deepEqual(casualStrict, { kind: 'casual', wakeLead: true })
+  assert.match(formatNoMentionReceipt(casualStrict), /已同步给团队管家/)
+
+  const task = resolveNoMentionDispatch({ isTask: true, isCasual: false, strictMode: false })
+  assert.deepEqual(task, { kind: 'task' })
+  assert.match(formatNoMentionReceipt(task), /交给团队管家拆活分派/)
+  assert.match(formatNoMentionReceipt(task), /排队接上/)
+
+  // 严格模式不改变派活类消息的决策（仍走主路径，不额外跑 Router）
+  assert.deepEqual(resolveNoMentionDispatch({ isTask: true, isCasual: false, strictMode: true }), { kind: 'task' })
+})
+
+// 2026-11-09：全库 roster（168 人）不能整份塞进 Router 提示词。
+test('TC-174d Router 候选名单截断到 20 人，提示词标注省略数', () => {
+  const big = Array.from({ length: 168 }, (_, i) => ({ id: `e_${i}`, name: `员工${i}`, role: '专员' }))
+  const capped = capRouterRoster(big)
+  assert.equal(capped.length, ROUTER_MAX_ROSTER)
+  assert.equal(capped[0].id, 'e_0') // 团队成员在 roster 里排在前面 → 优先保留
+  const prompt = buildRouterPrompt(big, '整理这周会议纪要', '管家', new Set())
+  assert.match(prompt, /名单共 168 人/)
+  assert.match(prompt, /只列前 20 位/)
+  assert.doesNotMatch(prompt, /员工100/) // 第 101 人不能出现在提示词里
+  // 小名单不截断、不加省略说明
+  assert.equal(capRouterRoster(rosterAll).length, rosterAll.length)
+  assert.doesNotMatch(buildRouterPrompt(rosterAll, '整理一下', null), /名单共/)
+})
+
+// 2026-11-09：「上面那个任务怎么样了」要定位到那条任务，而不是笼统报「当前谁在跑」。
+test('TC-174e 指代式状态追问：判据 + 任务挑选 + 助理回执', () => {
+  // 判据：必须同时是状态问句且带指代词
+  assert.equal(isDeicticStatusQuery('上面那个任务怎么样了？'), true)
+  assert.equal(isDeicticStatusQuery('那个活儿进度如何'), true)
+  assert.equal(isDeicticStatusQuery('进度怎么样了'), false) // 无指代词 → 常规状态应答
+  assert.equal(isDeicticStatusQuery('上面那个任务帮我跟一下'), false) // 派活，不是问状态
+  assert.equal(isDeicticStatusQuery('那个报表在哪'), false) // 不是状态问句
+
+  const ref = (id: string, status: string, updatedAt: number, note: string | null = null) => ({
+    id, title: `任务${id}`, status, ownerId: 'e_xiaodong', updatedAt, checkpointNote: note,
+  })
+  // 进行中优先于已完成；同档按 updatedAt 倒序
+  const picked = pickDeicticTask([
+    ref('old-done', 'completed', 900, '已交付'),
+    ref('old-live', 'in_progress', 100, '做了一半'),
+    ref('new-live', 'in_progress', 300, '正在收尾'),
+  ])
+  assert.equal(picked?.id, 'new-live')
+  assert.equal(pickDeicticTask([]), null)
+
+  const text = formatDeicticTaskStatus(picked!, '小东')
+  assert.match(text, /任务new-live/)
+  assert.match(text, /进行中/)
+  assert.match(text, /负责人「小东」/)
+  assert.match(text, /最近进展：正在收尾/)
+  assert.match(formatDeicticTaskStatus(ref('x', 'pending', 1), null), /待开工/)
+  assert.match(formatDeicticTaskStatus(ref('x', 'pending', 1), null), /尚未指派负责人/)
+  assert.match(formatDeicticTaskStatus(ref('x', 'pending', 1), null), /暂无进展记录/)
 })
 
 test('TC-175 一条消息 @ 多员工 → 拦下（多目标文案）', () => {

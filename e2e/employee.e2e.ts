@@ -467,10 +467,24 @@ test('TC-133 侧栏「正在回复中 / 未查看消息」标记与任务板角�
   await openEmployeeChat(page, emp)
 
   // 唤醒：真人发一条消息。⚠️ sessionActivityStore 的 sessionRowRunning / sessionRowUnread
-  // **都先判 isActive** —— 当前正看着的会话两种标记都豁免，所以发完必须立刻切到别的员工，
+  // **都先判 isActive** —— 当前正看着的会话两种标记都豁免，所以发完必须切到别的员工，
   // 让目标会话变成「非当前」，才能看到 running 或回复完成后的「未查看消息」。
-  await chatComposer(page).fill('你好，自报一下你是谁')
+  const text = '你好，自报一下你是谁'
+  // ⚠️ `chatOpen` 是异步的：`ChatPanel` 在 chatSession===null 时把 `sendDisabled` 置 true，
+  //    `ChatComposer` 的 Enter 分支判 canSend 后才发。抢在会话就绪前 fill+Enter 会被静默吞掉
+  //    （草稿留在输入框、DSH 里零 turn），侧栏自然永远没有标记。
+  //    注意 `sendDisabled = chatSession===null || !hasPayload`：草稿为空时按钮本来就 disabled，
+  //    所以必须**先填文本**，再等按钮 enabled —— 这时它只反映 chatOpen 是否就绪。
+  await chatComposer(page).fill(text)
+  const sendBtn = page.getByRole('button', { name: '发送' })
+  await expect(sendBtn, '单聊会话（chatOpen）迟迟没就绪').toBeEnabled({ timeout: 30_000 })
   await chatComposer(page).press('Enter')
+  // 草稿被清空 = 发送已被受理（比等气泡更快、更确定）
+  await expect(chatComposer(page), '按 Enter 后草稿没清空，消息未被受理').toHaveValue('', { timeout: 30_000 })
+  await expect(
+    page.getByText(/准备中|正在回复|回复中/).first(),
+    '员工没有被唤醒（没有「回复中」占位）',
+  ).toBeVisible({ timeout: 120_000 })
   await openEmployeeChat(page, other)
   const row = employeeRow(page, displayName(emp))
   await expect(row.locator('[aria-label="正在回复中"], [aria-label="未查看消息"]').first()).toBeVisible({

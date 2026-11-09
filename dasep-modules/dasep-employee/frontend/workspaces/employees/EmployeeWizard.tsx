@@ -163,7 +163,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
   // 长期记忆开关（2026-11-01）：数字员工类**默认开**；关闭后装配链不再注入 SELF.md / TEAM.md。
   const [wLongTerm, setWLongTerm] = useState(editEmp?.longTermMemory ?? true)
   // 群聊 Router（2026-11-03）：本员工当 Lead/助理时判定「这句话该谁接」用的便宜模型
-  // （空串 = 跟随全局默认）；严格模式 = 状态类消息也交模型判定（默认关，L0 正则直答）。
+  // （空串 = 跟随全局默认）；严格模式 = 助理即时回执后非任务类也交团队管家参与（默认关），状态类仍由助理直答；Router 只在管家不可用时兜底。
 
   const [wStatus, setWStatus] = useState<'active' | 'disabled'>(editEmp?.status ?? 'active')
   // 头像 id（头像目录键；编辑预填；新建默认空串 = 不指定 ⇒ 提交时随机取一个，2026-11-03）。

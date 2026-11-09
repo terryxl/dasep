@@ -1,15 +1,25 @@
 /**
  * 群聊 Router —— L0 判定链（纯函数，零 IO）。
  *
- * 口径（2026-11-07 用户确认，对齐 grokbot 的显式寻址）：
+ * 角色边界（2026-11-09 用户定版）：
+ *   · **管家（Lead）** = 业务执行链的管理者：任务拆分、分配、监督、审批、授权、与数字员工讨论；
+ *   · **助理**         = 零模型确定性层：即时反馈、任务提醒、当前任务状态、系统回执；
+ *   · **Router L1**    = 不是角色，只是「管家不可用 / 投喂失败」时借用的一次极简归属判定。
  *
- *   判定顺序（先命中先赢，绝不并列；2026-11-08 用户定版）：
+ * 判定顺序（先命中先赢，绝不并列）：
  *     ① 显式 `@`（可多个 → 拦截，不拆分）—— 人当场敲下的指派，意图最强
- *     ② 裸称呼（句首直接喊名字/昵称，等价 @；2026-11-08 升到引用之上：
- *        「引用了 A 的消息、但句首喊的是 B」→ 派 B，引用只是上下文）
+ *     ② 裸称呼（句首直接喊名字/昵称，等价 @；「引用了 A、句首喊 B」→ 派 B）
  *     ③ 引用回复（无任何点名时才生效；引用谁就回谁）
- *     ④ 状态类（进度/还在/忙/好了吗…）：严格模式关闭时由**助理直答**，不惊动任何员工
- *     ⑤ Router L1（极简模型判归属）：以上都没命中、且**像在派活**时才用
+ *     ④ 状态类（进度/还在/忙/好了吗…）：**一律由助理直答**（职责划分，严格模式也不例外）；
+ *        带「上面/那个/刚才」的指代式追问由 `isDeicticStatusQuery` + `pickDeicticTask`
+ *        定位那条具体任务，不再笼统报「当前谁在跑」
+ *     ⑤ L0 全未命中 → 交 `resolveNoMentionDispatch`：
+ *        非任务类（寒暄/附和/「在不在」）→ 助理即时回执后终止，非严格模式零唤醒；
+ *        像派活 / 严格模式 → 助理即时回执 + 立即投喂管家；
+ *        仅管家不可用或投喂失败时才回落到 Router L1 判归属。
+ *
+ * ⚠️ **反馈与派发解耦**：助理回执在消息落库瞬间发出，不等任何模型调用；
+ *    一次消息只走一条派发链（主路径成功绝不重复跑 Router）。
  *
  * 本文件只做**确定性文本判定**（正则 / 名单匹配 / 目标解析），
  * 不碰存储、不发消息、不调模型 —— 便于单测与「同一句话在哪里判都一致」。
@@ -42,7 +52,7 @@ export type L0Verdict =
     | { kind: 'quote'; targets: Array<{ employeeId: string; name: string }> }
     /** 状态类消息（进度/还在/忙/怎么样了…）。 */
     | { kind: 'status' }
-    /** L0 判不出来 → 交 L1（或 Lead 兜底）。 */
+    /** L0 判不出来 → 交「助理即时回执 + 投喂管家」，Router 仅在管家不可用时兜底。 */
     | { kind: 'router' }
 
 /** 状态类消息正则（L0，严格模式关闭时启用）。
@@ -70,9 +80,13 @@ const STATUS_QUERY_RE = new RegExp(
 
 /**
  * 祈使 / 委托语气排除（「帮我做一份进度表」「把进度整理下发我」不是问进度，是在派活）。
- * 宁可漏判（交给 L1）也不能误判 —— 误判 = 需求被当成寒暄吞掉。
+ * 宁可漏判（交给下游分流）也不能误判 —— 误判 = 需求被当成寒暄吞掉。
+ *
+ * ⚠️ 这里**只放动词短语，不放交付物名词**（2026-11-09）：曾把「报表 / 表格」也列进来，
+ * 结果「那个报表好了吗」被排除出状态类，又被 `TASK_VERB_RE` 判成派活 → 唤管家。
+ * 「帮我整理报表」靠「帮我 / 整理」照样能排除，不需要靠名词。
  */
-const IMPERATIVE_RE = /(帮我|帮忙|给我|做一|整理|汇总|统计|写一|生成|安排|准备|出一|搞一|处理一下|跟进一下|发我|发一下|同步一下|报表|表格)/u
+const IMPERATIVE_RE = /(帮我|帮忙|给我|做一|整理|汇总|统计|写一|生成|安排|准备|出一|搞一|处理一下|跟进一下|发我|发一下|同步一下)/u
 
 /**
  * 状态类消息判定（L0）。
@@ -130,13 +144,15 @@ export function resolveQuoteTargets(
 }
 
 /**
- * 「像不像在派活」判定（L1 触发前提之一）。
+ * 「像不像在派活」判定（L0 全未命中后的分流依据）。
  *
- * 为什么必须先判：Router 每次判定都要烧一次模型调用。群里大量消息是寒暄/讨论/附和
- * （「好」「收到」「那明天再说」），这些交给 Lead 参与讨论就行，没必要问模型归属。
- * 只有**带委托/动作语义**的话才值得花一次极简调用。
+ * 为什么必须先判：群里大量消息是寒暄/附和/闲聊（「在不在」「好」「收到」），
+ * 这些**不该唤醒任何人**——助理即时回执一条就结束。只有带委托/动作语义的话
+ * 才值得进「投喂管家」这条业务执行链。
  *
- * 判定偏保守（宁可漏判 → 退回 Lead 旧行为，也不误判把闲聊塞给某个人）。
+ * 判定偏宽（2026-11-09）：漏判的代价是「任务零唤醒、无声丢失」，误判的代价只是
+ * 多唤醒一次管家（有人接、可追问）。所以宁可误判也不能漏判；真拿不准交给管家判断，
+ * 别在正则层替它把活吞掉。这与 11-08「不像派活 → 交 Lead 讨论」时代的保守方向相反。
  */
 const TASK_VERB_RE =
     /(帮我|帮忙|麻烦|请你?|给我|做个|做一个|做一|整理|汇总|统计|写一|写个|生成|安排|准备|导出|分析|调研|查一下|查下|核对|跟进|处理一下|处理下|修复|优化|实现|部署|测试一下|翻译|总结|画个|画一|设计|计算|对比|出一|搞一|拉个|建个|发我|发一下|同步一下|更新一下|更新下|补充|拆分|排期|报价|方案|报表|表格|文档|ppt|PPT|落地|上线|复盘)/u
@@ -148,6 +164,109 @@ export function looksLikeTask(text: string): boolean {
     return TASK_VERB_RE.test(t)
 }
 
+// ---------------------------------------------------------------------------
+// 指代式状态追问（2026-11-09）：「上面那个任务怎么样了」要报那条任务，不是「当前谁在跑」
+// ---------------------------------------------------------------------------
+
+/** 指代线索：真人回指聊天记录里刚说过 / 刚派过的那件事。 */
+const DEICTIC_RE = /(上面|上一条|刚才|刚刚|之前|先前|那个|这(?:个|件|条)|上一(?:个|件|条)|前面)/u
+
+/**
+ * 是否「指代式状态追问」。
+ *
+ * 必须同时是状态问句（`isStatusQuery`）且带指代词：
+ * 「那个报表在哪」不是状态问句（交给任务/寒暄分流）；「上面那个任务帮我跟一下」
+ * 有祈使动词，已被 `isStatusQuery` 排除 —— 那是派活，不该由助理答状态。
+ */
+export function isDeicticStatusQuery(text: string): boolean {
+    const t = typeof text === 'string' ? text.trim() : ''
+    if (t === '') return false
+    return isStatusQuery(t) && DEICTIC_RE.test(t)
+}
+
+/** 状态应答能报的最小任务视图（domain 层零依赖，由调用方从 TeamTask 映射）。 */
+export interface TaskStatusRef {
+    id: string
+    title: string
+    status: string
+    ownerId: string | null
+    /** 最近一次写操作时刻（ms epoch），用于「最近那条」排序。 */
+    updatedAt: number
+    checkpointNote: string | null
+}
+
+/** 状态优先级：进行中 > 待办 > 已完成 > 已作废；同档按 updatedAt 倒序。 */
+function taskRecencyRank(status: string): number {
+    if (status === 'in_progress') return 0
+    if (status === 'pending') return 1
+    if (status === 'completed') return 2
+    return 3
+}
+
+/**
+ * 挑「最可能被指代的那一条」任务。
+ *
+ * 不猜标题关键词（真人说「那个」时并不会复述标题），也不查聊天记录：
+ * 稳定可预期的规则是「进行中的优先，其次最近动过的那条」。
+ */
+export function pickDeicticTask(tasks: readonly TaskStatusRef[]): TaskStatusRef | null {
+    if (tasks.length === 0) return null
+    return [...tasks].sort(
+        (a, b) => taskRecencyRank(a.status) - taskRecencyRank(b.status) || b.updatedAt - a.updatedAt,
+    )[0] ?? null
+}
+
+/** 指代式状态回执（零模型、助理口吻；措辞不假装 100% 确定是哪条）。 */
+export function formatDeicticTaskStatus(task: TaskStatusRef, ownerName: string | null): string {
+    const state = task.status === 'in_progress' ? '进行中'
+        : task.status === 'pending' ? '待开工'
+        : task.status === 'completed' ? '已完成'
+        : '已取消 / 已终止'
+    const owner = ownerName === null ? '尚未指派负责人' : `负责人「${ownerName}」`
+    const progress = task.checkpointNote === null || task.checkpointNote.trim() === ''
+        ? '暂无进展记录'
+        : `最近进展：${task.checkpointNote.trim()}`
+    return `你问的应该是「${task.title}」：${state}，${owner}；${progress}。要问别的任务，请直接说标题或 @ 负责人。`
+}
+
+// ---------------------------------------------------------------------------
+// L0 全未命中（无 @ / 无引用 / 无句首昵称）时的分流决策（2026-11-09 用户定版）
+// ---------------------------------------------------------------------------
+
+/**
+ * 无 @ 消息的派发决策（纯函数，口径可单测）。
+ * 调用方把「是不是寒暄」「是不是任务」「严格模式」算好传进来：
+ *
+ *   · `task`   → 助理即时回执 + 主路径投喂管家（管家忙由 mailbox steer/queue 追加，任务不丢）；
+ *   · `casual` → 助理即时回执后终止：非严格模式**零唤醒**（不叫管家、不叫员工、不跑 Router）；
+ *                严格模式仍立即唤醒管家（「一切无 @ 消息都交管家参与」，但不牺牲即时反馈）。
+ *
+ * ⚠️ 寒暄判定不在这里做：`isAcknowledgement` 来自 ticket-assessor（不进 domain barrel），
+ *    由后端调用方传入 `isCasual`，避免前端 tsc 被 ticket-core 牵连。
+ */
+export type NoMentionDispatch =
+    | { kind: 'task' }
+    | { kind: 'casual'; wakeLead: boolean }
+
+export function resolveNoMentionDispatch(input: {
+    isTask: boolean
+    isCasual: boolean
+    strictMode: boolean
+}): NoMentionDispatch {
+    if (input.isTask && !input.isCasual) return { kind: 'task' }
+    return { kind: 'casual', wakeLead: input.strictMode }
+}
+
+/** 助理即时回执文案（零模型，消息落库瞬间发出，不等投喂 / 不等 Router）。 */
+export function formatNoMentionReceipt(dispatch: NoMentionDispatch): string {
+    if (dispatch.kind === 'task') {
+        return '已收到，正在交给团队管家拆活分派；管家正在执行任务时这条会排队接上，不会丢。'
+    }
+    return dispatch.wakeLead
+        ? '已收到，这句话不用派活；已同步给团队管家。'
+        : '已收到，这句没检测到要派的活儿，就不打扰大家了。有事直接说，或 @ 指定员工。'
+}
+
 /**
  * L0 判定链（纯函数）。
  *
@@ -156,8 +275,9 @@ export function looksLikeTask(text: string): boolean {
  *   ② **裸称呼**（句首喊名字/昵称）→ 等价点名；2026-11-08 升到引用之上：
  *      引用 A 又句首喊 B = 派 B（@ / 句首称呼都是人当场敲的指派，引用只是上下文）
  *   ③ **引用**命中花名册 → 按引用对象续轮（仅在无任何点名时生效）
- *   ④ **状态类**（严格模式关闭时）→ 助理直答
- *   ⑤ 都不中 → L1 Router
+ *   ④ **状态类** → 一律由助理直答（2026-11-09：严格模式也不跳过，见下）
+ *   ⑤ 都不中 → 返回 `router`，由调用方走「助理即时回执 + 投喂管家」；
+ *      Router 只在管家不可用 / 投喂失败时兜底（2026-11-09 定版）
  *
  * 为什么 @ / 句首称呼最高（用户口径 2026-11-07/11-08）：它们是**人当场敲下的明确指派**，
  * 动作意图最强；引用只是「在说哪句话」的上下文。若让引用盖过点名，等于把人手上刚敲的
@@ -167,7 +287,9 @@ export function looksLikeTask(text: string): boolean {
  * @param mentions  已由 `parseMentions` 解析出的点名（`explicit` 区分显式 @ 与裸称呼）
  * @param quotes    引用块
  * @param roster    花名册
- * @param strict    严格模式（true = 跳过「状态类直答」这一步，交 L1）
+ * @param strict    严格模式（保留签名兼容；2026-11-09 起 L0 **不再区分**模式 ——
+ *                  状态类一律由助理直答，严格模式只在 `resolveNoMentionDispatch` 里
+ *                  决定「寒暄要不要交管家」）
  */
 export function resolveL0(input: {
     text: string
@@ -176,7 +298,7 @@ export function resolveL0(input: {
     roster: readonly RouteRosterEntry[]
     strict: boolean
 }): L0Verdict {
-    const { text, mentions, quotes, roster, strict } = input
+    const { text, mentions, quotes, roster } = input
     const explicitHits = mentions.filter((m) => m.explicit === true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
     const bareHits = mentions.filter((m) => m.explicit !== true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
     // ① 显式 @ 最高优先（用户口径「@ > 一切」）：@ 是人当场做的指派。
@@ -194,8 +316,10 @@ export function resolveL0(input: {
     // ③ 引用回复（无任何点名时才生效）：引用谁就回谁 —— 对那条回答的追问。
     const quoted = resolveQuoteTargets(quotes, roster)
     if (quoted.length > 0) return { kind: 'quote', targets: quoted }
-    // ④ 状态类：严格模式关闭时由助理直答（严格模式打开 = 交给 L1 判）
-    if (!strict && isStatusQuery(text)) return { kind: 'status' }
+    // ④ 状态类：**一律由助理直答**（职责划分：助理负责「当前任务状态」）。
+    //    2026-11-09 之前这里是 `!strict && ...`，严格模式下会把「@小丽 进度怎么样了」
+    //    变成派活给小丽；现在严格模式只决定寒暄要不要交管家，不碰状态类。
+    if (isStatusQuery(text)) return { kind: 'status' }
     // ⑤ 判不出来
     return { kind: 'router' }
 }
@@ -207,16 +331,26 @@ export function formatMultiTargetHint(names: readonly string[]): string {
 }
 
 /**
- * 「没有明确负责人」回执（Router 判不出 / 判为 none）。
+ * 「没有明确负责人」回执（Router 兜底判不出 / 判为 none）。
  *
- * ⚠️ 红线：**绝不静默转给管家派活** —— 用户必须看见「这条没派下去、下一步做什么」，
- * 所以这里明确给两个动作（@ 某人 / @ 管家拆活）。
+ * 2026-11-09：这条回执只出现在「管家已确认不可用 / 投喂失败」之后的兜底分支，
+ * 所以不再重复投喂管家；用户必须看见「这条没派下去、下一步做什么」，
+ * 明确给两个动作（@ 某人 / @ 管家拆活）。
  */
+/**
+ * 回执里最多列几个候选名。
+ *
+ * roster 默认是「团队成员 ∪ 全库在职员工」（`intentRosterMode=team-and-all`），实测库里
+ * 167 名在职员工时把名字全拼进提示会超过聊天消息 2000 字上限，`say()` 写库抛错
+ * → 群里连一条「未派发」回执都没有，用户只看到自己的消息（2026-11-09 实跑 TC-111）。
+ */
+const NO_OWNER_HINT_MAX_NAMES = 8
+
 export function formatNoOwnerHint(names?: readonly string[]): string {
-    const tail =
-        names !== undefined && names.length > 0
-            ? `（当前成员：${names.map((n) => `「${n}」`).join('、')}）`
-            : ''
+    const list = names ?? []
+    const shown = list.slice(0, NO_OWNER_HINT_MAX_NAMES).map((n) => `「${n}」`).join('、')
+    const overflow = list.length > NO_OWNER_HINT_MAX_NAMES ? ` 等 ${list.length} 人` : ''
+    const tail = list.length > 0 ? `（当前可选成员：${shown}${overflow}）` : ''
     return `这条消息没有明确负责人，本次未派发${tail}。需要谁来做，请直接 @ 他；也可以 @ 管家 让管家拆活。`
 }
 
@@ -251,7 +385,7 @@ export function extractUnavailableOriginal(receipt: string): string {
 // L1（Router 模型）的输出解析 —— 纯函数，便于对模型胡说八道做防御
 // ---------------------------------------------------------------------------
 
-/** L1 判定结果（`none` = 判不出唯一负责人 → 群里提示，**绝不静默转管家**）。 */
+/** L1 判定结果（`none` = 兜底时仍判不出唯一负责人 → 助理回执请真人显式 @）。 */
 export type RouterVerdict =
     | { kind: 'employee'; employeeId: string; name: string }
     | { kind: 'none' }
@@ -260,8 +394,8 @@ export type RouterVerdict =
 /**
  * Router 系统提示词（短、硬、只要 JSON）。
  *
- * 关键改动（2026-11-03 红线）：**去掉「不确定就给 lead」**——那是「静默转管家」，
- * 违反用户核心规则。判不出来一律 none，由群里回执请用户显式 @。
+ * 2026-11-09：只在「管家不可用 / 投喂失败」的兜底路径上用，不再承担主路径。
+ * 仍保留「不确定就 none」：兜底时宁可让真人 @ 一次，也不要猜错人把活派歪。
  */
 export const ROUTER_SYSTEM_PROMPT = [
     '你是群聊消息路由器。根据成员名单判断「这条消息该由谁处理」，只输出一行 JSON。',
@@ -272,6 +406,24 @@ export const ROUTER_SYSTEM_PROMPT = [
     '不确定时必须输出 none，不要猜、不要默认给某个人。',
     '不要输出解释、不要输出 Markdown、不要多余字段。',
 ].join('\n')
+
+/**
+ * L1 候选名单上限。
+ *
+ * roster 默认 = 团队成员 ∪ 全库在职员工（`intentRosterMode=team-and-all`），实测 168 人。
+ * 全量拼进提示词既触发 20s 超时、又让推理模型判不准（2026-11-09 TC-111 实证）。
+ * 调用方构造 roster 时成员在前、群外员工在后，`slice` 天然保证「本群成员优先」。
+ */
+export const ROUTER_MAX_ROSTER = 20
+
+/**
+ * 截断 L1 候选名单。返回值必须**同时**用于拼提示词与解析模型输出：
+ * 模型看不见的人不会被判为负责人（解析时找不到 id → null → 提示显式 @）。
+ */
+export function capRouterRoster<T extends RouteRosterEntry>(roster: readonly T[]): T[] {
+    if (roster.length <= ROUTER_MAX_ROSTER) return [...roster]
+    return roster.slice(0, ROUTER_MAX_ROSTER)
+}
 
 /**
  * 拼 L1 用户提示词（成员名单 + 忙闲 + 消息原文，截断防超长）。
@@ -285,7 +437,10 @@ export function buildRouterPrompt(
     leadName?: string | null,
     busyIds?: ReadonlySet<string>,
 ): string {
-    const lines = roster.map((r) => {
+    // 防御性截断：调用方（team-chat-router-service）已 cap 过一次，这里再兜一层，
+    // 保证任何调用路径都不会把上百人的名单塞进模型输入。
+    const capped = capRouterRoster(roster)
+    const lines = capped.map((r) => {
         const nick = (r.nickname ?? '').trim()
         const role = (r.role ?? '').trim()
         const parts = [`- id: ${r.id}`, `名字: ${r.name}`]
@@ -294,9 +449,13 @@ export function buildRouterPrompt(
         parts.push(busyIds?.has(r.id) === true ? '当前: 正在执行任务' : '当前: 空闲')
         return parts.join('，')
     })
+    const omitted = roster.length - capped.length
+    const omittedLine = omitted > 0
+        ? `\n（名单共 ${roster.length} 人，这里只列前 ${capped.length} 位；只能从上面列出的人里选。）`
+        : ''
     const leadLine = leadName !== undefined && leadName !== null && leadName !== '' ? `\n团队管家：${leadName}（仅供参考，不要默认判给它）` : ''
     const body = text.length > 800 ? `${text.slice(0, 800)}…` : text
-    return `成员名单：\n${lines.join('\n')}${leadLine}\n\n消息：\n${body}`
+    return `成员名单：\n${lines.join('\n')}${omittedLine}${leadLine}\n\n消息：\n${body}`
 }
 
 /**
@@ -319,8 +478,8 @@ export function parseRouterVerdict(raw: string, roster: readonly RouteRosterEntr
     const obj = parsed as Record<string, unknown>
     const target = typeof obj.target === 'string' ? obj.target.trim() : ''
     if (target === '') return null
-    // 'lead' 是旧版提示词的产物：语义上等于「判不出来」——按红线不能静默转管家，
-    // 一律折成 none 由群里提示。保底不把老模型的输出变成一次错误派发。
+    // 'lead' 是旧版提示词的产物：语义上等于「判不出来」——兜底路径上管家已确认不可用，
+    // 一律折成 none 由助理回执提示显式 @，保底不把老模型的输出变成一次错误派发。
     if (target === 'none' || target === 'lead') return { kind: 'none' }
     if (target === 'status') return { kind: 'status' }
     const hit = roster.find((r) => r.id === target)

@@ -136,9 +136,16 @@ function probeDefaultModel(config: unknown): { provider: string; model: string }
   const c = config as {
     llm?: { defaultProvider?: string; defaultModel?: string }
     'agent-default-model'?: { provider?: string; model?: string }
+    /** `settings/describe` 同款：namespaces 数组里 ns=agent-default-model 的 value。 */
+    namespaces?: Array<{ ns?: string; value?: { provider?: string; model?: string } }>
     'llm-pi-ai'?: { providers?: ProviderShape[] | Record<string, ProviderShape> }
   } | null
   if (!c) return { provider: '', model: '' }
+  // 与 `settings/describe` 一致的命名空间形状（前面服务直读全落空时的最后一层兜底）。
+  const ns = c.namespaces?.find((n) => n?.ns === 'agent-default-model')?.value
+  if (typeof ns?.provider === 'string' && ns.provider !== '' && typeof ns.model === 'string' && ns.model !== '') {
+    return { provider: ns.provider, model: ns.model }
+  }
   // 显式默认字段优先
   const llm = c.llm
   if (llm && typeof llm.defaultProvider === 'string' && typeof llm.defaultModel === 'string') {
@@ -171,14 +178,38 @@ function probeDefaultModel(config: unknown): { provider: string; model: string }
   return { provider: '', model: '' }
 }
 
-/** 解析默认 provider/model：env 覆盖 → DSH config 最佳努力 → 留空。 */
+/** 解析默认 provider/model：env 覆盖 → DSH `agentDefaultModel` 服务 → config 最佳努力 → 留空。 */
 function resolveDefaultModel(ctx: PluginContext): { provider: string; model: string } {
   const envProvider = process.env.DASEP_OFFICE_LLM_PROVIDER ?? ''
   const envModel = process.env.DASEP_OFFICE_LLM_MODEL ?? ''
   if (envProvider !== '' && envModel !== '') return { provider: envProvider, model: envModel }
+  // 2026-11-09 实跑：DSH 官方服务 `agentDefaultModel`（`@deepseek-ai/dsh-agent-default-model`
+  // 在 `super(ownerContext, 'agentDefaultModel')` 注册），`currentSelection()` 直接返回
+  // {provider, model}，正是 `settings/describe` 里 ns=agent-default-model 的 value。
+  // 旧实现去猜 `ctx.get('config')` 的对象形状（agent-default-model / llm-pi-ai.providers），
+  // 实测该 config 里根本没有这些键 → 默认模型恒为空 → generateText 抛「未配置默认模型」，
+  // 群聊 Router 与长期记忆蒸馏一起静默失效。
+  // 隔离域下 `ctx.get` 可能读不到 root 提供的服务（同 resolveLlmService 的四种读法），
+  // 逐个试：ctx.get → root.get → ctx 属性直读。注意 cordis 属性未 inject 会 throw，必须 try。
+  const reads: (() => unknown)[] = [
+    () => ctx.get?.('agentDefaultModel'),
+    () => ctx.root?.get?.('agentDefaultModel'),
+    () => (ctx as { agentDefaultModel?: unknown }).agentDefaultModel,
+  ]
+  for (const read of reads) {
+    try {
+      const adm = read() as { currentSelection?: () => { provider?: string; model?: string } } | undefined
+      const sel = adm?.currentSelection?.()
+      if (typeof sel?.provider === 'string' && sel.provider !== '' && typeof sel.model === 'string' && sel.model !== '') {
+        return { provider: sel.provider, model: sel.model }
+      }
+    } catch {
+      // 该策略不可用 —— 递进里的预期失败，静默试下一条。
+    }
+  }
   let config: unknown
   try {
-    config = ctx.get?.('config')
+    config = ctx.get?.('config') ?? ctx.root?.get?.('config')
   } catch {
     config = undefined
   }
@@ -226,10 +257,13 @@ export function apply(ctx?: PluginContext): void {
   if (ctx === undefined) return
   const c = ctx as { inject?: (deps: string[], cb: (scoped: PluginContext) => void) => void }
 
+  /** 缓存已解析到的 llm 服务：默认模型服务晚就绪时，第二次补配即使读不到 llm 也能重建完整 cfg。 */
+  let wiredLlm: LlmService | undefined
   /** 把 llm 服务喂给内容型工具（同时也供员工模块蒸馏 / 群聊 Router 用）；返回是否成功。 */
   const wireLlm = (scope: PluginContext): boolean => {
-    const llm = resolveLlmService(scope)
+    const llm = resolveLlmService(scope) ?? wiredLlm
     if (llm === undefined) return false
+    wiredLlm = llm
     const { provider, model } = resolveDefaultModel(scope)
     // ⚠️ 必须包一层箭头：DSH `LlmRuntime.stream` 内部走 `this.streamWithRegistration`，
     //    直接把方法解绑挂到 call 上会丢 this，调用时必崩。
@@ -262,6 +296,18 @@ export function apply(ctx?: PluginContext): void {
     log().warn('office tools: 未解析到 llm 服务，内容型工具（summary/write/translate/minutes）调用会报错', {
       where: `${WHERE.file}#apply`,
     })
+  }
+
+  // 默认模型服务可能比 llm 晚 provide：再挂一次懒注入，等 `agentDefaultModel` 就绪后用
+  // 完整默认模型重新 configureLlm（wireLlm 幂等，重复调用只是覆盖 cfg）。
+  // 少了这一拍，13:25 那次重启只注入了 llm、默认模型仍为空 → generateText 恒抛
+  // 「未配置默认模型」，群聊 Router 与长期记忆蒸馏一起静默失效。
+  if (typeof c.inject === 'function') {
+    try {
+      c.inject(['agentDefaultModel'], (scoped) => { wireLlm(scoped) })
+    } catch {
+      // 该 DSH 版本未注册此服务名 → 保留上面的 config 兜底结果，不阻断工具注册。
+    }
   }
 
   // 懒注入 tools：等服务就绪再注册；inject 不可用时兜底直读（DSH base 可能已 provide）。

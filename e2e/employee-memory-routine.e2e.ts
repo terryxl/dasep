@@ -90,7 +90,11 @@ test('TC-127 手动蒸馏写入作用域并返回 scopes', async ({ request }) =
   const result = await rpc<{ scopes: string[] }>(request, 'distillMemory', { employeeId: emp.id, text })
   expect(Array.isArray(result.scopes), 'distillMemory 没有返回 scopes 数组').toBe(true)
   expect(result.scopes.length, '蒸馏一条有效事实却零作用域写入').toBeGreaterThan(0)
-  for (const scope of result.scopes) expect(scope).toMatch(/^(employee|team|global):/)
+  // 契约对齐：`distillScopes()` 返回的是实际写入作用域的 scope.kind 裸值
+  // （employee / team / employee-team），不是 `kind:id` 命名空间串；用例文档 §15
+  // 也只要求「返回 { scopes } 标明写入了哪些作用域」。此前按 `^(...|global):` 断言
+  // 是测试自己臆造的格式，蒸馏成功返回 ["employee"] 反而被判失败。
+  for (const scope of result.scopes) expect(scope).toMatch(/^(employee|team|employee-team)$/)
 
   await disposeEmployee(request, emp.id)
 })

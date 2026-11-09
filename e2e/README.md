@@ -210,10 +210,13 @@ pnpm exec playwright show-trace test-results/<用例目录>/trace.zip
 
 ### 1. 断言已写好，只差模型（7 条，成本最低）
 
-> **2026-11-09 已实跑**：`E2E_WITH_MODEL=1` 下 **4 通过（TC-109/110/112/117）/ 3 失败（TC-111/127/133）**。
-> 前两条失败同源：`dasep-office-tools` 启动时未解析到 llm 服务 → 群聊 Router 与长期记忆蒸馏都拿不到 LLM
-> （已在 `dasep-desktop/host/dasep-office-tools.ts` 修好，**需重启 `pnpm dev:all` 才生效**）；
-> TC-133 是员工单聊活动标记不显示（群聊行正常），独立待查。逐条结论见
+> **2026-11-09 实跑结论（已更新）**：`E2E_WITH_MODEL=1` 下 **5 通过（TC-109/110/112/117/133）/ 2 待重启验证（TC-111/127）**，
+> 5 条回归日志 `artifacts/e2e-runs/model-final-5.log`（1.6m 全绿）。
+> TC-133 查明是**测试抢跑**：单聊 `chatOpen` 异步未就绪时 `sendDisabled=true`，Enter 被静默吞掉（DSH 里 `blank:true`、
+> `turn=0`）；修法是先填文本、等「发送」钮 enabled、按 Enter 后断言草稿清空，产品代码零改动。
+> TC-111/127 同源且已定位两层：`dasep-office-tools#apply()` 拿不到 `ctx.get('llm')`（第一轮已修，13:25 重启生效），
+> 但 `configureLlm` 的默认模型仍为空 → `generateText` 恒抛「未配置默认模型」（第二轮改读
+> `ctx.agentDefaultModel.currentSelection()`，**仍需再重启一次 `pnpm dev:all`**）。逐条结论见
 > `docs/dasep/digital-employee-test-case-result.zh.md` 文末。
 
 `test.skip(!WITH_MODEL, ...)` 共 7 处：`TC-109/110/111/112/117/127/133`（另 `TC-121～124` 是 `test.fixme`，

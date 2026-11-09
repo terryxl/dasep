@@ -64,22 +64,39 @@ export async function generateText(opts: GenerateOptions): Promise<string> {
   if (provider === '' || model === '') {
     throw new Error('未配置默认模型：请在模型设置中选用模型，或在调用参数里显式传 provider/model')
   }
-  const stream = cfg.call.stream({
-    provider,
-    model,
-    system,
-    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-    maxTokens,
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  let out = ''
-  let reasonKind: string | undefined
-  for await (const raw of stream) {
-    const chunk = raw as { type?: string; text?: unknown; reason?: { kind?: string } }
-    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') out += chunk.text
-    else if (chunk.type === 'finish') reasonKind = chunk.reason?.kind
+  const call = cfg.call
+
+  /** 收一次流，返回正文与 finish 原因。 */
+  const collect = async (tokens: number): Promise<{ text: string; reasonKind?: string }> => {
+    const stream = call.stream({
+      provider,
+      model,
+      system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      maxTokens: tokens,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    let out = ''
+    let reasonKind: string | undefined
+    for await (const raw of stream) {
+      const chunk = raw as { type?: string; text?: unknown; reason?: { kind?: string } }
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') out += chunk.text
+      else if (chunk.type === 'finish') reasonKind = chunk.reason?.kind
+    }
+    return { text: out.trim(), reasonKind }
   }
-  const text = out.trim()
+
+  let result = await collect(maxTokens)
+  // 2026-11-09：带推理过程的模型（实测 intern-s1）会把小预算全耗在 thinking 上，
+  // finish=max-tokens 却一个 text-delta 都没吐。Router L1 只给 200 token、意图判定只给
+  // 64 token，于是恒抛「模型生成失败（终止原因：max-tokens）」→ 群聊 Router 返回 null
+  // → 无 @ 消息判不出负责人。仅在「零正文且被截断」这个原本必失败的情形放大预算重试
+  // 一次（≥1024，实测蒸馏走 1024 能正常出正文），其余路径行为逐字不变。
+  if (result.reasonKind === 'max-tokens' && result.text === '') {
+    result = await collect(Math.max(1024, maxTokens * 8))
+  }
+
+  const { text, reasonKind } = result
   const truncated = reasonKind === 'max-tokens' && text !== ''
   if (reasonKind !== undefined && reasonKind !== 'stop' && !truncated) {
     throw new Error(`模型生成失败（终止原因：${reasonKind}）`)

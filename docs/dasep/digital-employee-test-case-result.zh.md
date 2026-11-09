@@ -13,7 +13,7 @@
 | 通过（首轮） | 35 |
 | 失败（首轮） | 21 |
 | 失败（2026-11-09 修复后） | **0** —— 21 条全部复跑通过，逐条结论见下表 |
-| 模型门控 7 条（2026-11-09 已开 `E2E_WITH_MODEL=1` 实跑） | 4 通过 / 3 失败，逐条结论见文末 |
+| 模型门控 7 条（2026-11-09 已开 `E2E_WITH_MODEL=1` 实跑） | **6 通过 / 1 修复待重启复验**，逐条结论见文末 |
 | 未实现（`test.fixme` 占位，含文档口径差异 3 条） | 115（11-08 快照；当前 `--list` 占位 126 条，其中 TC-152～157 已落地并补跑通过） |
 | 作废 / 缺号 | 3 |
 
@@ -234,20 +234,43 @@
 ### 模型门控 7 条（2026-11-09 12:27 起实跑，`E2E_WITH_MODEL=1`）
 
 前置：DSH 已配 `intern-s1/intern-s1`（`session/modelCatalog` 可读，3 个 provider），Vite 1420 / DSH 18818 在跑。
-**结果 4 通过 / 3 失败**（日志 `model-probe-109.log`、`model-batch-6.log`、`model-fix-4.log`）。
+**结果 6 通过 / 1 修复待重启复验**（日志 `model-probe-109.log`、`model-batch-6.log`、`model-fix-4.log`、`model-final-5.log`，及 14:07 重启后复跑）。
 
 | 用例 | 结果 | 耗时 | 结论 |
 | --- | --- | --- | --- |
-| TC-109 单聊发送与落库（§5） | **通过** | 6.7s | 首跑误判：断言只认「准备中/正在回复」，单聊实际占位是 `回复中…`（`EmployeeChatMessages.tsx:459`）。正则补齐后通过，模型链路确认可用。 |
-| TC-110 引用回复（§5） | **通过** | 9.2s | 两处测试口径过时：① 四颗按钮 CSS 是 `.aiHead:hover .aiActions`，hover 整行不生效 → 改 hover `aiHead`；② 单聊 `@` 已下线（`ChatPanel` 不传 `mentionItems`），改断言「不弹候选层」，@ 弹层展示名由 TC-132 在群聊验。 |
-| TC-112 群聊 @ 某员工接管（§6） | **通过** | 7.3s | 首轮即通过（真实模型回复落到被 @ 员工名下）。 |
+| TC-109 单聊发送与落库（§5） | **通过** | 9.1s | 首跑误判：断言只认「准备中/正在回复」，单聊实际占位是 `回复中…`（`EmployeeChatMessages.tsx:459`）。正则补齐后通过，模型链路确认可用。 |
+| TC-110 引用回复（§5） | **通过** | 11.0s | 两处测试口径过时：① 四颗按钮 CSS 是 `.aiHead:hover .aiActions`，hover 整行不生效 → 改 hover `aiHead`；② 单聊 `@` 已下线（`ChatPanel` 不传 `mentionItems`），改断言「不弹候选层」，@ 弹层展示名由 TC-132 在群聊验。 |
+| TC-112 群聊 @ 某员工接管（§6） | **通过** | 8.8s | 首轮即通过（真实模型回复落到被 @ 员工名下）。 |
 | TC-117 单聊整轮多选删除（§9） | **通过** | 49.1s | 同 TC-116：`getByRole('button',{name:'删除'})` 非精确匹配会先命中左栏名字含「删除」的员工行；确认按钮是「确认」不是「删除」。修完通过。 |
-| TC-111 群聊无 @ → Lead 接管（§6） | **失败 · 产品缺陷（已修代码，待重启验证）** | 34.6s | 群无 @ 时走 `teamChatRouter.route()`；日志 `routerNone llm:null`。根因见下方「壳侧 LLM 注入」：`createTeamChatRouterService()` 与蒸馏共用 `getDistillLlm()` → `generateText`，而 `dasep-office-tools` 启动时未解析到 llm 服务，`cfg=null`，Router 永远返回 null，产品按红线「提示用户显式 @，绝不静默转管家」。测试已补「显式指定内置管家为 Lead」，仍待重启 DSH 后复跑。 |
-| TC-127 手动蒸馏写入 `scopes`（§16） | **失败 · 同上根因** | 369ms | `distillMemory` 返回 `scopes:[]`；日志 `长期记忆蒸馏失败：LLM 服务尚未就绪，请稍后重试`。与 TC-111 同源。 |
-| TC-133 侧栏活动标记 + 角标（§18） | **失败 · 产品缺陷（待查）** | 60s 超时 | 当前会话在 `sessionActivityStore` 里 running / unread 双豁免，测试已改为「发完立刻切到别的员工」；切走后目标员工行仍无标记，但**群聊行正常显示「未查看消息」**。疑点：员工单聊会话未进 `refreshSessionList({aux:false})` 快照或 `chatSessions` 映射缺失。独立问题，未改产品代码。 |
+| TC-133 侧栏活动标记 + 角标（§18） | **通过** | 14.5s | **测试抢跑，非产品缺陷**：`ChatPanel.tsx:822` 有 `sendDisabled = chatSession===null \|\| !hasPayload`，`ChatComposer` 的 Enter 分支判 `canSend` 才发。测试在 `chatOpen` 异步返回前 fill+Enter，消息被静默吞掉（草稿留在输入框、DSH 里 `blank:true` / `turn=0`、无任何 turn 日志），侧栏自然无标记。修法：**先填文本**（草稿为空时发送钮本来就 disabled），再等「发送」钮 enabled，按 Enter 后断言草稿清空。产品代码零改动。 |
+| TC-111 群聊无 @ → Lead 接管（§6） | **口径变更已落地 · 待重启复验** | 34.9s | 14:43 最后一次复验：回执截断与 token 重试两处修复均生效，但 `route()` 20s 硬超时 `aborted` → 只发「本次未派发」回执、零唤醒，真人干等 26 秒、任务没派下去。据此 **2026-11-09 用户定版「反馈与派发解耦」**：助理即时回执（零模型）+ 主路径投喂管家 + Router 仅管家不可用时兜底；非任务类非严格模式零唤醒、严格模式助理回执后立即唤醒管家。用例 §6「无 @ → Lead 接管」由此恢复为正确预期，**不用改文档、要改产品代码**。见下方「第四轮」。 |
+| TC-127 手动蒸馏写入 `scopes`（§16） | **通过** | 28.1s | 重启后 `distillMemory` 正常返回 `scopes:["employee"]`（LLM 注入修复生效）。**测试断言写错**：臆造 `^(employee\|team\|global):` 命名空间格式，实际契约是 `distillScopes()` 返回 `scope.kind` 裸值 `employee` / `team` / `employee-team`，用例文档 §15 也只要求「标明写入了哪些作用域」。改断言后通过。 |
 
-> 🔧 **壳侧 LLM 注入修复（2026-11-09，本轮已改代码）**：`dasep-desktop/host/dasep-office-tools.ts` 的 `apply()` 在启动时四种读法都拿不到 `ctx.get('llm')`（日志从 09:42 起每次启动都是「未解析到 llm 服务」），导致 `configureLlm` 从未执行 → 内容型工具 / 长期记忆蒸馏 / 群聊 Router 全部静默失效。本轮三处修正：① 解析失败时挂 `ctx.inject(['llm'], …)` 懒等待，tools 就绪回调里再补一次；② `probeDefaultModel` 兼容 `providers` 的**对象**形态与 `agent-default-model`（旧代码只认数组，恒解析为空）；③ `configureLlm` 的 `stream` 用箭头包一层保留 `this`（`LlmRuntime.stream` 内部走 `this.streamWithRegistration`，直接解绑必崩）。已过 TS 语法校验。
-> ⚠️ **host 源码必须重启 `pnpm dev:all` 才生效**（DSH 不热加载），TC-111 / TC-127 需在重启后复跑；本轮 4 条通过是在旧进程下跑的，不受影响。
+> 🔧 **壳侧 LLM 注入修复 · 第一轮（12:59 改代码，13:25 重启已生效）**：`dasep-desktop/host/dasep-office-tools.ts#apply()` 四种读法都拿不到 `ctx.get('llm')`（日志从 09:42 起每次启动都是「未解析到 llm 服务」），`configureLlm` 从未执行 → 内容型工具 / 蒸馏 / Router 全部静默失效。三处修正：① 挂 `ctx.inject(['llm'], …)` 懒等待；② `probeDefaultModel` 兼容 `providers` 的**对象**形态与 `agent-default-model`；③ `stream` 用箭头包一层保留 `this`（`LlmRuntime.stream` 内部走 `this.streamWithRegistration`）。13:25 日志确认 `已注入 LLM 服务`，**懒注入确实生效**。
+>
+> 🔧 **壳侧 LLM 注入修复 · 第二轮（13:30 后改代码，待再次重启）**：13:25 日志同时暴露 `已注入 LLM 服务（未解析到默认模型，…）` → `cfg.defaultProvider/defaultModel` 为空，`llm.ts#generateText` 恒定抛「未配置默认模型」，Router 与蒸馏被挡在这一层。真因：`resolveDefaultModel` 去猜 `ctx.get('config')` 的对象形状，实测该 config 里没有 `agent-default-model` / `llm-pi-ai.providers` 键。改为读 DSH 官方服务 **`ctx.agentDefaultModel.currentSelection()`**（`vendor/.../core/agent-default-model/src/index.ts` 以 `super(ownerContext, 'agentDefaultModel')` 注册；`session-controller` 多处使用），并做四重兜底：`ctx.get` → `root.get` → 属性直读 → `probeDefaultModel`（新增 `namespaces[ns=agent-default-model].value` 形状，与 `settings/describe` 一致；实测该 value 为 `{"provider":"intern-s1","model":"intern-s1"}`）。另加 `ctx.inject(['agentDefaultModel'], …)` 懒注入，防服务比 llm 晚 provide 时漏配。已过 TS 语法校验（0 diagnostics）。
+>
+> 🔧 **第三轮 · 14:07 重启验证 + 两处产品缺陷修复（待再次重启生效）**：重启后日志确认
+> `已注入 LLM 服务（默认模型 intern-s1/intern-s1）`，第二轮修复生效，TC-127 随即通过。TC-111 又暴露出下一层两个缺陷：
+> 1. `dasep-desktop/tools/office/llm.ts#generateText`：`intern-s1` 的推理过程会吃光小 token 预算（Router L1 只给 200、意图判定只给 64），finish=`max-tokens` 且正文一个字没吐 → 恒抛错 → Router 返回 `null`。现仅在「零正文且被截断」这个原本必失败的情形放大预算（≥1024）重试一次，其余路径行为逐字不变。
+> 2. `dasep-modules/dasep-employee/backend/src/domain/team-router.ts#formatNoOwnerHint`：roster 默认「团队成员 ∪ 全库在职员工」（实测 167 人），名字全拼超过聊天消息 2000 字上限 → `say()` 写库失败 → 群里连「未派发」回执都没有。现只列前 8 个 + 「等 N 人」；新增 `tests/digital-employee.test.ts` TC-174b 守护。
+>
+> 已重编模块后端 dist（`tsc -p dasep-modules/dasep-employee/backend/tsconfig.json`）、host 桥 `tsconfig.host.json --noEmit` 0 diagnostics、单测 **37/37 通过**。
+>
+> ⚠️ **还需再重启一次 `pnpm dev:all`**：host 源码与模块 dist 都由 DSH 进程加载，不热更新。重启后复跑：
+> `E2E_WITH_MODEL=1 node node_modules/@playwright/test/cli.js test -g "TC-111|TC-127" --reporter=list`
+>
+> 🔧 **第四轮 · 2026-11-09 用户定版「反馈与派发解耦」（本次改动，待重启生效）**：14:43 复验证实「Router 20s 超时 → 只发未派发回执、任务根本没派下去」。用户拍板改口径，放宽 11-08「绝不静默转管家派活」红线：
+> 1. **角色边界**：管家 = 业务执行链管理者（拆活/分配/监督/审批/授权/与员工讨论）；助理 = 零模型确定性层（即时反馈/任务提醒/当前任务状态/系统回执）；Router 只是管家不可用时借用的一次归属判定，**不是角色**。
+> 2. **L0 全未命中**（无 @ / 引用 / 昵称）：消息落库瞬间先发助理即时回执（零模型，不等任何模型 / 投喂）；非任务类（「在不在」「收到」「好」）+ 非严格模式 → **回执即终点，零唤醒、零 Router、零建任务**；严格模式 → 助理回执后**立即唤醒管家**；像派活 → 主路径投喂管家（忙时 mailbox steer/queue 追加，任务不丢）。一次消息只走一条派发链。
+> 3. **Router 降为兜底**：只在管家未设置 / 停用 / 投喂抛错时调用；`ROUTER_TIMEOUT_MS` 20s → **5s fail-fast**；候选名单 `capRouterRoster` 截断到 **20 人**（团队成员优先），同一份截断结果同时用于拼提示词与解析模型输出，解决 `rosterSize:168` 拼爆提示词的问题。判不出仍发 `formatNoOwnerHint` 请真人显式 @，不重复转管家。
+> 4. **单聊不动**：无 Router、无 Lead、无「判不出负责人」环节，本来就是「即时反馈 + 忙时 steer/queue 追加」。
+>
+> 改动文件：`employee-rpc.ts`（L0 未命中分支 + `fallbackToLead` 返回投喂成败 + 管家 active 校验）、`domain/team-router.ts`（`resolveNoMentionDispatch` / `formatNoMentionReceipt` / `capRouterRoster` 纯函数 + 口径注释）、`team-chat-router-service.ts`（兜底定位、5s 超时、名单截断）、`tests/digital-employee.test.ts`（TC-174 改口径 + 新增分流矩阵 / 截断守护）。校验：模块后端 `tsc` 0 diagnostics、dist 已重编、单测 **39/39 通过**。**本轮按用户要求未跑 E2E 试测**，重启后再复跑 TC-111。
+>
+> 💡 **Windows PowerShell 注意**：`set VAR=1` 是 CMD 语法，PowerShell 里 `set` 是 `Set-Variable` 别名，**不写环境变量** → 模型门控读不到 `E2E_WITH_MODEL`，用例全部 `skipped`（2026-11-09 14:05 实际踩到）。PowerShell 正确写法：
+> `$env:CODEBUDDY_SAFE_DELETE_ENABLED='0'; $env:E2E_WITH_MODEL='1'; node node_modules/@playwright/test/cli.js test -g "TC-111|TC-127" --reporter=list`
+> （Git Bash 下则用 `export`，即上面那条原样可跑。）
 
 ### 未实现（`test.fixme` 占位，本次未跑）
 

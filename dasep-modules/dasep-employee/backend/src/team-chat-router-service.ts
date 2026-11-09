@@ -1,22 +1,22 @@
 /**
- * 群聊 Router —— L1（极简模型判归属，2026-11-03）。
+ * 群聊 Router —— L1 归属判定（2026-11-03 建，2026-11-09 降为兜底）。
  *
- * 定位：**看门狗/助理**。L0（`domain/team-router.ts`）所有确定性规则都没命中时
- * （没人被 @、没引用、不是状态问句），才用一次**尽量便宜**的模型调用判断
- * 「这句话该由谁处理」——只在必要时花这一次钱。
+ * 定位：**管家不可用时的兜底归属判定**，不再是无 @ 消息的主路径。
+ * 现行主路径（2026-11-09 用户定版「反馈与派发解耦」）：助理即时回执 → 投喂管家拆活分派；
+ * 只有「管家未设置 / 停用 / 投喂抛错」才调本服务判一次「这句话归谁」，
+ * 判不出再由助理回执提示显式 @。**绝不因为等这次调用而延迟助理回执。**
  *
- * 模型来源（2026-11-03 用户口径：**这是看门狗/助理的配置，不落到员工身上**）：
- *   ① 设置页「数字员工 · 助理」tab 的 `employeeModule.router.model`（便宜模型，下拉选）；
- *   ② 未配置 → 不传 provider/model，走壳侧 office LLM 桥的**全局默认模型**。
- * 两条都走 `getDistillLlm()`（壳注入的 generateText 包装，与记忆蒸馏同一通道），
- * 不新增宿主依赖、不改 vendor。
+ * 角色边界：管家负责拆活/分配/监督/审批/授权/与员工讨论；助理负责即时反馈/提醒/状态。
+ * 本服务两者都不是，只是一次模型调用，输出一行 JSON。
  *
- * 失败策略（fail-open）：LLM 未注入 / 超时 / 输出解析不了 → 返回 null。
- * ⚠️ 调用方拿到 null 时**不能**静默转给 Lead 派活 —— 红线是「群里提示用户显式 @」；
- * 只有「不像派活」的闲聊/讨论才回落到 Lead 参与讨论（见 employee-rpc 的 L1 分支）。
+ * 模型来源（设置页「助理」tab 的 `employeeModule.router.model`，便宜模型；空 = 壳侧全局默认）：
+ * 走 `getDistillLlm()`（与记忆蒸馏同一通道），不新增宿主依赖、不改 vendor。
+ *
+ * 失败策略（fail-open + fail-fast）：LLM 未注入 / 超时 / 解析不了 → 返回 null；
+ * 单次硬超时 5s、候选名单截断到 20 人，避免推理模型 + 超长 roster 拖死群聊发送。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { buildRouterPrompt, parseRouterVerdict, ROUTER_SYSTEM_PROMPT, splitModelRef, INTENT_SYSTEM_PROMPT, buildIntentPrompt, parseIntentVerdict, type RouteRosterEntry, type RouterVerdict, type ChatIntent } from './domain/team-router.ts'
+import { buildRouterPrompt, parseRouterVerdict, ROUTER_SYSTEM_PROMPT, splitModelRef, INTENT_SYSTEM_PROMPT, buildIntentPrompt, parseIntentVerdict, capRouterRoster, type RouteRosterEntry, type RouterVerdict, type ChatIntent } from './domain/team-router.ts'
 import { getDistillLlm, type DistillLlm } from './employee-memory-distill.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-router')
@@ -45,7 +45,7 @@ export interface TeamChatRouteResult {
 
 /** 群聊 Router 服务。 */
 export interface TeamChatRouterService {
-    /** 跑一次 L1 判定；返回 null = 判不出来（调用方回落 Lead）。 */
+    /** 跑一次兜底归属判定；返回 null = 判不出来（调用方发助理回执请真人显式 @）。 */
     route(input: TeamChatRouteInput): Promise<TeamChatRouteResult | null>
     /**
      * 意图判定（2026-11-07）：这条消息是要派的活（task）还是只需回一句话（chat）。
@@ -54,8 +54,12 @@ export interface TeamChatRouterService {
     classifyIntent(input: { teamId: string; text: string; routerModel: string }): Promise<ChatIntent | null>
 }
 
-/** 单次判定的硬超时（便宜模型也不该拖住群聊发送主流程）。 */
-const ROUTER_TIMEOUT_MS = 20_000
+/**
+ * 单次判定的硬超时（fail-fast）：Router 已降为兜底路径，且助理即时回执与投喂管家
+ * 都不等它；推理模型（intern-s1）跑满 20s 会让真人为一句「请你 @」干等半分钟。
+ * 5s 给便宜模型一次机会，判不出就由助理回执请真人显式 @，绝不拖住群聊。
+ */
+const ROUTER_TIMEOUT_MS = 5_000
 /** 判定输出上限：只要一行 JSON，给足余量但不让它写小作文。 */
 const ROUTER_MAX_TOKENS = 200
 
@@ -65,7 +69,7 @@ export function createTeamChatRouterService(deps?: { llm?: () => DistillLlm | nu
         async route(input: TeamChatRouteInput): Promise<TeamChatRouteResult | null> {
             const llm = llmOf()
             if (llm === null) {
-                log().warn('Router L1 跳过：LLM 未注入（回落 Lead 判定）', {
+                log().warn('Router 兜底跳过：LLM 未注入', {
                     where: `${WHERE.file}#route`,
                     fields: { teamId: input.teamId },
                 })
@@ -73,7 +77,10 @@ export function createTeamChatRouterService(deps?: { llm?: () => DistillLlm | nu
             }
             if (input.roster.length === 0) return null
             const ref = splitModelRef(input.routerModel)
-            const prompt = buildRouterPrompt(input.roster, input.text, input.leadName, input.busyIds)
+            // 名单截断：同一份截断结果既进提示词、又用于解析模型输出，
+            // 保证模型看不见的人不会被判为负责人（见 capRouterRoster）。
+            const cappedRoster = capRouterRoster(input.roster)
+            const prompt = buildRouterPrompt(cappedRoster, input.text, input.leadName, input.busyIds)
             let raw: string
             try {
                 raw = await llm({
@@ -88,9 +95,9 @@ export function createTeamChatRouterService(deps?: { llm?: () => DistillLlm | nu
                 logCatch(log(), { ...WHERE, fn: 'route' }, err, { teamId: input.teamId, routerModel: input.routerModel })
                 return null
             }
-            const verdict = parseRouterVerdict(raw, input.roster)
+            const verdict = parseRouterVerdict(raw, cappedRoster)
             if (verdict === null) {
-                log().error('Router L1 输出无法解析（回落 Lead 判定）', {
+                log().error('Router 兜底输出无法解析', {
                     where: `${WHERE.file}#route`,
                     fields: { teamId: input.teamId, chars: input.text.length, raw: raw.slice(0, 200) },
                 })

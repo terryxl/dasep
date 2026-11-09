@@ -591,8 +591,11 @@ export interface TeamChatFollowupResultWire {
 }
 
 /**
- * 路由预演 wire（对齐 backend `employee/teamChatRoute`，2026-11-03）。
- * 无副作用：只回答「这句话会判给谁」。`kind='employee'` 时 targets[0] 即 L1 判定结果。
+ * 路由预演 wire（对齐 backend `employee/teamChatRoute`，2026-11-03；2026-11-09 同步分流口径）。
+ * 无副作用：只回答「这句话会判给谁 / 会不会派」。
+ * kind 语义：status=助理直答状态；none=助理回执后不派发；lead=助理回执后交管家；
+ * employee=群内唯一成员直派；mention/quote=按点名或引用续轮。
+ * ⚠️ 预演不再调用 L1 模型（Router 只在管家不可用时兜底），故 model 恒为 null。
  */
 export interface TeamChatRouteWire {
   kind: 'mention' | 'quote' | 'status' | 'employee' | 'lead' | 'none'
