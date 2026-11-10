@@ -94,6 +94,94 @@ function readDshUrl(): string | null {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 插件客户端半身（dev 兜底）
+// ---------------------------------------------------------------------------
+// 壳「插件配置」页的正常数据源是 host 桥 dasep-plugins/clientBundles；但 host/*.ts
+// 要重启 DSH 才加载，dev 里刚写完代码时该 RPC 还不存在。这里由 Vite（Node 侧）按
+// 同一份 profile manifest 现读，让 dev 无需重启即可预览；生产同源托管没有 Vite，
+// 自动回落 host RPC。两边字段契约一致，逻辑同源：host/dasep-plugins.ts#clientBundles。
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/i;
+const MAX_CLIENT_SOURCE = 2 * 1024 * 1024;
+
+function pluginClientEntryPath(pkg: Record<string, unknown>): string {
+  const exportsMap = pkg.exports as Record<string, unknown> | undefined;
+  const pick = (value: unknown): string | null => {
+    if (typeof value === "string") return value;
+    if (value === null || typeof value !== "object") return null;
+    const obj = value as Record<string, unknown>;
+    for (const key of ["default", "browser", "import", "require"]) {
+      const found = pick(obj[key]);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  return pick(exportsMap?.["./client"]) ?? "./client.js";
+}
+
+function readPluginClientBundles(): Record<string, unknown>[] {
+  const home = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim() || join(os.homedir(), ".dasep", "dsh");
+  const dir = join(home, "profiles", "dasep");
+  const manifestPath = join(dir, "package.json");
+  if (!existsSync(manifestPath)) return [];
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    dependencies?: Record<string, unknown>;
+    dsh?: { profile?: { bundles?: unknown } };
+  };
+  const listed = Array.isArray(manifest.dsh?.profile?.bundles) ? manifest.dsh!.profile!.bundles : [];
+  const dependencies = manifest.dependencies ?? {};
+  const out: Record<string, unknown>[] = [];
+  for (const raw of listed as unknown[]) {
+    if (typeof raw !== "string") continue;
+    const name = raw.trim();
+    if (!PACKAGE_NAME_RE.test(name) || !(name in dependencies)) continue;
+    const pkgDir = join(dir, "node_modules", name);
+    const pkgPath = join(pkgDir, "package.json");
+    if (!existsSync(pkgPath)) continue;
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+    const decl = (pkg.dsh as Record<string, unknown> | undefined)?.client;
+    if (decl === undefined || decl === null || typeof decl !== "object") continue;
+    if ((decl as Record<string, unknown>).platform !== "web") continue;
+    const entry = pluginClientEntryPath(pkg);
+    if (!entry.startsWith("./") || entry.includes("..")) continue;
+    const item: Record<string, unknown> = {
+      name,
+      version: typeof pkg.version === "string" ? pkg.version : "",
+      description: typeof pkg.description === "string" ? pkg.description : "",
+      source: "",
+    };
+    try {
+      const sourcePath = join(pkgDir, entry);
+      if (!existsSync(sourcePath)) throw new Error(`缺少客户端入口 ${entry}`);
+      const source = readFileSync(sourcePath, "utf8");
+      if (Buffer.byteLength(source, "utf8") > MAX_CLIENT_SOURCE) throw new Error("客户端脚本超过 2MB");
+      item.source = source;
+    } catch (error) {
+      item.error = error instanceof Error ? error.message : String(error);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/** dev only：GET /api/dasep-plugin-clients 返回当前已安装启用插件的 web 客户端源码。 */
+function pluginClientBundlesDev(): Plugin {
+  return {
+    name: "dasep:plugin-client-bundles-dev",
+    configureServer(server) {
+      server.middlewares.use("/api/dasep-plugin-clients", (_req, res) => {
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        try {
+          res.end(JSON.stringify(readPluginClientBundles()));
+        } catch (error) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ error: String(error) }));
+        }
+      });
+    },
+  };
+}
+
 /** 从带 token 的 URL 拆出 origin 与 token。 */
 function parseDsh(url: string): { origin: string; token: string } | null {
   try {
@@ -296,9 +384,31 @@ function dshApiProxy(): Plugin {
             }
           }
         }
+        const ct = upstream.headers.get("content-type") ?? "";
+        // SSE（插件推送端点，如 /api/our-free-model/events）是长连流：
+        // 下面 arrayBuffer() 会一直等到流关闭才回写，浏览器 EventSource 永远收不到首帧。
+        // 这里改成边读边转发；客户端断开时主动 cancel 上游，避免占住连接池。
+        if (ct.includes("text/event-stream") && upstream.body !== null) {
+          res.statusCode = upstream.status;
+          res.setHeader("content-type", ct);
+          res.setHeader("cache-control", "no-cache");
+          const reader = upstream.body.getReader();
+          const pump = async (): Promise<void> => {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              res.write(Buffer.from(value));
+            }
+            res.end();
+          };
+          void pump().catch(() => res.end());
+          res.on("close", () => {
+            void reader.cancel().catch(() => {});
+          });
+          return;
+        }
         const buf = Buffer.from(await upstream.arrayBuffer());
         res.statusCode = upstream.status;
-        const ct = upstream.headers.get("content-type");
         if (ct) res.setHeader("content-type", ct);
         res.end(buf);
       });
@@ -637,7 +747,9 @@ export default defineConfig({
   customLogger: quietLogger(),
   // UI 源码目录（index.html 位于 src/ 下）
   root: "src",
-  plugins: [react(), dshApiProxy(), frontendModulesManifest(), importMapInjector()],
+  // pluginClientBundlesDev 必须排在 dshApiProxy 之前：后者拦截所有 /api/*，
+  // 专用端点要先命中，否则会被当成 DSH RPC 转发过去（404）。
+  plugins: [react(), pluginClientBundlesDev(), dshApiProxy(), frontendModulesManifest(), importMapInjector()],
 
   // 插件页面（dasep-modules/*/frontend）随壳构建时复用壳的 React 运行时：
   // 模块文件位于 dasep-modules（包外），import react 无法从自身目录向上解析到

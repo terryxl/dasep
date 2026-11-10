@@ -8,8 +8,9 @@
  * dsh.profile.bundles）变更 → 版本兼容校验 → patch 加载 → HMR 热重载。本桥只做 **RPC 透传**：
  *
  * 1. 挂 RPC channel `dasep-plugins`（webServer prefix + connection 鉴权，与 dasep-connector-market 同款）：
- *    listBundles / listPlugins / inspect / install / setBundleEnabled / setPluginEnabled /
- *    remove / registries / cancelInstall；
+ *    listBundles / listPlugins / clientBundles / inspect / install / setBundleEnabled /
+ *    setPluginEnabled / remove / registries / cancelInstall；
+ *    clientBundles 不经过 pluginManager，直接读 profile manifest（壳「插件配置」页数据源）；
  * 2. `pluginManager` 走 `ctx.inject` 内层 fiber 订阅（**不写进顶层 inject**：cordis 的
  *    inject 只有 required 语义，缺服务会把整个 fiber 卡在 PENDING、channel 也挂不上）。
  *    服务就绪后接管；未就绪则方法抛 `[plugin_manager_unavailable]`，channel 照常挂载
@@ -22,7 +23,12 @@
  * 本身 await 到 settle，ChangeResult.packageResult.output 即完整安装日志，前端一次展示。
  */
 import { randomUUID } from 'node:crypto'
-import { IncomingMessage, ServerResponse } from 'node:http'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { IncomingMessage, ServerResponse, request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import {
   getDefaultLogger,
   logCatch,
@@ -196,23 +202,231 @@ async function registries(): Promise<PluginRegistries> {
   return await requireManager().registries()
 }
 
+// ---------------------------------------------------------------------------
+// npm 公共源故障兜底（2026-11-09）
+// ---------------------------------------------------------------------------
+// DSH plugin-manager 自带「多源依次尝试」，但默认 fallbackRegistries 只有 npmmirror；
+// 当用户全局 .npmrc 也指向 npmmirror 时，候选列表去重后只剩这一个源，镜像站一挂
+// （例如 500 ER_NO_SUCH_TABLE）就没有任何回退，pnpm add 必然失败。
+// 这里只在两个公共源之间互切；私有源 / 用户显式指定的源一律不干预。
+
+const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/'
+const NPMMIRROR_REGISTRY = 'https://registry.npmmirror.com/'
+
+/** 只有 registry 形态的 spec 才需要探源；git / tarball / 本地路径不走 npm 源。 */
+function registryPackageName(spec: string): string | null {
+  const matched = /^(@[^/\s]+\/)?([a-z0-9._~-]+)(?:@[^\s@]+)?$/i.exec(spec.trim())
+  if (matched === null) return null
+  return `${matched[1] ?? ''}${matched[2]}`
+}
+
+function publicRegistryKind(url: string): 'official' | 'mirror' | null {
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    if (host === 'registry.npmjs.org') return 'official'
+    if (host === 'registry.npmmirror.com' || host === 'registry.npm.taobao.org') return 'mirror'
+    return null
+  } catch {
+    return null
+  }
+}
+
+/** 取一次包元数据：5xx / 超时 / 网络错误 = 源故障；4xx 是「源活着但没这个包」，不切源。 */
+function probeRegistry(registryUrl: string, packageName: string, timeoutMs = 2500): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    let settled = false
+    const done = (healthy: boolean): void => {
+      if (settled) return
+      settled = true
+      resolvePromise(healthy)
+    }
+    try {
+      const base = registryUrl.endsWith('/') ? registryUrl : `${registryUrl}/`
+      // scoped 包在元数据路径里写作 @scope%2fname
+      const target = new URL(encodeURIComponent(packageName).replace('%40', '@'), base)
+      const onResponse = (res: IncomingMessage): void => {
+        res.resume()
+        done((res.statusCode ?? 500) < 500)
+      }
+      const options = { method: 'GET', signal: AbortSignal.timeout(timeoutMs) }
+      // 分开调用：http.request / https.request 的重载不能直接组成联合类型再调用
+      const req = target.protocol === 'https:'
+        ? httpsRequest(target, options, onResponse)
+        : httpRequest(target, options, onResponse)
+      req.on('error', () => done(false))
+      req.end()
+    } catch {
+      done(false)
+    }
+  })
+}
+
+interface RegistryChoice {
+  registry?: string
+  /** 默认源是健康的公共源：若 pnpm 实际仍撞上源故障，换这个备用公共源重试一次。 */
+  fallbackTo?: string
+}
+
+/**
+ * 决定本次请求使用的源。探测只做一次轻量元数据请求（2.5s），
+ * 拿不到配置 / 备用源也坏 / 非公共源时一律保持原行为，不给正常路径添乱。
+ */
+async function chooseRegistry(spec: string, requested?: string): Promise<RegistryChoice> {
+  if (requested !== undefined && requested.trim() !== '') return { registry: requested }
+  const name = registryPackageName(spec)
+  if (name === null) return {}
+  let current = ''
+  try {
+    const configured = await requireManager().registries()
+    current = configured.resolved ?? configured.registry ?? ''
+  } catch {
+    return {}
+  }
+  const kind = publicRegistryKind(current)
+  if (current === '' || kind === null) return {}
+  const alternative = kind === 'official' ? NPMMIRROR_REGISTRY : OFFICIAL_NPM_REGISTRY
+  if (await probeRegistry(current, name)) return { fallbackTo: alternative }
+  if (!(await probeRegistry(alternative, name))) return {}
+  log().info('默认 npm 源不可用，插件安装自动切换到备用公共源', {
+    where: `${WHERE.file}#chooseRegistry`, from: current, to: alternative,
+  })
+  return { registry: alternative }
+}
+
+/** pnpm 输出里指向源侧故障的错误（与 vendor install-failure.ts 的 network 分类对齐）。 */
+const REGISTRY_FAILURE_RE = /ERR_PNPM_FETCH_5\d\d|ERR_PNPM_FETCH_404|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_TIMEOUT|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|FETCH_ERROR/i
+
+function isRegistryFailure(result: PluginChangeResult): boolean {
+  if (result.error === undefined) return false
+  const text = `${result.error.code} ${result.error.diagnostic ?? ''} ${result.packageResult?.output ?? ''}`
+  return REGISTRY_FAILURE_RE.test(text)
+}
+
 async function inspect(args: Record<string, unknown>): Promise<PluginSpecInspection> {
   const spec = assertSpec(argString(args, 'spec'))
-  const options: PluginInspectOptions | undefined = argOptionalString(args, 'registry') === undefined ? undefined : { registry: argOptionalString(args, 'registry') }
+  const requested = argOptionalString(args, 'registry')
+  const choice = await chooseRegistry(spec, requested)
+  const options: PluginInspectOptions | undefined = choice.registry === undefined ? undefined : { registry: choice.registry }
   return await requireManager().inspect(spec, options)
+}
+
+// ---------------------------------------------------------------------------
+// profile pnpm 布局自愈（DSH pluginManager 在 profile 目录直接 spawn `pnpm add`）
+// ---------------------------------------------------------------------------
+
+/** 与 scripts/dsh-profile-pnpm.mjs 的 DEFAULT_MAX_LENGTH 一致；老 profile 无配置文件时回落此值。 */
+const FALLBACK_MAX_LENGTH = '60'
+
+/** profile 目录：优先环境变量（dev-all 注入 DSH_HOME），回落默认安装位置。 */
+function profileDir(): string {
+  const home = process.env.DASEP_DSH_HOME?.trim() || process.env.DSH_HOME?.trim() || join(homedir(), '.dasep', 'dsh')
+  return join(home, 'profiles', 'dasep')
+}
+
+/**
+ * 比较 profile 配置与 .modules.yaml 实际值；一致返回 null。
+ * pnpm 10+ 只认 pnpm-workspace.yaml 的 virtualStoreDirMaxLength（写 .npmrc 无效），
+ * 故优先读它；装配层（dev-all / 未来安装器）负责写配置，这里只做运行时兜底。
+ */
+function profileLayoutMismatch(dir: string): string | null {
+  try {
+    const workspace = join(dir, 'pnpm-workspace.yaml')
+    const npmrc = join(dir, '.npmrc')
+    const fromWorkspace = existsSync(workspace)
+      ? readFileSync(workspace, 'utf8').match(/^\s*virtualStoreDirMaxLength\s*:\s*(\d+)/m)?.[1]
+      : undefined
+    const fromNpmrc = existsSync(npmrc)
+      ? readFileSync(npmrc, 'utf8').match(/^\s*virtual-store-dir-max-length\s*=\s*(\S+)/m)?.[1]
+      : undefined
+    const expected = fromWorkspace ?? fromNpmrc ?? FALLBACK_MAX_LENGTH
+    const modules = join(dir, 'node_modules', '.modules.yaml')
+    if (!existsSync(modules)) return 'node_modules 尚未创建'
+    const actual = readFileSync(modules, 'utf8').match(/"?virtualStoreDirMaxLength"?\s*:\s*"?(\d+)"?/)?.[1] ?? null
+    return actual === expected ? null : `virtualStoreDirMaxLength=${actual ?? '缺失'}，期望 ${expected}`
+  } catch (error) {
+    log().warn('读取 profile pnpm 布局失败，跳过安装前自愈', { where: `${WHERE.file}#profileLayoutMismatch`, error: String(error) })
+    return null
+  }
+}
+
+/**
+ * 安装 / 重建 profile modules。
+ * cwd = profileDir：pnpm 按该目录 package.json#packageManager 自动切到与 DSH 相同的版本。
+ * 必须 `--no-frozen-lockfile` 且不能设 CI：CI=true 会启用 frozen-lockfile，profile 的
+ * autoInstallPeers 与旧 lockfile 不一致时抛 ERR_PNPM_LOCKFILE_CONFIG_MISMATCH，
+ * 而 pnpm 在抛错前已经清空了 node_modules（会把用户已装插件弄丢）。
+ */
+function rebuildProfileModules(dir: string): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const env = { ...process.env }
+    delete env.CI
+    const child = spawn('pnpm', ['install', '--no-frozen-lockfile', '--config.confirmModulesPurge=false'], {
+      cwd: dir,
+      env,
+      shell: process.platform === 'win32',
+      windowsHide: true,
+      stdio: 'ignore',
+    })
+    child.on('error', rejectPromise)
+    child.on('exit', (code) => {
+      if (code === 0) resolvePromise()
+      else rejectPromise(new Error(`pnpm install exit=${String(code)}`))
+    })
+  })
+}
+
+/**
+ * 安装前兜底：即便用户没跑过新版装配（老 profile / 独立启动的 DSH），
+ * 也不会把 ERR_PNPM_VIRTUAL_STORE_DIR_MAX_LENGTH_DIFF 原样抛给客户。
+ * 布局一致时只读两个小文件，不 spawn、不写盘。
+ */
+async function ensureProfilePnpmLayout(): Promise<void> {
+  const dir = profileDir()
+  const reason = profileLayoutMismatch(dir)
+  if (reason === null) return
+  log().info('插件安装前检测到 profile pnpm 布局不一致，自动重建 node_modules', { where: `${WHERE.file}#ensureProfilePnpmLayout`, reason })
+  try {
+    await rebuildProfileModules(dir)
+  } catch (error) {
+    throw new PluginsBridgeError('profile-layout-rebuild-failed',
+      `插件运行环境自动修复失败（${error instanceof Error ? error.message : String(error)}），请重启 dasep 后重试`)
+  }
+  const still = profileLayoutMismatch(dir)
+  if (still !== null) {
+    throw new PluginsBridgeError('profile-layout-rebuild-failed', `插件运行环境重建后仍不一致：${still}，请重启 dasep 后重试`)
+  }
 }
 
 async function install(args: Record<string, unknown>): Promise<PluginInstallOutcome> {
   const spec = assertSpec(argString(args, 'spec'))
-  const options: PluginInstallOptions | undefined =
-    argOptionalBoolean(args, 'enabled') === undefined && argOptionalString(args, 'registry') === undefined
-      ? undefined
-      : {
-          ...(argOptionalBoolean(args, 'enabled') === undefined ? {} : { enabled: argOptionalBoolean(args, 'enabled') }),
-          ...(argOptionalString(args, 'registry') === undefined ? {} : { registry: argOptionalString(args, 'registry') }),
-        }
-  const requestId = randomUUID()
-  const result = await requireManager().installBundle(spec, { ...options, requestId })
+  const enabled = argOptionalBoolean(args, 'enabled')
+  const requested = argOptionalString(args, 'registry')
+  const choice = await chooseRegistry(spec, requested)
+  const effectiveRegistry = choice.registry ?? requested
+  const options: PluginInstallOptions = {
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(effectiveRegistry === undefined ? {} : { registry: effectiveRegistry }),
+  }
+  await ensureProfilePnpmLayout()
+  let requestId = randomUUID()
+  let result = await requireManager().installBundle(spec, { ...options, requestId })
+  // 探测没预判到、但 pnpm 实际撞上源故障：换备用公共源重试一次。
+  // vendor 的候选列表在这种配置下只有一个源，自己不会回退；重试结论写进 warnings 供前端展示。
+  if (choice.fallbackTo !== undefined && choice.registry === undefined && isRegistryFailure(result)) {
+    requestId = randomUUID()
+    const retried = await requireManager().installBundle(spec, {
+      ...options, registry: choice.fallbackTo, requestId,
+    })
+    result = {
+      ...retried,
+      warnings: [
+        ...(retried.warnings ?? []),
+        retried.error === undefined
+          ? '默认 npm 源不可用，已自动切换到备用公共源重试成功'
+          : '默认 npm 源不可用，已用备用公共源重试；仍失败，详见下方日志',
+      ],
+    }
+  }
   return { requestId, result }
 }
 
@@ -228,6 +442,129 @@ async function setPluginEnabled(args: Record<string, unknown>): Promise<PluginCh
   if (id === '') throw new PluginsBridgeError('invalid-name', '插件 entryId 不能为空')
   const enabled = argOptionalBoolean(args, 'enabled') ?? true
   return await requireManager().setPluginEnabled(id, enabled)
+}
+
+// ---------------------------------------------------------------------------
+// 插件客户端半身（dsh.client / settings.section）—— 壳「插件配置」页的数据源
+// ---------------------------------------------------------------------------
+// DSH 官方 web shell 用 window.__ModuleLoader__ 装配各包的 client.js，插件在其中通过
+// ctx.slots.inject('settings.section', …) 贡献自己的设置页。dasep 壳替换了官方 web UI，
+// 这些浏览器半身没有宿主可挂 —— 由本桥把「当前已安装且启用」的 bundle 源码读出，
+// 壳侧用最小兼容层执行并投影成二级 tab。
+//
+// 唯一真源 = profile manifest 的 dsh.profile.bundles ∩ dependencies：
+//   · 新装插件写入这两处 → 下次打开设置页自动出现；
+//   · 卸载 / 停用后不再写入（或目录被 pnpm 移除）→ 自动消失，无需壳侧维护清单。
+// 不读 DSH 内部 clientModules graph（需要 rev 签名 URL，且生产 index 已被壳替换）。
+
+/** 与壳侧 dasep-desktop/src/pages/setting/pluginClientRuntime.ts 同形的最小描述。 */
+export interface PluginClientBundle {
+  /** 包名（bundle 名）。 */
+  name: string
+  version: string
+  description: string
+  /** package.json dsh.client 声明的 web 客户端脚本源码（ModuleLoader bundle）。 */
+  source: string
+  /** 源码读取失败原因；有值时 source 为空串，壳侧按「无可用设置页」展示。 */
+  error?: string
+}
+
+/** 合法 npm 包名（含 scoped），同时挡住 `..` / 路径穿越。 */
+const PACKAGE_NAME_RE = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/i
+/** 单个客户端脚本上限：正常插件几百 KB，防止异常大文件把 RPC 撑爆。 */
+const MAX_CLIENT_SOURCE = 2 * 1024 * 1024
+
+interface ProfileManifestLike {
+  dependencies?: Record<string, unknown>
+  dsh?: { profile?: { bundles?: unknown } }
+}
+
+/** profile manifest 里「用户自己装 + 当前启用」的 bundle 名（按声明顺序）。 */
+function enabledBundleNames(dir: string): string[] {
+  const manifestPath = join(dir, 'package.json')
+  if (!existsSync(manifestPath)) return []
+  let manifest: ProfileManifestLike
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as ProfileManifestLike
+  } catch {
+    return []
+  }
+  const listed = manifest.dsh?.profile?.bundles
+  if (!Array.isArray(listed)) return []
+  const dependencies = manifest.dependencies ?? {}
+  const out: string[] = []
+  for (const raw of listed as unknown[]) {
+    if (typeof raw !== 'string') continue
+    const name = raw.trim()
+    if (!PACKAGE_NAME_RE.test(name)) continue
+    // 只认 profile 自己 dependencies 持有的包：DSH 安装包自带的内置 bundle 不进设置页。
+    if (!(name in dependencies)) continue
+    if (!out.includes(name)) out.push(name)
+  }
+  return out
+}
+
+/** 解析 package.json 的 ./client 导出（字符串 / 条件导出对象）；缺省 ./client.js。 */
+function clientEntryPath(pkg: Record<string, unknown>): string {
+  const exportsMap = pkg.exports as Record<string, unknown> | undefined
+  const pick = (value: unknown): string | null => {
+    if (typeof value === 'string') return value
+    if (value === null || typeof value !== 'object') return null
+    const obj = value as Record<string, unknown>
+    for (const key of ['default', 'browser', 'import', 'require']) {
+      const found = pick(obj[key])
+      if (found !== null) return found
+    }
+    return null
+  }
+  return pick(exportsMap?.['./client']) ?? './client.js'
+}
+
+/**
+ * 列出当前可投影到「插件配置」页的插件客户端半身。
+ * 单个包解析失败不影响其它包：带上 error 返回，壳侧展示「此插件设置页不可用」。
+ */
+function clientBundles(): PluginClientBundle[] {
+  const dir = profileDir()
+  const out: PluginClientBundle[] = []
+  for (const name of enabledBundleNames(dir)) {
+    const pkgDir = join(dir, 'node_modules', name)
+    const pkgPath = join(pkgDir, 'package.json')
+    if (!existsSync(pkgPath)) continue // 已卸载 / 安装未完成
+    let pkg: Record<string, unknown>
+    try {
+      pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    const dsh = pkg.dsh as Record<string, unknown> | undefined
+    const decl = dsh?.client
+    if (decl === undefined || decl === null || typeof decl !== 'object') continue
+    // 只有 web 客户端半身能在壳里挂载；electron / node 等平台跳过。
+    if ((decl as Record<string, unknown>).platform !== 'web') continue
+    const entry = clientEntryPath(pkg)
+    if (!entry.startsWith('./') || entry.includes('..')) continue
+    const item: PluginClientBundle = {
+      name,
+      version: typeof pkg.version === 'string' ? pkg.version : '',
+      description: typeof pkg.description === 'string' ? pkg.description : '',
+      source: '',
+    }
+    try {
+      const sourcePath = join(pkgDir, entry)
+      if (!existsSync(sourcePath)) throw new Error(`缺少客户端入口 ${entry}`)
+      const source = readFileSync(sourcePath, 'utf8')
+      if (Buffer.byteLength(source, 'utf8') > MAX_CLIENT_SOURCE) throw new Error('客户端脚本超过 2MB')
+      item.source = source
+    } catch (error) {
+      item.error = error instanceof Error ? error.message : String(error)
+      log().warn('插件客户端脚本读取失败', {
+        where: `${WHERE.file}#clientBundles`, name, error: item.error,
+      })
+    }
+    out.push(item)
+  }
+  return out
 }
 
 async function remove(args: Record<string, unknown>): Promise<PluginChangeResult> {
@@ -248,6 +585,9 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
       return await listBundles()
     case 'listPlugins':
       return await listPlugins()
+    // 壳「插件配置」页：读 profile 里已安装启用插件的 web 客户端半身（不依赖 pluginManager）。
+    case 'clientBundles':
+      return clientBundles()
     case 'registries':
       return await registries()
     case 'inspect':

@@ -115,7 +115,15 @@ export interface ConfiguredModelsApi {
   busy: boolean
   reload: () => void
   /** 新增 / 编辑一条模型（editId 为 null 表示新增）。写入 DSH 存储后自动重载。 */
-  saveModel: (draft: CustomModelDraft, editId: string | null) => Promise<void>
+  /**
+   * 保存草稿（可多条：同一服务商多选模型时逐个落库，最后统一重载一次）。
+   * `editId` 只作用在**第一条**上（弹窗里正在编辑的那条），其余按新增写入。
+   */
+  saveModel: (drafts: CustomModelDraft[], editId: string | null) => Promise<void>
+  /**
+   * 保存一条服务商的**模型清单**（列表里合并成一条之后的「编辑」）：勾选了什么就剩什么。
+   */
+  saveRoute: (drafts: CustomModelDraft[]) => Promise<void>
   /** 删除一条已配置模型。 */
   deleteModel: (modelId: string) => Promise<void>
   /** 测试连接 / 拉取模型清单（`llm/discoverModels`，宿主侧发起、不受浏览器同源限制）。 */
@@ -223,30 +231,99 @@ export function useConfiguredModels(): ConfiguredModelsApi {
   }, [load])
 
   const saveModel = useCallback(
-    async (draft: CustomModelDraft, editId: string | null) => {
+    async (drafts: CustomModelDraft[], editId: string | null) => {
+      if (drafts.length === 0) return
+      setBusy(true)
+      setError(null)
+      const failed: string[] = []
+      try {
+        for (const [index, draft] of drafts.entries()) {
+          // `editId` 只作用于**第一条**（弹窗里正在编辑的那条，恒排第一）；
+          // 其余是「顺手多勾的模型」，一律按新增写入，否则会反复覆盖同一个旧条目。
+          const draftEditId = index === 0 ? editId : null
+          // 每条都重取一次 describe：上一条写完后 revision 变了，
+          // 拿旧快照继续写会被宿主按「基线过期」拒绝（同一家服务商连加几个模型必踩）。
+          const describe = await sharedClient.describeSettings()
+          try {
+            if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, draftEditId, catalogRoutes)
+            else await writeDasepModel(sharedClient, describe, draft, draftEditId)
+          } catch (reason) {
+            // 单条失败不中断其余：用户多选 5 个，不该因为最后一个重名就全丢
+            failed.push(`${draft.modelName}（${messageOf(reason)}）`)
+            log.error('保存模型失败', {
+              op: draftEditId === null ? 'add' : 'update',
+              where: 'hooks/useConfiguredModels.ts#saveModel',
+              fields: { ...errorFields(reason), model: draft.modelName, route: draft.providerId },
+            })
+            continue
+          }
+          log.debug(draftEditId === null ? '添加模型' : '更新模型', {
+            op: draftEditId === null ? 'add' : 'update',
+            where: 'hooks/useConfiguredModels.ts#saveModel',
+            fields: {
+              providerId: draft.providerId,
+              model: draft.modelName,
+              cap: draft.cap,
+              endpoint: draft.endpoint,
+              apiKeyProvided: Boolean(draft.apiKey),
+            },
+          })
+        }
+        // 对话页弹层的列表是「已声明路由 ∩ 内核目录」，刚加/改的路由要立刻可见
+        invalidateModelCatalog()
+        await load()
+        if (failed.length > 0) throw new Error(`部分模型未保存：${failed.join('；')}`)
+      } catch (reason) {
+        setError(messageOf(reason))
+        throw reason
+      } finally {
+        setBusy(false)
+      }
+    },
+    [load, catalogRoutes],
+  )
+
+  /**
+   * 保存**一条路由的模型清单**（设置页把同一服务商合并成一条之后的「编辑」）。
+   *
+   * 语义与 {@link saveModel} 不同：这里的 drafts 就是「要保留的全部模型」，
+   * 没勾的不再存在于这条路由里 —— 增、删、改一次写完，不需要逐条重取 revision。
+   */
+  const saveRoute = useCallback(
+    async (drafts: CustomModelDraft[]) => {
+      const head = drafts[0]
+      if (head === undefined) return
       setBusy(true)
       setError(null)
       try {
         const describe = await sharedClient.describeSettings()
-        if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, editId, catalogRoutes)
-        else await writeDasepModel(sharedClient, describe, draft, editId)
-        log.debug(editId === null ? '添加模型' : '更新模型', {
-          op: editId === null ? 'add' : 'update',
-          where: 'hooks/useConfiguredModels.ts#saveModel',
-          fields: {
-            providerId: draft.providerId,
-            model: draft.modelName,
-            cap: draft.cap,
-            endpoint: draft.endpoint,
-            apiKeyProvided: Boolean(draft.apiKey),
-          },
+        if (head.cap === 'llm') {
+          await replaceLlmRouteModels(sharedClient, describe, head.providerId, drafts, catalogRoutes)
+          // revision 已变，重新读一次再校对默认选择
+          const afterWrite = await sharedClient.describeSettings()
+          await syncDefaultModel(
+            sharedClient,
+            afterWrite,
+            head.providerId,
+            drafts.map((draft) => draft.modelName),
+          )
+        } else {
+          await replaceDasepRouteModels(sharedClient, describe, head.providerId, drafts)
+        }
+        log.debug('保存服务商模型清单', {
+          op: 'update',
+          where: 'hooks/useConfiguredModels.ts#saveRoute',
+          fields: { route: head.providerId, cap: head.cap, count: drafts.length },
         })
-        // 对话页弹层的列表是「已声明路由 ∩ 内核目录」，刚加/改的路由要立刻可见
         invalidateModelCatalog()
         await load()
       } catch (reason) {
         setError(messageOf(reason))
-        log.error('保存模型失败', { op: editId === null ? 'add' : 'update', where: 'hooks/useConfiguredModels.ts#saveModel', fields: errorFields(reason) })
+        log.error('保存服务商模型清单失败', {
+          op: 'update',
+          where: 'hooks/useConfiguredModels.ts#saveRoute',
+          fields: { ...errorFields(reason), route: head.providerId },
+        })
         throw reason
       } finally {
         setBusy(false)
@@ -325,7 +402,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
 
   return {
     providers, pools, orgModels, catalogRoutes, credentials,
-    status, error, busy, reload, saveModel, deleteModel, testModel,
+    status, error, busy, reload, saveModel, saveRoute, deleteModel, testModel,
   }
 }
 
@@ -351,6 +428,148 @@ function requireValidKey(draft: CustomModelDraft): string {
     throw new Error(failure === 'keyBlank' ? 'API Key 只有空白字符' : 'API Key 含非法字符（须为可打印 ASCII、不含空格）')
   }
   return value
+}
+
+/**
+ * 校对 DSH 的全局默认模型：默认选择指着这条路由、但那个模型已经被删掉时，
+ * 改成这条路由保留下来的第一个模型。
+ *
+ * 不做这一步的后果是具体的：`session/selectModel` 先过 `modelAvailable()`，
+ * 默认/会话里的旧模型对不上当前清单就直接 `session/model-unavailable`
+ * （"Select an available model before sending a message."），而且每进一次对话都会重试一次。
+ * @param client - RPC 客户端。
+ * @param describe - 写完之后重新读到的设置视图（revision 已经变了）。
+ * @param providerId - 刚保存的路由 id。
+ * @param modelNames - 这条路由现在保留下来的模型。
+ * @returns 是否真的改了默认选择。
+ */
+export async function syncDefaultModel(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  providerId: string,
+  modelNames: readonly string[],
+): Promise<boolean> {
+  const first = modelNames[0]
+  if (first === undefined) return false
+  const ns = namespaceOf(describe, SETTINGS_NS.defaultModel)
+  const current = asRecord(ns.value)
+  if (stringAt(current, ['provider']) !== providerId) return false
+  const model = stringAt(current, ['model'])
+  if (model !== undefined && modelNames.includes(model)) return false
+  const next: Record<string, unknown> = { ...current, provider: providerId, model: first }
+  const ops = pathOps([], asRecord(ns.user), next)
+  if (ops.length > 0) await client.mutateSettings(SETTINGS_NS.defaultModel, ops, ns.revision)
+  return true
+}
+
+/**
+ * 按**路由级**写入 LLM：这条 route 的模型清单 = 草稿里勾选出来的那几个。
+ *
+ * 与 {@link writeLlmModel} 的差别只在「清单怎么定」：单条写入是 merge（加/改一条、其余不动），
+ * 路由级写入是 **replace**（勾了什么就剩什么，取消勾选的模型从清单里删掉）——
+ * 设置页把同一服务商的模型合并成一条之后，「编辑」就是编辑这份清单。
+ * @param client - RPC 客户端。
+ * @param describe - 当前设置视图。
+ * @param route - 路由 id。
+ * @param drafts - 选中并要保留的模型（顺序即落盘顺序）。
+ * @param catalogRoutes - pi-ai 目录里已有的 route id。
+ */
+export async function replaceLlmRouteModels(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  route: string,
+  drafts: readonly CustomModelDraft[],
+  catalogRoutes: readonly string[],
+): Promise<void> {
+  if (drafts.length === 0) throw new Error('这条服务商至少要保留一个模型')
+  const head = drafts[0]!
+  const ns = namespaceOf(describe, SETTINGS_NS.llm)
+  const path = routePathOf(route)
+  const before = asRecord(getPath(ns.user, path))
+  const effective = asRecord(getPath(ns.value, path))
+  const next: Record<string, unknown> = { ...before }
+
+  const displayName = head.providerName.trim()
+  const existingName = stringAt(before, ['displayName']) ?? stringAt(effective, ['displayName'])
+  if (displayName !== '' && displayName !== '自定义') next.displayName = displayName
+  else if (existingName === undefined || existingName === '' || existingName === '自定义') next.displayName = route
+
+  const declared = !catalogRoutes.includes(route)
+  const baseURL = head.endpoint.trim()
+  if (declared) {
+    next.api = stringAt(before, ['api']) ?? stringAt(effective, ['api']) ?? DEFAULT_PROTOCOL
+  }
+  if (baseURL !== '') next.baseURL = baseURL
+
+  // 清单 = 勾选的模型；已有条目原样保留它自己的字段（能力字段只按草稿里读到的覆盖）
+  const existing = Array.isArray(before.models)
+    ? (before.models as { id: string; name?: string }[])
+    : []
+  const byId = new Map(existing.map((m) => [m.id, m]))
+  next.models = drafts.map((draft) => ({
+    ...(byId.get(draft.modelName) ?? {}),
+    id: draft.modelName,
+    name: draft.modelName,
+    ...draftCapabilities(draft),
+  }))
+
+  // route 级默认推理档位：与单条写入同一条铁律 —— 模型不支持推理就不写
+  const supports = drafts.some((draft) => draftSupportsReasoning(draft))
+  if (head.reasoning !== undefined && supports) next.reasoning = head.reasoning
+  else if (!supports) delete next.reasoning
+
+  const keyValue = requireValidKey(head)
+  const keyRef = stringAt(effective, ['apiKeyEnv']) ?? stringAt(before, ['apiKeyEnv']) ?? deriveKeyRef(route)
+  if (keyValue !== '' && stringAt(effective, ['apiKeyEnv']) === undefined) next.apiKeyEnv = keyRef
+
+  const ops = pathOps(path, before, next)
+  if (ops.length > 0) await client.mutateSettings(SETTINGS_NS.llm, ops, ns.revision)
+  if (keyValue !== '') await client.setCredential(keyRef, keyValue)
+}
+
+/**
+ * 按**分组**写入 Embedding / Rerank：该分组的条目 = 勾选出来的那几个（其余同组条目移除）。
+ * @param client - RPC 客户端。
+ * @param describe - 当前设置视图。
+ * @param providerName - 分组展示名（`dasep:` 分组用的就是它）。
+ * @param drafts - 选中并要保留的条目。
+ */
+export async function replaceDasepRouteModels(
+  client: RpcClient,
+  describe: SettingsDescribeValue,
+  providerName: string,
+  drafts: readonly CustomModelDraft[],
+): Promise<void> {
+  if (drafts.length === 0) throw new Error('这条服务商至少要保留一个模型')
+  const ns = namespaceOf(describe, SETTINGS_NS.dasepModels)
+  const before = asRecord(getPath(ns.user, []))
+  const entries = Array.isArray(before.models) ? [...(before.models as DasepModelEntry[])] : []
+  const head = drafts[0]!
+  const kind = head.cap === 'rerank' ? 'rerank' : 'embedding'
+  // 同组 = 同 kind 且 provider 展示名一致；这些旧条目一并替换掉
+  const next = entries.filter(
+    (entry) => !((entry.kind ?? 'embedding') === kind && (entry.provider ?? '') === providerName),
+  )
+  const keyRefs: { ref: string; value: string }[] = []
+  for (const draft of drafts) {
+    const baseURL = draft.endpoint.trim()
+    const keyValue = requireValidKey(draft)
+    const keyRef = deriveDasepKeyRef(kind, providerName)
+    next.push({
+      kind,
+      source: 'local',
+      name: draft.modelName,
+      provider: draft.providerName.trim() || undefined,
+      model: draft.modelName,
+      ...(baseURL !== '' ? { baseURL } : {}),
+      ...(keyValue !== '' ? { apiKeyEnv: keyRef } : {}),
+    })
+    if (keyValue !== '') keyRefs.push({ ref: keyRef, value: keyValue })
+  }
+  const after = { ...before, models: next }
+  const ops = pathOps([], before, after)
+  if (ops.length > 0) await client.mutateSettings(SETTINGS_NS.dasepModels, ops, ns.revision)
+  for (const item of keyRefs) await client.setCredential(item.ref, item.value)
 }
 
 /**
@@ -405,7 +624,12 @@ export async function writeLlmModel(
   const next: Record<string, unknown> = { ...before }
 
   const displayName = draft.providerName.trim()
-  if (displayName !== '') next.displayName = displayName
+  const existingName = stringAt(before, ['displayName']) ?? stringAt(effective, ['displayName'])
+  // 分组标题要能认出「是哪家提供商」：`自定义` 是弹窗里那张通用卡片的名字，不是 provider 名，
+  // 写进档案只会让对话页的模型选择里出现两个一模一样的「自定义」分组（用户无法区分）。
+  // 所以通用卡片一律落到 route id（它同时就是 DSH 里的真实 provider 名）；已有具体名的沿用。
+  if (displayName !== '' && displayName !== '自定义') next.displayName = displayName
+  else if (existingName === undefined || existingName === '' || existingName === '自定义') next.displayName = route
 
   // catalog 路由默认不写 api / baseURL：协议与端点由目录自己供（vendor config.ts 的
   // profile.api 注释：「省略则沿用该 route 已有的目录模型各自协议，这正是目录路由不需要

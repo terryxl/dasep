@@ -38,6 +38,11 @@ export interface MultiSelectDropdownProps {
   /** 面板顶部搜索框占位文案；按 value / label / description 实时过滤（不区分大小写） */
   searchPlaceholder?: string
   disabled?: boolean
+  /**
+   * 初始即展开。用于「选项就是用户下一步要看的东西」的场景（如添加模型时直接看到可用清单），
+   * 免得用户以为控件是空的。仍是同一个下拉，点外部区域照常收起。
+   */
+  defaultOpen?: boolean
 }
 
 /** 取某 value 对应的选项（含已选但不在选项表中的历史值）。 */
@@ -52,8 +57,9 @@ export default function MultiSelectDropdown({
   placeholder = '请选择…',
   searchPlaceholder = '搜索名称或说明…',
   disabled = false,
+  defaultOpen = false,
 }: MultiSelectDropdownProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const [query, setQuery] = useState('')
   const anchorRef = useRef<HTMLButtonElement>(null)
   const prevOpen = useRef(false)

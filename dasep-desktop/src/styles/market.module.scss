@@ -1288,10 +1288,32 @@
   line-height: 1.6;
   color: var(--text-3);
 }
-/* 安装弹窗：加宽变体（spec 输入 + 检查结果 + 日志） */
+/* 安装弹窗：加宽变体（spec 输入 + 检查结果 + 日志）。高度固定，内容超长时 cd-body 内部滚动 */
 .cd-panel--plugin {
   width: min(680px, 94vw);
-  max-height: min(760px, 90vh);
+  height: min(560px, 86vh);
+
+  /* 输入屏内容区 flex 布局：子项默认不压缩；展开「安装方式」时它独占剩余空间、列表内滚，
+     外层内容区永远不溢出 → 不出现外层滚动条 */
+  > .cd-body {
+    display: flex;
+    flex-direction: column;
+  }
+  > .cd-body > * {
+    flex: 0 0 auto;
+  }
+  .install-guide[data-open="true"] {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .install-guide[data-open="true"] .guide-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
 }
 .modal-hint {
   font-size: 11.5px;
@@ -1347,4 +1369,294 @@
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* ===== 安装弹窗：安装方式折叠区（示例区） ===== */
+.install-guide {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card-2);
+  padding: 4px;
+}
+.guide-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 9px 11px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.guide-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+.guide-chevron {
+  display: inline-flex;
+  color: var(--text-3);
+  transition: transform 0.18s;
+}
+.guide-chevron svg {
+  width: 13px;
+  height: 13px;
+}
+.guide-chevron[data-open="true"] {
+  transform: rotate(180deg);
+}
+.guide-list {
+  list-style: none;
+  margin: 2px 0 4px;
+  padding: 0 4px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 188px; /* 展开后列表内部滚动，弹窗整体高度固定 */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.guide-list::-webkit-scrollbar {
+  width: 8px;
+}
+.guide-list::-webkit-scrollbar-thumb {
+  background: var(--white-14, rgba(255, 255, 255, 0.14));
+  border-radius: 4px;
+}
+.guide-list::-webkit-scrollbar-thumb:hover {
+  background: var(--white-24, rgba(255, 255, 255, 0.24));
+}
+.guide-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.guide-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 8px;
+}
+.guide-item:hover {
+  background: var(--strip-bg);
+}
+.guide-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.guide-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.guide-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+.guide-example {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+}
+.guide-example-label {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: var(--ls-text, 0.04em);
+}
+.guide-example code {
+  font-family: var(--mono, ui-monospace, "Cascadia Code", Consolas, monospace);
+  font-size: 11.5px;
+  color: var(--brand);
+  background: var(--brand-14, rgba(16, 185, 129, 0.14));
+  border-radius: 4px;
+  padding: 1px 7px;
+  word-break: break-all;
+}
+.guide-fill {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 7px;
+  padding: 5px 11px;
+  cursor: pointer;
+  transition: 0.15s;
+  white-space: nowrap;
+}
+.guide-fill:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--line-hi);
+}
+.guide-fill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 安装弹窗：来源安全提示条（琥珀色，与 DSH 桌面版警示块对齐） */
+.install-notice {
+  margin-top: 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line, rgba(230, 170, 60, 0.35));
+  border-radius: 10px;
+  background: var(--warn-bg, rgba(230, 170, 60, 0.08));
+}
+.install-notice-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  margin-top: 2px;
+  color: var(--warn-text, #e6aa3c);
+}
+.install-notice-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.install-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+.install-notice-body p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.install-notice-body p + p {
+  margin-top: 4px;
+}
+
+/* 安装弹窗：底部操作（单一按钮拉满） */
+.gbtn-wide {
+  width: 100%;
+}
+
+/* ===== 安装弹窗：结果向导（成功 / 失败） ===== */
+.wizard-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 18px 0 14px;
+}
+.wizard-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+}
+.wizard-icon[data-state="done"] {
+  background: var(--green-soft, rgba(46, 204, 113, 0.16));
+  color: var(--green, #2ecc71);
+}
+.wizard-icon[data-state="ongoing"] {
+  background: var(--brand-14, rgba(16, 185, 129, 0.14));
+  color: var(--brand);
+}
+.wizard-icon[data-state="error"] {
+  background: var(--danger-12, rgba(255, 107, 107, 0.12));
+  color: var(--danger, #ff6b6b);
+}
+.wizard-icon svg {
+  width: 28px;
+  height: 28px;
+}
+.wizard-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+  margin: 0;
+}
+.wizard-sub {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+  margin: 0;
+  max-width: 460px;
+}
+
+/* 包描述卡：成功 / 失败都展示实际指向的包 */
+.subject-card {
+  box-sizing: border-box;
+  margin: 6px 0 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--strip-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.subject-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  word-break: break-all;
+}
+.subject-desc {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  margin: 0;
+}
+.subject-meta {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin: 0;
+}
+
+/* 详情折叠（查看安装详情） */
+.wizard-foot {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+.details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card-2);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.details-toggle:hover {
+  color: var(--text);
+  border-color: var(--line-hi);
+}
+.details-chevron {
+  display: inline-flex;
+  color: var(--text-3);
+  transition: transform 0.18s;
+}
+.details-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+.details-chevron[data-open="true"] {
+  transform: rotate(180deg);
 }

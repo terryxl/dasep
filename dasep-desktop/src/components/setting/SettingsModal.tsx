@@ -25,11 +25,13 @@ const PAGES: Record<string, ComponentType> = {
   general: lazy(() => import("../../pages/setting/GeneralSettings")),
   model: lazy(() => import("../../pages/setting/ModelSettings")),
   prompt: lazy(() => import("../../pages/setting/PromptSettings")),
+  "openapi-forge": lazy(() => import("../../pages/setting/OpenapiForgeSettings")),
   skill: lazy(() => import("../../pages/setting/SkillSettings")),
   connector: lazy(() => import("../../pages/setting/ConnectorSettings")),
   preference: lazy(() => import("../../pages/setting/PreferenceSettings")),
   memory: lazy(() => import("../../pages/setting/MemorySettings")),
   params: lazy(() => import("../../pages/setting/ParameterSettings")),
+  plugins: lazy(() => import("../../pages/setting/PluginSettings")),
   manage: lazy(() => import("../../pages/manage/ManageCenter")),
   about: lazy(() => import("../../pages/setting/AboutSettings")),
 };
@@ -44,10 +46,15 @@ export default function SettingsModal({
 }) {
   // 内置菜单排除项（层次一：dasep.modules.yml 的 builtin.excludes，排除则该项不显示/不加载）。
   const [excludes, setExcludes] = useState<readonly string[]>([]);
+  // 斜杠命令/技能排除（dasep.command.yml 的 excludes，原始名）：只影响显式绑定 `command`
+  // 的设置页 —— 例如「契约生成」页与 openapi-forge 技能共用一个开关。
+  const [cmdExcludes, setCmdExcludes] = useState<readonly string[]>([]);
   useEffect(() => {
     let on = true;
     void getFrontendConfig().then((cfg) => {
-      if (on) setExcludes(cfg.excludes);
+      if (!on) return;
+      setExcludes(cfg.excludes);
+      setCmdExcludes(cfg.commandsExcludes);
     });
     return () => {
       on = false;
@@ -55,11 +62,15 @@ export default function SettingsModal({
   }, []);
 
   // 模块插件贡献的设置页（registry 单例，App 装配后已填充）→ 合并菜单 + 页面映射。
-  // 「关于」始终置底；其余内置项按自声明 name（setting-*）受 builtin.excludes 控制（可配置排除）。
+  // 「关于」始终置底；其余内置项按自声明 name（setting-*）受 builtin.excludes 控制（可配置排除），
+  // 声明了 command 的项还要再过一次 dasep.command.yml 的 excludes。
   const { menu, pages } = useMemo(() => {
     const moduleSettings = registry.settings();
     const coreItems = settingsMenu.filter(
-      (m) => m.id !== "about" && !excludes.includes(m.name),
+      (m) =>
+        m.id !== "about" &&
+        !excludes.includes(m.name) &&
+        !(m.command !== undefined && cmdExcludes.includes(m.command)),
     );
     const tailItems = settingsMenu.filter((m) => m.id === "about");
     const menuItems: SettingMenuItem[] = [
@@ -78,7 +89,7 @@ export default function SettingsModal({
       pageMap[s.id] = lazy(() => s.load() as Promise<{ default: ComponentType }>);
     });
     return { menu: menuItems, pages: pageMap };
-  }, [excludes]);
+  }, [excludes, cmdExcludes]);
 
   // initial 必须是存在页面的菜单键；任何非法值（含误传的 DOM 事件）都回落到第一项。
   const [active, setActive] = useState(

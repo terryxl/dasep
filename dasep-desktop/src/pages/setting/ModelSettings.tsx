@@ -91,6 +91,7 @@ export default function ModelSettings() {
     busy,
     reload,
     saveModel: persistModel,
+    saveRoute: persistRoute,
     deleteModel: removeModel,
     testModel,
   } = useConfiguredModels();
@@ -114,6 +115,8 @@ export default function ModelSettings() {
   const [addOpen, setAddOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [initial, setInitial] = useState<CustomModelDraft | undefined>(undefined);
+  /** 编辑的是整条路由的模型清单：这些模型在弹窗里全部预勾上。 */
+  const [editModels, setEditModels] = useState<string[] | undefined>(undefined);
   const [capTab, setCapTab] = useState<ModelCapability>("llm");
   /** 正在编辑的模型所属路由是否已配好 Key（决定弹窗里 Key 框的占位文案）。 */
   const [keyConfigured, setKeyConfigured] = useState(false);
@@ -123,12 +126,21 @@ export default function ModelSettings() {
 
   const openAdd = () => {
     setEditId(null);
+    setEditModels(undefined);
     setInitial(undefined);
     setAddOpen(true);
   };
 
-  const openEdit = (provider: SettingProvider, model: SettingModel) => {
-    setEditId(model.id);
+  /**
+   * 编辑一条服务商（列表里合并后的那一条）：把它的**全部模型**带进弹窗并预勾上。
+   * 弹窗里取消勾选 = 从这条路由的清单里移除，保存即 replace。
+   */
+  const openEdit = (provider: SettingProvider) => {
+    const models = provider.models.filter((m) => (m.cap ?? "llm") === capTab);
+    const head = models[0];
+    if (head === undefined) return;
+    setEditId(`${provider.id}:${head.id}`);
+    setEditModels(models.map((m) => m.name));
     setKeyConfigured(provider.keyConfigured === true);
     setInitial({
       // LLM 用 route id（= providers 字典的键）；Embedding / Rerank 的分组 id 是
@@ -139,8 +151,8 @@ export default function ModelSettings() {
       color: provider.color,
       kind: provider.kind,
       endpoint: provider.endpoint ?? "",
-      modelName: model.name,
-      cap: model.cap ?? "llm",
+      modelName: head.name,
+      cap: head.cap ?? "llm",
     });
     setAddOpen(true);
   };
@@ -148,6 +160,7 @@ export default function ModelSettings() {
   const closeDialog = () => {
     setAddOpen(false);
     setEditId(null);
+    setEditModels(undefined);
     setInitial(undefined);
     setKeyConfigured(false);
   };
@@ -173,19 +186,25 @@ export default function ModelSettings() {
     void setDefaultModels(next);
   };
 
-  // 写回 DSH 存储（llm-pi-ai.providers / dasep-models）；成功后 hook 自动重载列表。
-  const saveModel = async (draft: CustomModelDraft) => {
+  // 添加：同一服务商多选 → 逐条新增（saveModel）；编辑：这条路由的清单整体替换（saveRoute）。
+  const saveModel = async (drafts: CustomModelDraft[]) => {
+    if (drafts.length === 0) return;
     try {
-      await persistModel(draft, editId);
+      if (editModels !== undefined) await persistRoute(drafts);
+      else await persistModel(drafts, editId);
       closeDialog();
     } catch (err) {
       // 失败原因由 hook 的 error 暴露；对话框保持打开，便于用户修正后重试。
       log.error("保存模型失败", { op: "update", where: "pages/setting/ModelSettings.tsx#saveModel", fields: errorFields(err) });
+      throw err;
     }
   };
 
-  const deleteModel = (modelId: string) => {
-    void removeModel(modelId);
+  /** 删除一条服务商：把它名下的模型逐个删掉（后端会各自重载一次列表）。 */
+  const deleteGroup = (_provider: SettingProvider, models: SettingModel[]) => {
+    void (async () => {
+      for (const m of models) await removeModel(m.id);
+    })();
   };
 
   /**
@@ -216,7 +235,8 @@ export default function ModelSettings() {
       cap: draft.cap,
       route: draft.providerId,
       baseURL: draft.endpoint,
-      apiKey: draft.apiKey,
+      // 编辑态回填的是掩码占位（已存 Key 不可回显）：当作「没填」——宿主会按引用名自己取。
+      apiKey: draft.apiKey === "••••••••" ? undefined : draft.apiKey,
     });
     return outcome.kind === "found"
       ? {
@@ -361,7 +381,7 @@ export default function ModelSettings() {
                     groups={providers}
                     cap={capTab}
                     onEdit={openEdit}
-                    onDelete={deleteModel}
+                    onDelete={deleteGroup}
                     onTest={testRow}
                   />
                 </section>
@@ -377,6 +397,7 @@ export default function ModelSettings() {
           onSubmit={saveModel}
           onTest={testDraft}
           initial={initial}
+          initialModels={editModels}
           catalogRoutes={catalogRoutes}
           keyConfigured={keyConfigured}
         />

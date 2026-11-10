@@ -1159,6 +1159,22 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const failText = failures.length > 0
                     ? `\n未派成功 ${failures.length} 条：${failures.map((f) => `${f.assignee}/${f.title}（${f.reason}）`).join('；')}`
                     : ''
+                // 一次拆活的总账：Lead 到底提了几条、几条真的叫醒了人、几条在等确认、几条失败。
+                log().info('task_assign 执行完成', {
+                    where: `${WHERE.file}#tool:task_assign()`,
+                    fields: {
+                        teamId: team.id,
+                        leadId: emp.id,
+                        created: done.length,
+                        failed: failures.length,
+                        pulledIntoTeam: pulled.length,
+                        awaitingApproval: done.filter((t) => t.notified === 'awaiting-approval').length,
+                        deferred: done.filter((t) => t.notified === 'deferred').length,
+                        undelivered: done.filter((t) => t.notified === false).length,
+                        gate: reviewGate,
+                        fromTeamChat,
+                    },
+                })
                 return head + failText
             },
         },

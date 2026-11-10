@@ -128,6 +128,10 @@ export async function announceSubmitted(
     // L9（2026-11-09）：带上 task id。一句「已交付任务「X」」在有多条同名任务/一串子任务时
     // 没人分得清是哪条 —— 管家与真人都要能凭这句话直接回任务板定位。
     await say(deps, task, employee, `${mention}${employee.name} 已交付任务「${task.title}」${tail}（待验收｜任务 ${task.id}）`)
+    log().info('员工交付已播报（任务转入待验收）', {
+        where: `${WHERE.file}#announceSubmitted()`,
+        fields: { taskId: task.id, teamId: task.teamId, employeeId: employee.id, hasSummary: summary.trim() !== '' },
+    })
 }
 
 /**
@@ -176,16 +180,28 @@ export async function unblockDependents(
 ): Promise<void> {
     try {
         const all = await deps.taskBoard.listByTeam(completed.teamId)
+        // 统计口径：一次收尾扫描到底动了什么、为什么没动 —— 「下游没反应」时要靠这几条回答。
+        const stats = { unblocked: 0, manual: 0, proposedSkip: 0, stillBlocked: 0, skipped: 0 }
         for (const succ of all) {
             if (succ.id === completed.id) continue
             // 2026-11-07：cancelled / dead_letter 同样是终态，别尝试给它们解锁。
             if (succ.status === 'completed' || succ.status === 'cancelled' || succ.status === 'dead_letter' || succ.cancelledAt !== null) continue
             if (!succ.blockedBy.includes(completed.id)) continue
             // 只有 pending 才需要「解锁」：in_progress 早就在跑，completed / 叫停上面已排掉。
-            if (succ.status !== 'pending') continue
+            if (succ.status !== 'pending') {
+                stats.skipped += 1
+                continue
+            }
             // 派发确认没点头的下游不许开工（2026-11-01）：批准前它连「可认领」都不算，
             // 这里抢先 claim 就等于绕过那道闸 —— 而且是**静默**绕过（人在面板上完全看不出来）。
-            if (succ.dispatchState === 'proposed') continue
+            if (succ.dispatchState === 'proposed') {
+                stats.proposedSkip += 1
+                log().info('后继已就绪但停在「待派发确认」，不抢先开工', {
+                    where: `${WHERE.file}#unblockDependents()`,
+                    fields: { completedTaskId: completed.id, successorTaskId: succ.id },
+                })
+                continue
+            }
             let ready = true
             for (const depId of succ.blockedBy) {
                 const dep = await deps.taskBoard.get(depId)
@@ -196,7 +212,10 @@ export async function unblockDependents(
                     break
                 }
             }
-            if (!ready) continue
+            if (!ready) {
+                stats.stillBlocked += 1
+                continue
+            }
             // 人工任务（没负责人）：**认领不了**，但也绝不能静默跳过。
             // 旧实现在这里 `continue`，于是串行链走到「没人负责的那一环」就彻底停住 ——
             // 库里没人催、群里没声响，谁也不知道该谁开工。改为群内点名提示（@Lead），
@@ -212,9 +231,9 @@ export async function unblockDependents(
                 )
                 log().info('验收通过：后继人工任务已就绪（无负责人，已群内提示认领）', {
                     where: `${WHERE.file}#unblockDependents()`,
-                    completedTaskId: completed.id,
-                    unlockedTaskId: succ.id,
+                    fields: { completedTaskId: completed.id, unlockedTaskId: succ.id },
                 })
+                stats.manual += 1
                 continue
             }
             try {
@@ -228,25 +247,30 @@ export async function unblockDependents(
                 })
                 log().info('验收通过：已解锁后继任务', {
                     where: `${WHERE.file}#unblockDependents()`,
-                    completedTaskId: completed.id,
-                    unlockedTaskId: succ.id,
+                    fields: { completedTaskId: completed.id, unlockedTaskId: succ.id },
                 })
+                stats.unblocked += 1
             } catch (err) {
                 // 单条解锁失败不阻断其余（最佳努力）。
                 log().warn('后继任务解锁失败（不阻断其余）', {
                     where: `${WHERE.file}#unblockDependents()`,
-                    completedTaskId: completed.id,
-                    successorTaskId: succ.id,
-                    error: String(err),
+                    fields: { completedTaskId: completed.id, successorTaskId: succ.id, error: String(err) },
                 })
             }
+        }
+        if (stats.unblocked + stats.manual + stats.proposedSkip + stats.stillBlocked + stats.skipped > 0) {
+            // 一次收尾的汇总：串行链「断在哪一环」直接看这三个数字（stillBlocked = 前置未完成，
+            // proposedSkip = 等人点头，skipped = 下游已非 pending，无需解锁）。
+            log().info('后继解锁扫描完成', {
+                where: `${WHERE.file}#unblockDependents()`,
+                fields: { completedTaskId: completed.id, ...stats },
+            })
         }
     } catch (err) {
         // 列表失败不阻断收尾（最佳努力）。
         log().warn('后继任务列表失败（不阻断收尾）', {
             where: `${WHERE.file}#unblockDependents()`,
-            completedTaskId: completed.id,
-            error: String(err),
+            fields: { completedTaskId: completed.id, error: String(err) },
         })
     }
 }
@@ -311,6 +335,10 @@ export async function approveAndStart(
         teamId: claimed.teamId,
     })
     await say(deps, claimed, { id: 'system', name: '任务看板' }, `${at}任务「${claimed.title}」已确认派发，请开工${who}`)
+    log().info('派发确认已批准并开工', {
+        where: `${WHERE.file}#approveAndStart()`,
+        fields: { taskId: claimed.id, ownerId: claimed.ownerId, by: by ?? null, result: 'started' },
+    })
     return 'started'
 }
 
@@ -331,6 +359,10 @@ export async function rejectDispatchWithNote(
     const at = owner === undefined ? '' : `@${owner.name} `
     const why = typeof reason === 'string' && reason.trim() !== '' ? `：${reason.trim()}` : ''
     await say(deps, rejected, { id: 'system', name: '任务看板' }, `${at}任务「${rejected.title}」未通过派发确认，已作废${why}（${byName}）`)
+    log().info('派发确认已驳回（草案作废并已群播报）', {
+        where: `${WHERE.file}#rejectDispatchWithNote()`,
+        fields: { taskId: rejected.id, by: byName, hasReason: why !== '', ownerId: rejected.ownerId },
+    })
     return rejected
 }
 
@@ -385,6 +417,23 @@ export async function cancelDependentsOf(
                 { id: 'system', name: '任务看板' },
                 `任务「${task.title}」已终止（${reason}）：依赖它的 ${done.length} 条后续任务一并叫停 —— ${done.map((t) => `「${t.title}」`).join('、')}`,
             )
+            log().info('终止任务已连带叫停后继', {
+                where: `${WHERE.file}#cancelDependentsOf()`,
+                fields: {
+                    taskId: task.id,
+                    reason,
+                    cancelled: done.length,
+                    dependentIds: done.map((t) => t.id),
+                    // proposed/等派发的后继也会被叫停：留下它们的原状态，便于解释「草案怎么也停了」。
+                    dependentKinds: done.map((t) => ({ id: t.id, status: t.status, dispatchState: t.dispatchState ?? null })),
+                },
+            })
+        } else {
+            // 没有后继是常态（大多数任务不在串行链上），用 info 留一条，便于回答「为什么没看到连带播报」。
+            log().info('终止任务无需连带叫停（无未结算后继）', {
+                where: `${WHERE.file}#cancelDependentsOf()`,
+                fields: { taskId: task.id, reason },
+            })
         }
         return done
     } catch (err) {
@@ -438,13 +487,33 @@ function renderTaskLine(task: TeamTask): string {
  * 失败只 warn：收口是附加动作，不能反过来阻断结算。
  */
 export async function notifyLeadCollect(deps: TaskSettleDeps, task: TeamTask, trigger: string): Promise<void> {
-    if (deps.mailbox.notifyTaskIntent === undefined) return
+    if (deps.mailbox.notifyTaskIntent === undefined) {
+        // 没有这条能力 = 收口整条链不存在（装配缺失），必须比「投喂失败」更显眼。
+        log().warn('管家收口跳过：mailbox.notifyTaskIntent 未注入（本进程收口链不可用）', {
+            where: `${WHERE.file}#notifyLeadCollect()`,
+            fields: { taskId: task.id, trigger },
+        })
+        return
+    }
     // 任务↔会话隔离：单聊/任务会话里派的活不进群，也不占用管家的收口轮次。
-    if (task.originKind !== undefined && task.originKind !== null && task.originKind !== 'team') return
+    if (task.originKind !== undefined && task.originKind !== null && task.originKind !== 'team') {
+        log().info('管家收口跳过：任务不属于群聊来源（单聊/任务会话自闭环）', {
+            where: `${WHERE.file}#notifyLeadCollect()`,
+            fields: { taskId: task.id, trigger, originKind: task.originKind },
+        })
+        return
+    }
     try {
         const team = await deps.teams.get(task.teamId)
         const leadId = team?.leadEmployeeId ?? null
-        if (leadId === null) return
+        if (leadId === null) {
+            // 团队没配 Lead（或团队已删除）→ 没人可收口。这不是错误，但「为什么没总结」要靠这条回答。
+            log().info('管家收口跳过：团队无 Lead（或团队已不存在）', {
+                where: `${WHERE.file}#notifyLeadCollect()`,
+                fields: { taskId: task.id, trigger, teamId: task.teamId, teamFound: team !== undefined },
+            })
+            return
+        }
         const sourceKey = task.sourceKey ?? ''
         const batch = /^lead-intent:([^:]+):\d+$/.exec(sourceKey)
         let text: string
@@ -452,9 +521,23 @@ export async function notifyLeadCollect(deps: TaskSettleDeps, task: TeamTask, tr
         if (batch !== null) {
             const prefix = `lead-intent:${batch[1]}:`
             const all = (await deps.taskBoard.listByTeam(task.teamId)).filter((t) => (t.sourceKey ?? '').startsWith(prefix))
-            if (all.length === 0) return
+            if (all.length === 0) {
+                // sourceKey 认得出批次，但库里一条都没有 → 数据不一致（被清理/换库），不要静默。
+                log().warn('管家收口跳过：批次键命中的任务为 0（批次数据不一致）', {
+                    where: `${WHERE.file}#notifyLeadCollect()`,
+                    fields: { taskId: task.id, trigger, intentId: batch[1] },
+                })
+                return
+            }
             // 这批还有没结束的 → 等最后一个结算时再叫（否则管家拿到的是半截结果）。
-            if (all.some((t) => !isSettled(t))) return
+            const pending = all.filter((t) => !isSettled(t))
+            if (pending.length > 0) {
+                log().info('管家收口暂缓：同批任务尚未全部结束', {
+                    where: `${WHERE.file}#notifyLeadCollect()`,
+                    fields: { taskId: task.id, trigger, intentId: batch[1], batchSize: all.length, pendingIds: pending.map((t) => t.id) },
+                })
+                return
+            }
             const done = all.filter((t) => t.status === 'completed').length
             const stopped = all.filter((t) => t.status === 'cancelled' || t.status === 'dead_letter').length
             const lines = all.map((t, i) => `${i + 1}) ${renderTaskLine(t)}`).join('\n')
@@ -466,7 +549,13 @@ export async function notifyLeadCollect(deps: TaskSettleDeps, task: TeamTask, tr
         }
         const now = Date.now()
         const last = collectSentAt.get(dedupKey)
-        if (last !== undefined && now - last < COLLECT_DEDUP_MS) return
+        if (last !== undefined && now - last < COLLECT_DEDUP_MS) {
+            log().info('管家收口跳过：60s 去重窗口内已投喂过', {
+                where: `${WHERE.file}#notifyLeadCollect()`,
+                fields: { taskId: task.id, trigger, dedupKey, sinceMs: now - last },
+            })
+            return
+        }
         collectSentAt.set(dedupKey, now)
         await deps.mailbox.notifyTaskIntent({
             toLeadId: leadId,
@@ -504,6 +593,11 @@ export async function afterAccept(
     by: string,
     note?: string,
 ): Promise<void> {
+    // 收尾三件事（解锁 → 播报 → 叫醒管家）任一失败都不该静默，入口先留一条，便于串起整条链。
+    log().info('验收通过收尾开始（解锁后继 / 播报 / 叫醒管家）', {
+        where: `${WHERE.file}#afterAccept()`,
+        fields: { taskId: task.id, teamId: task.teamId, actorId, by, hasNote: typeof note === 'string' && note.trim() !== '' },
+    })
     await unblockDependents(deps, task, actorId)
     await announceReviewed(deps, task, 'accepted', by, note)
     // L1：验收通过 = 真正结算 → 叫醒管家收口（批次由 notifyLeadCollect 内部判定）。
@@ -526,6 +620,10 @@ export async function afterComplete(
     task: TeamTask,
     by?: string,
 ): Promise<void> {
+    log().info('人工结案收尾开始（播报 / 解锁后继 / 叫醒管家）', {
+        where: `${WHERE.file}#afterComplete()`,
+        fields: { taskId: task.id, teamId: task.teamId, by: by ?? null, hasSummary: typeof task.resultSummary === 'string' && task.resultSummary.trim() !== '' },
+    })
     const mention = await leadMention(deps, task, 'system')
     const summary = typeof task.resultSummary === 'string' ? task.resultSummary.trim() : ''
     const tail = summary === '' ? '' : `：${summary}`

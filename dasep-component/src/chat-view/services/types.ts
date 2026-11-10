@@ -243,12 +243,18 @@ export type SettingsJsonValue =
   | readonly SettingsJsonValue[]
   | { readonly [key: string]: SettingsJsonValue }
 
-/** settings 命名空间名（DASEP 用到的两个，集中在此避免拼错）。 */
+/** settings 命名空间名（DASEP 用到的三个，集中在此避免拼错）。 */
 export const SETTINGS_NS = {
   /** LLM：DSH 原生的 pi-ai provider 档案。 */
   llm: 'llm-pi-ai',
   /** Embedding / Rerank：dasep 自建命名空间。 */
   dasepModels: 'dasep-models',
+  /**
+   * DSH 的**全局默认模型选择**（`{provider, model}`）。
+   * 与本机 `defaultModels` 是两套东西；改了某条路由的模型清单就要顺手校对它，
+   * 否则它会指向一个已经不存在的模型，`session/selectModel` 直接判 `session/model-unavailable`。
+   */
+  defaultModel: 'agent-default-model',
 } as const
 
 /**

@@ -60,7 +60,7 @@ export default function PluginDetail({ record, busy, onClose, onToggle, onRemove
             </p>
           )}
 
-          <div style={{ display: "flex", gap: 10, marginTop: 18, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: 10, marginTop: 18, flexWrap: "wrap", justifyContent: "center" }}>
             <button type="button" className={styles.gbtn} disabled={busy} onClick={onToggle}>
               {busy ? "处理中…" : enabled ? "停用" : "启用"}
             </button>

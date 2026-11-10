@@ -87,6 +87,14 @@ export default function PluginMarketPanel({ keyword }: { keyword: string }) {
     void refresh();
   }, [refresh]);
 
+  // 监听「刷新市场列表」全局事件（'dasep:market-refresh'，与模块 plugin.rpc.ts 事件名对齐）：
+  // 安装弹窗装完插件后发一次，本面板立即重拉 bundle 列表，新插件不用切 tab 才出现。
+  useEffect(() => {
+    const onMarketRefresh = () => void refresh();
+    window.addEventListener("dasep:market-refresh", onMarketRefresh);
+    return () => window.removeEventListener("dasep:market-refresh", onMarketRefresh);
+  }, [refresh]);
+
   const toggleEnabled = async (b: PluginBundleInfo) => {
     if (busy !== null) return;
     setBusy(b.name);
@@ -319,7 +327,7 @@ export default function PluginMarketPanel({ keyword }: { keyword: string }) {
                 </p>
               )}
 
-              <div style={{ display: "flex", gap: 10, marginTop: 18, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", gap: 10, marginTop: 18, flexWrap: "wrap", justifyContent: "center" }}>
                 <button
                   type="button"
                   className={styles.gbtn}

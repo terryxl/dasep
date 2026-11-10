@@ -323,8 +323,35 @@ export function useModelCatalog(active = true): UseModelCatalog {
       })
     } catch (e: unknown) {
       if (alive.current) {
-        setApplyError(errorText(e))
-        log.error('应用模型选择失败', { op: 'apply', where: 'hooks/useModelCatalog.ts#select', fields: errorFields(e) })
+        const text = errorText(e)
+        // 「这个会话里存的模型已经不在当前可用清单里」是最常见的一种失败：
+        // 服务商那边改过模型清单（删了旧模型 / 换了新模型），会话仍然存着旧的那个。
+        // 这时不做静默重试——把落库值清掉、把本地指针退回空，让用户重选一次；
+        // 否则每进一次这个会话都会拿同一对 provider/model 撞同一次必然失败的校验。
+        if (text.includes('model-unavailable')) {
+          try {
+            await client.setSessionModel(sessionId, null)
+          } catch {
+            /* 清库失败不影响本次提示，下一次进会话会再试一次 */
+          }
+          setPicked(null)
+          setModelSelection(null)
+          setApplyError(
+            `这个对话之前用的模型 ${selection.provider} / ${selection.model} 已经不在服务商的可选清单里，请重新选一个模型`,
+          )
+          log.warn('会话保存的模型已不可用，已清除并等待重选', {
+            op: 'apply',
+            where: 'hooks/useModelCatalog.ts#select',
+            fields: { sessionId, provider: selection.provider, model: selection.model },
+          })
+        } else {
+          setApplyError(text)
+          log.error('应用模型选择失败', {
+            op: 'apply',
+            where: 'hooks/useModelCatalog.ts#select',
+            fields: { ...errorFields(e), sessionId, provider: selection.provider, model: selection.model },
+          })
+        }
       }
     } finally {
       if (alive.current) setApplying(false)

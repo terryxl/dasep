@@ -292,7 +292,9 @@ export async function createTestEmployee(
   } = {},
 ): Promise<EmployeeWire> {
   const name = uniqueName(input.namePrefix ?? 'E2E员工')
-  const nickname = `${input.nicknamePrefix ?? 'E2E昵称'}-${name.slice(-6)}`
+  // 昵称曾用 `name.slice(-6)`（= 时间戳尾巴 + 两位随机），跨天/跨轮次会与历史遗留员工的昵称撞车
+  // （实测：上一轮残留的「E2E昵称-157-60」让本轮 upsert 直接业务失败）。加独立随机段，避免脏数据连坐。
+  const nickname = `${input.nicknamePrefix ?? 'E2E昵称'}-${name.slice(-6)}-${Math.random().toString(36).slice(2, 5)}`
   return api.upsertEmployee(request, {
     name,
     nickname,
@@ -640,9 +642,15 @@ export async function expandAdvanced(wizard: Locator): Promise<void> {
 }
 
 // ── 页面：聊天输入 / 确认框 ───────────────────────────────────────────────────────
-/** 单聊输入框（ChatComposer，placeholder 固定）。 */
+/**
+ * 单聊输入框（ChatComposer）。
+ *
+ * 2026-11-09：内置管家窗口的 placeholder 额外加了「我可以帮你创建员工与团队」前缀，
+ * 普通员工 / 任务会话仍是原来的「给员工派活儿…」。两版都含「给员工派活儿」，
+ * 这里用正则一次兼容，别再把某一种窗口的选择器写死（TC-TB-02 要开管家窗口）。
+ */
 export function chatComposer(page: Page): Locator {
-  return page.getByPlaceholder('给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）')
+  return page.getByPlaceholder(/给员工派活儿/)
 }
 
 /** 群聊输入框。 */

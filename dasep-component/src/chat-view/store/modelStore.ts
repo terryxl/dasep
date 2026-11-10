@@ -61,12 +61,12 @@ export function getModelSelection(): StoredModelSelection | null {
   return value
 }
 
-/** 设置「当前模型」。 */
-export function setModelSelection(value: StoredModelSelection): void {
-  log.debug('切换当前模型', {
+/** 设置「当前模型」；传 `null` 表示清空（例如会话里存的模型已不可用、等用户重选）。 */
+export function setModelSelection(value: StoredModelSelection | null): void {
+  log.debug(value === null ? '清空当前模型' : '切换当前模型', {
     op: 'config',
     where: `${WHERE}#setModelSelection`,
-    fields: { provider: value.provider, model: value.model },
+    fields: value === null ? {} : { provider: value.provider, model: value.model },
   })
   write(SELECTION_KEY, value)
   // 广播给所有订阅者（2026-11-05）：`useModelCatalog` 每个 React 实例各自持有

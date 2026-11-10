@@ -59,7 +59,7 @@
 .body {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto; // 多选清单出现后内容会超过固定高度：让它自己滚，别把底部按钮区挤出去
   display: flex;
   flex-direction: column;
   padding: 10px 16px 6px;
@@ -68,6 +68,12 @@
   padding: 12px 0 7px;
   font-size: 12px;
   color: var(--text-2);
+}
+/* 标签旁的补充说明：一行里讲清「可手填多个」与「可测试后勾选」 */
+.label-hint {
+  margin-left: 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 .input {
   height: 40px;
@@ -246,11 +252,33 @@
   color: var(--red);
 }
 
+/* 手填模型名（清单外）：与多选下拉上下相邻，稍留间距 */
+.manual-input {
+  margin-top: 8px;
+  width: 100%;
+}
+
 .footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 10px;
   padding: 14px 16px 16px;
+}
+/* 底部左侧状态位：测试结果 / 提交失败原因（省掉正文里的一整行） */
+.foot-status {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.foot-status .status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ghost,
 .primary {

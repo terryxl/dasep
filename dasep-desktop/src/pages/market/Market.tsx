@@ -228,6 +228,20 @@ export default function Market({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeContrib]);
 
+  /** 模块 / 安装弹窗发来的「刷新市场列表」请求：事件名与模块 plugin.rpc.ts 的 MARKET_REFRESH_EVENT
+   *  对齐（'dasep:market-refresh'，detail = 贡献 id，缺省 = 当前 tab）。模块改完数据没法直接
+   *  setState，只能发全局事件；壳在此统一响应并**绕过缓存**重拉。 */
+  useEffect(() => {
+    const onMarketRefresh = (e: Event) => {
+      const id = (e as CustomEvent<string | undefined>).detail;
+      const contrib = id === undefined ? activeContrib : marketContributions.find((m) => m.id === id);
+      if (contrib !== undefined) void loadModuleMarket(contrib);
+    };
+    window.addEventListener("dasep:market-refresh", onMarketRefresh);
+    return () => window.removeEventListener("dasep:market-refresh", onMarketRefresh);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marketContributions, activeContrib]);
+
   /** S27 采纳：调模块 adoptEndpoint → 复制模板建员工；成功刷新列表（已采纳态）。 */
   const handleAdopt = async (id: string) => {
     const contrib = employeeContrib;

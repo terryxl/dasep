@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Overlay, ICONS } from '@dasep-ai/component'
+import { useEffect, useState } from "react";
+import { Overlay, ICONS, MultiSelectDropdown } from '@dasep-ai/component'
 import {
   CAPABILITY_META,
   type ModelCapability,
@@ -174,15 +173,21 @@ export default function AddModelDialog({
   onSubmit,
   onTest,
   initial,
+  initialModels,
   catalogRoutes = [],
   keyConfigured = false,
 }: {
   onClose: () => void;
-  onSubmit: (draft: CustomModelDraft) => void;
+  onSubmit: (drafts: CustomModelDraft[]) => Promise<void> | void;
   /** 测试连接：交由调用方走 DSH 的 `llm/discoverModels`（宿主侧发起，不受同源限制）。 */
   onTest?: (draft: CustomModelDraft) => Promise<TestOutcome>;
   /** 传入则为「编辑」模式：预填该模型的配置。 */
   initial?: CustomModelDraft;
+  /**
+   * 编辑的是一条**路由**（服务商）而不是单个模型：把这些模型全部预勾上。
+   * 弹窗里勾选 / 取消勾选 = 这条路由最终保存的模型清单（取消掉的就从清单里移除）。
+   */
+  initialModels?: readonly string[];
   /** pi-ai 目录里已有的 route id：是目录路由就不必写端点，也不必自报协议。 */
   catalogRoutes?: readonly string[];
   /** 编辑既有模型且其引用已配好 Key —— 用于把 Key 输入框的占位换成「留空则不修改」。 */
@@ -256,11 +261,21 @@ export default function AddModelDialog({
    * `contextWindow` / `maxTokens` / `inputModalities` 写进档案。
    */
   const [discovered, setDiscovered] = useState<readonly LlmDiscoveredModel[]>([]);
-  const [comboOpen, setComboOpen] = useState(false);
+  /**
+   * 多选结果：选中的模型集合（**唯一的提交来源**）。
+   *
+   * 编辑模式预勾的是**这条路由已有的全部模型**（`initialModels`），但它们和别的项一样
+   * **可以取消** —— 取消即从这条路由的清单里移除；一个都不勾则无法保存（而不是偷偷留一条）。
+   */
+  const [picked, setPicked] = useState<string[]>(() => {
+    if (initialModels !== undefined && initialModels.length > 0) return [...initialModels];
+    return initial?.modelName === undefined ? [] : [initial.modelName];
+  });
+  /** 提交中：批量落库要发 N 次写，禁止重复点击。 */
+  const [submitting, setSubmitting] = useState(false);
+  /** 提交失败原因（留在弹窗里显示，调用方成功才关窗）。 */
+  const [submitError, setSubmitError] = useState("");
   const [showKey, setShowKey] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
-
-  const comboRef = useRef<HTMLDivElement>(null);
 
   // Esc 关闭：捕获阶段拦截，避免同页的设置弹窗也一起关掉
   useEffect(() => {
@@ -274,21 +289,11 @@ export default function AddModelDialog({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
 
-  // 候选下拉经 Portal 挂到 body（fixed 定位），避免被弹窗的 overflow 裁掉
-  useEffect(() => {
-    if (!comboOpen) return;
-    const update = () => {
-      const r = comboRef.current?.getBoundingClientRect();
-      if (r) setMenuPos({ top: r.bottom + 6, left: r.left, width: r.width });
-    };
-    update();
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
-    return () => {
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
-    };
-  }, [comboOpen]);
+  // 候选下拉已改由共享组件 MultiSelectDropdown 自带（它内部用 useAnchoredPopup 抗裁切），
+     // 这里不再自绘 Portal 菜单。
+
+  // 候选下拉已改由共享组件 MultiSelectDropdown 自带（它内部用 useAnchoredPopup 抗裁切），
+     // 这里不再自绘 Portal 菜单。
 
   const switchKind = (next: ModelKind) => {
     if (next === kind) return;
@@ -303,7 +308,7 @@ export default function AddModelDialog({
     setTest("idle");
     setTestNote("");
     setDiscovered([]);
-    setComboOpen(false);
+    setPicked([]);
   };
 
   const pickProvider = (o: ProviderOption) => {
@@ -319,7 +324,7 @@ export default function AddModelDialog({
     setTestNote("");
     // 上一家的模型清单对这家不成立（端点是另一个）。
     setDiscovered([]);
-    setComboOpen(false);
+    setPicked([]);
   };
 
   const pickCap = (next: ModelCapability) => {
@@ -330,7 +335,7 @@ export default function AddModelDialog({
     setTestNote("");
     // 主模型 / Embedding / Rerank 是三套不同的端点能力，清单不可混用。
     setDiscovered([]);
-    setComboOpen(false);
+    setPicked([]);
   };
 
   // 已知清单 → 可下拉选择；同时输入框仍可自由填写（可选可填）。
@@ -353,12 +358,42 @@ export default function AddModelDialog({
     const seen = new Set(discovered.map((m) => m.id));
     return [...discovered.map((m) => m.id), ...builtinCandidates.filter((m) => !seen.has(m))];
   })();
-  const suggestions = candidates.filter(
-    (m) => m.toLowerCase().includes(modelName.trim().toLowerCase()) && m !== modelName,
-  );
+  /**
+   * 名称分隔符：逗号 / 分号 / 换行。**不按空格拆** —— 有些模型 id 自带空格（`gpt-4o mini`）。
+   * 一个输入框就能填多个模型名，不必非得先测试连接再勾选。
+   */
+  const NAME_SEP = /[,，;；\n]+/;
+  const parseNames = (text: string): string[] =>
+    text
+      .split(NAME_SEP)
+      .map((s) => s.trim())
+      .filter((s) => s !== "");
+  /**
+   * 多选下拉的选项（复用 dasep-component 的 `MultiSelectDropdown`，与数字员工创建页的
+   * Skill 多选同一组件）：实测清单在前、内置静态清单兜底。
+   * 说明行写端点报出的上下文/输出长度 —— 勾选时就能看出差异，不必再去点「测试」。
+   */
+  const modelOptions = [
+    ...discovered.map((m) => {
+      const parts = [
+        m.contextWindow === undefined ? "" : `上下文 ${String(m.contextWindow)}`,
+        m.maxTokens === undefined ? "" : `输出 ${String(m.maxTokens)}`,
+      ].filter((s) => s !== "");
+      return {
+        value: m.id,
+        description: parts.length === 0 ? undefined : parts.join(" · "),
+      };
+    }),
+    ...candidates
+      .filter((m) => !discovered.some((d) => d.id === m))
+      .map((m) => ({ value: m })),
+  ];
+
+  /** 内置候选里、不在实测清单中的数量（只用于说明「清单为什么这么长」）。 */
+  const builtinCount = candidates.filter((m) => !discovered.some((d) => d.id === m)).length;
 
   /** 当前表单对应的草稿（测试与提交共用一份，避免两处拼装走样）。 */
-  const buildDraft = (): CustomModelDraft => ({
+  const buildDraft = (modelId: string = modelName.trim()): CustomModelDraft => ({
     providerId: routeId,
     providerName: provider.name,
     initial: provider.initial,
@@ -371,12 +406,12 @@ export default function AddModelDialog({
     // 编辑既有自定义模型 → 直接点测试 → vendor 抛 "pi-ai ships no catalog … set a baseURL"）。
     // 编辑态回填的正是存储值，原样写回经 pathOps 比对等值跳过，不会产生多余 op。
     endpoint: isCatalogRoute && !isCustom && !endpointTouched ? "" : endpoint.trim(),
-    modelName: modelName.trim(),
+    modelName: modelId,
     cap,
     // 只有真的输入了 Key 才带上；留空或掩码占位 = 不改动已存的（编辑）或不用 Key（新建）。
     ...(apiKey.trim() === "" || apiKey === KEY_MASK ? {} : { apiKey: apiKey.trim() }),
     // 能力字段：探测读到的才带，读不到就不写（目录里没有 → 请求侧不会带模型不认的 effort）。
-    ...capabilityFromDiscovered(discovered, modelName.trim()),
+    ...capabilityFromDiscovered(discovered, modelId),
   });
 
   /**
@@ -420,9 +455,10 @@ export default function AddModelDialog({
         );
         const found = outcome.models ?? [];
         if (found.length > 0) {
+          // 只把清单交出去，**不自动勾选**：自动勾第一个会让「手填名字的人」平白多出一条模型。
+          // 多选由用户自己在清单里点（或全选），见上方 可用模型 下拉。
           setDiscovered(found);
-          // 未填模型名 ⇒ 默认第一个（已填则不动，见上方说明）。
-          if (modelName.trim() === "") setModelName(found[0].id);
+          if (initial !== undefined && modelName.trim() === "") setModelName(found[0].id);
         }
       } else {
         setTest("error");
@@ -434,6 +470,19 @@ export default function AddModelDialog({
       setTestNote(friendlyModelError(reason));
     }
   };
+
+  /**
+   * 编辑模式：**打开弹窗就自动拉一次**可用模型清单。
+   *
+   * 编辑时下拉里原本只有「当前这一条」，服务商后来上新了模型也无从看见；动态拉一次，
+   * 端点报什么就有什么（顺带把上下文窗口等能力字段带回来保存）。只跑一次，失败不影响编辑。
+   */
+  const [autoProbed, setAutoProbed] = useState(false);
+  useEffect(() => {
+    if (autoProbed || initial === undefined || onTest === undefined) return;
+    setAutoProbed(true);
+    void runTest();
+  }, [autoProbed, initial, onTest, runTest]);
 
   // Key 的合法性判定与后端写入用的是同一份规则（vendor client/ui-settings-models/src/client/apiKey.ts）；
   // 掩码占位（编辑时未改 Key）不参与合法性校验。
@@ -452,18 +501,43 @@ export default function AddModelDialog({
   const probeEndpoint =
     endpoint.trim() !== "" ? endpoint.trim() : isCatalogRoute ? provider.endpoint : "";
 
+  /**
+   * 本次要提交的模型：勾选优先（来自测试结果的清单），否则用输入框里手填的名字。
+   *
+   * 两条路都合法 —— 「测试连接」不是提交的前置条件，它只是替用户把名字问出来、
+   * 顺带带回能力参数（上下文长度等）；知道名字的人直接写就行。
+   */
+  /** 提交的模型：勾选优先；添加模式再并入手填的名字，编辑模式就是勾选出来的清单。 */
+  const submitIds =
+    initial === undefined
+      ? Array.from(new Set([...picked, ...parseNames(modelName)]))
+      : picked;
+
   // 提交门槛：目录路由不必给端点（端点由目录自己供），其余必须给；协议由我们按 OpenAI 兼容补齐。
   const canSubmit =
-    modelName.trim() !== "" &&
+    submitIds.length > 0 &&
     routeId.length > 0 &&
     !routeInvalid &&
     (isCatalogRoute || endpoint.trim() !== "") &&
-    keyFailure === undefined;
+    keyFailure === undefined &&
+    !submitting;
 
-  const submit = () => {
+  /**
+   * 提交：一次草稿数组（每个模型一条，能力字段各自从探测结果带出）。
+   * 关窗由调用方决定（保存成功才关）—— 批量中途失败时弹窗要留着让用户重试。
+   */
+  const submit = async () => {
     if (!canSubmit) return;
-    onSubmit(buildDraft());
-    onClose();
+    setSubmitting(true);
+    setSubmitError("");
+    try {
+      await onSubmit(submitIds.map((id) => buildDraft(id)));
+    } catch (err) {
+      // 关窗由调用方决定（成功才关）；这里只负责把原因留在弹窗里，别让用户两眼一抹黑
+      setSubmitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const showTestButton = onTest !== undefined;
@@ -535,6 +609,7 @@ export default function AddModelDialog({
                   setTestNote("");
                   // 路由变了 ⇒ 目录自带清单也可能变，上一轮读到的实测清单一并作废。
                   setDiscovered([]);
+                  setPicked([]);
                 }}
               />
               <div className={styles.note}>
@@ -563,6 +638,7 @@ export default function AddModelDialog({
               setTestNote("");
               // 换了地址，上一轮从旧地址读到的模型清单不再成立。
               setDiscovered([]);
+              setPicked([]);
             }}
           />
 
@@ -618,109 +694,111 @@ export default function AddModelDialog({
             </button>
           </div>
 
-          <div className={styles.label}>模型名称</div>
-          <div className={styles.combo} ref={comboRef}>
+          <div className={styles.label}>
+            可用模型
+            <span className={styles.labelHint}>
+              {initial === undefined
+                ? "测试连接后从清单里勾选（可多选）；清单里没有的手填到下面"
+                : "勾选的模型就是这家服务商保存的清单；取消勾选即从清单里移除"}
+            </span>
+          </div>
+          {/* 多选下拉用 dasep-component 的共享组件（与数字员工创建页的 Skill 多选同源） */}
+          <MultiSelectDropdown
+            options={modelOptions}
+            value={picked}
+            onChange={setPicked}
+            placeholder={
+              modelOptions.length === 0
+                ? "先点右下角「测试连接」拉取可用模型"
+                : initial === undefined
+                  ? `共 ${String(modelOptions.length)} 个可选 · 点开勾选（可多选）`
+                  : `共 ${String(modelOptions.length)} 个可选 · 可再勾选一并新增`
+            }
+            // 清单本身就是用户接下来要看的东西：默认展开，别让它看起来像个空输入框
+            defaultOpen={modelOptions.length > 0}
+            searchPlaceholder="搜索模型名…"
+          />
+          {initial === undefined && (
             <input
-              className={styles.input}
+              className={`${styles.input} ${styles.manualInput}`}
               value={modelName}
-              placeholder={
-                candidates.length > 0
-                  ? "选择或输入模型名"
-                  : "如 deepseek-chat / qwen2.5:7b —— 或先点下方「测试连接」自动获取"
-              }
+              placeholder="清单里没有？直接填模型名，多个用逗号分隔"
               spellCheck={false}
               onChange={(e) => {
                 setModelName(e.target.value);
                 setTest("idle");
                 setTestNote("");
-                setComboOpen(true);
               }}
-              onFocus={() => candidates.length > 0 && setComboOpen(true)}
-              onBlur={() => window.setTimeout(() => setComboOpen(false), 120)}
             />
-            {candidates.length > 0 && (
-              <button
-                type="button"
-                className={styles.comboToggle}
-                aria-label="展开模型列表"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setComboOpen((v) => !v)}
-              >
-                {ICONS["down"]}
-              </button>
-            )}
-          </div>
+          )}
+          {modelOptions.length > 0 && (
+            <div className={styles.note}>
+              {/* 讲清清单来源：很多用户以为「应该有一大堆」，其实自定义服务商没有内置候选 */}
+              清单来源：
+              {discovered.length > 0
+                ? `端点实测 ${String(discovered.length)} 个`
+                : "尚未测试连接"}
+              {builtinCount > 0 ? ` · ${provider.name} 内置 ${String(builtinCount)} 个` : " · 该服务商无内置清单"}
+            </div>
+          )}
+          {keyHint !== undefined && <div className={styles.status}>{keyHint}</div>}
+        </div>
 
-          {comboOpen &&
-            menuPos &&
-            suggestions.length > 0 &&
-            createPortal(
-              <div
-                className={styles.comboMenu}
-                style={{ top: menuPos.top, left: menuPos.left, width: menuPos.width }}
-              >
-                {suggestions.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={styles.comboItem}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setModelName(m);
-                      setTest("idle");
-                      setComboOpen(false);
-                    }}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>,
-              document.body,
-            )}
-
-          <div className={styles.testRow}>
-            {showTestButton && (
-              <button
-                type="button"
-                className={styles.testBtn}
-                /**
-                 * ⚠️ 这里**不再要求填了模型名**。
-                 *
-                 * 旧条件是 `modelName.trim() === ""` 也禁用 —— 但「测试连接」的用途之一正是
-                 * **反查该端点有哪些模型**（用户还不知道模型名，才要问端点），要求先填模型名
-                 * 会与这个用途自相矛盾（且是死锁：不测就不知道模型，不填模型就不能测）。
-                 * 现在只要有「问得出去的地址」就能点：地址 + Key（可选）即是全部输入。
-                 */
-                disabled={test === "testing" || probeEndpoint === ""}
-                title={
-                  probeEndpoint === ""
-                    ? "先填写接口地址"
-                    : isCatalogRoute
-                      ? "目录自带清单的路由直接作答；否则用内置端点 + Key 实测一次"
-                      : "用当前地址与 Key 实测一次（GET <地址>/models）；读到的模型会并入下方候选"
-                }
-                onClick={() => void runTest()}
-              >
-                {test === "testing" ? "测试中…" : "测试连接"}
-              </button>
-            )}
+        <div className={styles.footer}>
+          {/* 左侧留给状态：测试结果与提交失败原因都写在这一行，节省弹窗高度 */}
+          <span className={styles.footStatus}>
             {test === "ok" && (
               <span className={`${styles.status} ${styles.ok}`}>
                 {ICONS["check"]}
                 {testNote === "" ? "连接成功" : testNote}
               </span>
             )}
-            {test === "error" && <span className={`${styles.status} ${styles.err}`}>{testNote}</span>}
-          </div>
-          {keyHint !== undefined && <div className={styles.status}>{keyHint}</div>}
-        </div>
-
-        <div className={styles.footer}>
-          <button className={styles.ghost} onClick={onClose}>
-            取消
-          </button>
-          <button className={styles.primary} disabled={!canSubmit} onClick={submit}>
-            {initial ? "保存" : "添加模型"}
+            {test === "error" && (
+              <span className={`${styles.status} ${styles.err}`}>{testNote}</span>
+            )}
+            {submitError !== "" && (
+              <span className={`${styles.status} ${styles.err}`}>{submitError}</span>
+            )}
+          </span>
+          {showTestButton && (
+            <button
+              type="button"
+              className={styles.ghost}
+              /**
+               * ⚠️ 这里**不要求填模型名**。
+               *
+               * 「测试连接」的用途之一正是反查该端点有哪些模型（用户还不知道名字才要问端点）；
+               * 要求先填名字会自相矛盾，而且死锁。只要有「问得出去的地址」就能点。
+               */
+              disabled={test === "testing" || probeEndpoint === ""}
+              title={
+                probeEndpoint === ""
+                  ? "先填写接口地址"
+                  : isCatalogRoute
+                    ? "目录自带清单的路由直接作答；否则用内置端点 + Key 实测一次"
+                    : "用当前地址与 Key 实测一次（GET <地址>/models）；读到的模型会列入上方"
+              }
+              onClick={() => void runTest()}
+            >
+              {test === "testing" ? "测试中…" : "测试连接"}
+            </button>
+          )}
+          <button
+            className={styles.primary}
+            disabled={!canSubmit}
+            onClick={() => void submit()}
+          >
+            {initial
+              ? submitting
+                ? "保存中…"
+                : submitIds.length > 1
+                  ? `保存 ${String(submitIds.length)} 个模型`
+                  : "保存"
+              : submitting
+                ? "添加中…"
+                : submitIds.length > 1
+                  ? `添加 ${String(submitIds.length)} 个模型`
+                  : "添加模型"}
           </button>
         </div>
       </div>

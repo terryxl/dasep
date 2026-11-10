@@ -13,7 +13,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
-import type { TeamDraft, TeamProvisionResult, TeamProvisionEmployeeResult } from '../domain/team-provision/contract.ts'
+import {
+  businessExcerpt,
+  errorContext,
+  type TeamDraft,
+  type TeamProvisionEmployeeResult,
+  type TeamProvisionResult,
+} from '../domain/team-provision/contract.ts'
 import { defaultTeamWorkspace, ensureDir } from '../workspace-defaults.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-provision')
@@ -24,7 +30,12 @@ async function installedSkillNames(db: IAppDb): Promise<Set<string>> {
   try {
     const rows = await db.query<{ name: string }>('SELECT name FROM dasep_skill WHERE enabled = 1')
     return new Set(rows.map((r) => r.name))
-  } catch {
+  } catch (err) {
+    // 表不存在 / 查询失败：技能全被过滤，但团队照建。必须留痕，否则「技能配了却没绑」无从查起。
+    log().warn('团队创建读取已启用技能失败（本次技能全部过滤）', {
+      where: `${WHERE.file}#installedSkillNames`,
+      ...errorContext(err),
+    })
     return new Set()
   }
 }
@@ -71,6 +82,15 @@ export interface ProvisionTeamDeps {
 
 /** 建团队 + 建员工 + 绑定技能/能力 + 拉进群，单个事务。 */
 export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamProvisionResult> {
+  const started = Date.now()
+  const where = `${WHERE.file}#provisionTeam`
+  /** 事务前后、成功失败都带这份现场，配合 errorContext 的 stack 可直接定位。 */
+  const context = {
+    teamName: draft.teamName,
+    employees: draft.employees.length,
+    business: businessExcerpt(draft.business),
+  }
+  log().info('团队创建事务开始', { where, ...context })
   const skills = await installedSkillNames(db)
   const taken = await takenNames(db)
   const leadRows = await db.query<{ id: string }>(
@@ -78,6 +98,10 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
   )
   const leadId = leadRows[0]?.id
   if (leadId === undefined || leadId === '') {
+    log().error('团队创建中止：系统内置管家尚未装配', {
+      where,
+      ...context, installedSkills: skills.size, takenNames: taken.size,
+    })
     throw new Error('系统内置管家尚未装配，无法创建团队（请重启后再试）')
   }
 
@@ -98,54 +122,74 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
     capabilities: [...e.capabilities],
   }))
 
-  await db.transaction(async () => {
-    for (let i = 0; i < draft.employees.length; i += 1) {
-      const e = draft.employees[i]
-      const row = created[i]
+  /** 被「未安装 / 已禁用」过滤掉的技能引用数：技能配了却没绑时靠这条定位。 */
+  const filteredSkills = created.reduce(
+    (n, row, i) => n + (draft.employees[i].skills.length - row.skills.length), 0,
+  )
+  try {
+    await db.transaction(async () => {
+      for (let i = 0; i < draft.employees.length; i += 1) {
+        const e = draft.employees[i]
+        const row = created[i]
+        await db.exec(
+          `INSERT INTO dasep_employee
+             (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope,
+              context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
+           VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, NULL)`,
+          [row.id, row.name, e.role, e.persona, e.sandboxMode, JSON.stringify(e.tags)],
+        )
+        for (const skill of row.skills) {
+          await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [row.id, skill])
+        }
+        for (const cap of row.capabilities) {
+          await db.exec('INSERT INTO dasep_employee_capability (employee_id, tool_name) VALUES (?, ?)', [row.id, cap])
+        }
+      }
       await db.exec(
-        `INSERT INTO dasep_employee
-           (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope,
-            context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
-         VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, NULL)`,
-        [row.id, row.name, e.role, e.persona, e.sandboxMode, JSON.stringify(e.tags)],
+        `INSERT INTO dasep_team
+           (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode,
+            credential_scope, workspace_path, avatar)
+         VALUES (?, ?, ?, '{}', '{}', ?, NULL, NULL, ?, NULL)`,
+        [teamId, teamName, leadId, JSON.stringify(quota), workspacePath],
       )
-      for (const skill of row.skills) {
-        await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [row.id, skill])
+      for (const row of created) {
+        await db.exec(
+          "INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, 'employee', ?, NULL, NULL)",
+          [teamId, row.id],
+        )
       }
-      for (const cap of row.capabilities) {
-        await db.exec('INSERT INTO dasep_employee_capability (employee_id, tool_name) VALUES (?, ?)', [row.id, cap])
-      }
-    }
-    await db.exec(
-      `INSERT INTO dasep_team
-         (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode,
-          credential_scope, workspace_path, avatar)
-       VALUES (?, ?, ?, '{}', '{}', ?, NULL, NULL, ?, NULL)`,
-      [teamId, teamName, leadId, JSON.stringify(quota), workspacePath],
-    )
-    for (const row of created) {
+      // 内置管家始终进群（今天这段逻辑只在前端 TeamCreateForm 里有，后端必须补）。
       await db.exec(
         "INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, 'employee', ?, NULL, NULL)",
-        [teamId, row.id],
+        [teamId, leadId],
       )
-    }
-    // 内置管家始终进群（今天这段逻辑只在前端 TeamCreateForm 里有，后端必须补）。
-    await db.exec(
-      "INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, 'employee', ?, NULL, NULL)",
-      [teamId, leadId],
-    )
-  })
+    })
+  } catch (err) {
+    // 单事务的价值就在「全成或全回滚」；失败必须留一条带 stack 的现场，否则只看到 RPC 报错。
+    log().error('团队创建事务失败（已整体回滚）', {
+      where,
+      ...context, teamId, teamName, leadId,
+      installedSkills: skills.size, filteredSkills,
+      elapsedMs: Date.now() - started,
+      ...errorContext(err),
+    })
+    throw err
+  }
 
   // 工作空间目录是文件系统副作用，放事务外；失败不回滚数据（首次群聊还会再建一次）。
   try {
     ensureDir(workspacePath)
   } catch (err) {
-    logCatch(log(), WHERE, err, { step: 'ensureDir', teamId, workspacePath })
+    logCatch(log(), { ...WHERE, fn: 'provisionTeam.ensureDir' }, err, {
+      step: 'ensureDir', teamId, workspacePath, ...context,
+    })
   }
 
   log().info('一句话建团队已落地', {
-    where: `${WHERE.file}#provisionTeam`,
-    fields: { teamId, teamName, leadId, employees: created.length, memberCount },
+    where,
+    teamId, teamName, leadId, employees: created.length, memberCount,
+    installedSkills: skills.size, filteredSkills,
+    elapsedMs: Date.now() - started,
   })
   return { teamId, teamName, leadEmployeeId: leadId, employees: created, memberCount }
 }

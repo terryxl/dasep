@@ -49,7 +49,11 @@ import { pluginChannelMethods, type PluginManagerLike } from './plugin-market-rp
 // 2026-11-09：一句话建数字员工团队（内置技能双注册 / 草案生成 / 校验 / 单事务落地）。
 import { ensureTeamBuilderSkill } from './domain/team-provision/builtin-skill.ts'
 import { buildTeamDraft, type TeamBuilderSkillBrief } from './domain/team-provision/draft-generator.ts'
-import { TEAM_BUILDER_SKILL_NAME } from './domain/team-provision/contract.ts'
+import {
+  TEAM_BUILDER_SKILL_NAME,
+  businessExcerpt,
+  errorContext,
+} from './domain/team-provision/contract.ts'
 import { validateTeamDraft } from './domain/team-provision/validate.ts'
 import { provisionTeam } from './db/team-provision-store.ts'
 import { getDistillLlm } from './employee-memory-distill.ts'
@@ -322,6 +326,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // 2026-11-07：SLA 催办的意图缓存（按 taskId，判过一次不重复烧模型）。
   // 只用来拦「不是真任务」的催办，不改任何任务数据 —— 历史僵尸任务保持原状。
   const slaTitleIntent = new Map<string, 'task' | 'chat'>()
+  // 2026-11-09：标题判定失败后的**下次重试时刻**（按 taskId，10 分钟）。
+  // 判不出来 ≠ 不是任务，也 ≠ 是任务：本轮跳过且不写结论缓存，等模型恢复后重新判定；
+  // 节流只为不重复烧模型，不改任何任务数据。
+  const SLA_PROBE_RETRY_MS = 10 * 60_000
+  const slaProbeNextAt = new Map<string, number>()
   // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（IMessageStore / ISessionMapStore）。
   sessionMessageStore = createSessionMessageStore(db)
   longConvMessageStore = createEmployeeMessageStore({
@@ -507,6 +516,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
    * 能力清单来自权限矩阵、技能清单来自当前 dasep_skill 表，每次请求现读注入提示词；
    * 岗位与团队名一律由模型从用户自述推导，代码里没有任何行业词表或岗位模板。
    */
+  /** 建团队链路独立 logger：与生成器 / 事务 / 种子同名，一次过滤即可拿到整条链路。 */
+  const teamLog = () => getDefaultLogger('dasep-employee.team-provision')
   const listTeamBuilderSkills = async (): Promise<TeamBuilderSkillBrief[]> => {
     const store = skillStore
     if (store === null) return []
@@ -516,44 +527,107 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         .filter((s) => s.enabled && s.name !== TEAM_BUILDER_SKILL_NAME)
         .map((s) => ({ name: s.name, description: s.description }))
     } catch (err) {
-      log().warn('团队草案读取可用技能清单失败（本次按无技能生成）', {
+      teamLog().warn('团队草案读取可用技能清单失败（本次按无技能生成）', {
         where: 'dasep-modules/dasep-employee/backend/src/index.ts#listTeamBuilderSkills',
-        fields: { error: String(err) },
+        ...errorContext(err),
       })
       return []
     }
   }
-  /** 草案生成 + 服务端校验的唯一入口：确认卡、Lead 预览工具、RPC 都收敛到这里。 */
-  const draftPreview = async (business: string) => buildTeamDraft(business, {
-    llm: getDistillLlm(),
-    availableSkills: await listTeamBuilderSkills(),
-  })
+  /**
+   * 草案生成 + 服务端校验的唯一入口：确认卡、Lead 预览工具、RPC 都收敛到这里。
+   * 每个出口都留一条结构化日志（开始 / 成功 / 失败 + 耗时 + 业务原文摘要），
+   * 异常统一带 `errorContext`（错误文案 + stack）；模型链路黑盒时靠它取证。
+   */
+  const draftPreview = async (business: string) => {
+    const started = Date.now()
+    const skills = await listTeamBuilderSkills()
+    const llm = getDistillLlm()
+    const where = 'dasep-modules/dasep-employee/backend/src/index.ts#draftPreview'
+    const context = {
+      businessChars: business.length,
+      business: businessExcerpt(business),
+      availableSkills: skills.length,
+      llmReady: llm != null,
+    }
+    teamLog().info('团队草案生成开始', { where, ...context })
+    try {
+      const draft = await buildTeamDraft(business, { llm, availableSkills: skills })
+      teamLog().info('团队草案生成成功', {
+        where,
+        ...context, teamName: draft.teamName, employees: draft.employees.length,
+        elapsedMs: Date.now() - started,
+      })
+      return draft
+    } catch (err) {
+      teamLog().error('团队草案生成失败', {
+        where,
+        ...context, elapsedMs: Date.now() - started, ...errorContext(err),
+      })
+      throw err
+    }
+  }
   const teamProvision = {
     preview: draftPreview,
     commit: async (draft: unknown) => {
-      const v = validateTeamDraft(draft)
-      if (!v.ok || v.draft === undefined) throw new Error(`团队草案不合法：${v.errors.join('；')}`)
-      const result = await provisionTeam(db, v.draft)
-      // auditStore 是模块级可空单例，闭包里 TS 不保持收窄 → 先接成局部常量再判空。
-      const audit = auditStore
-      if (audit !== null) {
-        void audit.record({
-          actorKind: 'human', employeeId: null, userId: 'user:local',
-          action: 'team-provision/commit', target: result.teamName, teamId: result.teamId,
-          detailJson: JSON.stringify({
-            teamId: result.teamId,
-            employees: result.employees.length,
-            memberCount: result.memberCount,
-            business: v.draft.business.slice(0, 200),
-          }),
-        }).catch((err: unknown) => {
-          log().warn('团队创建审计落库失败（不阻断）', {
-            where: 'dasep-modules/dasep-employee/backend/src/index.ts#teamProvision',
-            fields: { error: String(err) },
-          })
-        })
+      const started = Date.now()
+      const where = 'dasep-modules/dasep-employee/backend/src/index.ts#teamProvision.commit'
+      const raw = (typeof draft === 'object' && draft !== null && !Array.isArray(draft))
+        ? draft as Record<string, unknown>
+        : {}
+      const context = {
+        teamName: typeof raw.teamName === 'string' ? raw.teamName : '',
+        employees: Array.isArray(raw.employees) ? raw.employees.length : 0,
+        business: businessExcerpt(typeof raw.business === 'string' ? raw.business : ''),
       }
-      return result
+      teamLog().info('团队草案提交开始', { where, ...context })
+      const v = validateTeamDraft(draft)
+      if (!v.ok || v.draft === undefined) {
+        teamLog().warn('团队草案校验拒绝（未写库）', {
+          where,
+          ...context, errors: v.errors, elapsedMs: Date.now() - started,
+        })
+        throw new Error(`团队草案不合法：${v.errors.join('；')}`)
+      }
+      try {
+        const result = await provisionTeam(db, v.draft)
+        teamLog().info('团队创建落库成功', {
+          where,
+          ...context,
+          teamId: result.teamId, teamName: result.teamName,
+          employees: result.employees.length, memberCount: result.memberCount,
+          elapsedMs: Date.now() - started,
+        })
+        // auditStore 是模块级可空单例，闭包里 TS 不保持收窄 → 先接成局部常量再判空。
+        const audit = auditStore
+        if (audit !== null) {
+          void audit.record({
+            actorKind: 'human', employeeId: null, userId: 'user:local',
+            action: 'team-provision/commit', target: result.teamName, teamId: result.teamId,
+            detailJson: JSON.stringify({
+              teamId: result.teamId,
+              employees: result.employees.length,
+              memberCount: result.memberCount,
+              business: v.draft.business.slice(0, 200),
+            }),
+          }).catch((err: unknown) => {
+            teamLog().warn('团队创建审计落库失败（不阻断）', {
+              where,
+              ...context, teamId: result.teamId, ...errorContext(err),
+            })
+          })
+        }
+        return result
+      } catch (err) {
+        teamLog().error('团队创建落库失败（事务已回滚）', {
+          where,
+          ...context,
+          teamName: v.draft.teamName, employees: v.draft.employees.length,
+          elapsedMs: Date.now() - started,
+          ...errorContext(err),
+        })
+        throw err
+      }
     },
   }
   registerCollabTools(ctx, {
@@ -916,7 +990,12 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: intent.leadEmployeeId,
               senderName: leadEmp?.name ?? '管家',
               content: `收到改派请求，但回复里没有 @ 具体成员；请直接 @ 一位成员，我会把任务「${intent.originalText}」改派给它。`,
-            }).catch(() => {})
+            }).catch((err) => {
+              log().warn('改派回执播报失败（无 @ 成员，意图照旧闭环）', {
+                where: `${WHERE.file}#leadIntentTimer.reassign`,
+                fields: { teamId: intent.teamId, intentId: intent.id, error: String(err) },
+              })
+            })
             await leadIntentStore!.markDone(intent.id)
             return
           }
@@ -928,14 +1007,25 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               senderId: intent.leadEmployeeId,
               senderName: leadEmp?.name ?? '管家',
               content: `任务「${intent.originalText}」当前已不在待认领状态（${task === undefined ? '已不存在' : task.status}），本次不改派。`,
-            }).catch(() => {})
+            }).catch((err) => {
+              log().warn('改派回执播报失败（任务已不在待认领，意图照旧闭环）', {
+                where: `${WHERE.file}#leadIntentTimer.reassign`,
+                fields: { teamId: intent.teamId, intentId: intent.id, taskId: intent.reassignTaskId, error: String(err) },
+              })
+            })
             await leadIntentStore!.markDone(intent.id)
             return
           }
           // 非团队成员先拉入（改派对象必须在本群，回复才回得来 —— 与普通分支同口径）。
           const leadTeam = await teamStore!.get(intent.teamId)
           if (leadTeam !== undefined && !leadTeam.members.some((m) => m.memberType === 'employee' && m.employeeId === target.employeeId)) {
-            await teamStore!.addMember(intent.teamId, { memberType: 'employee', employeeId: target.employeeId }).catch(() => {})
+            await teamStore!.addMember(intent.teamId, { memberType: 'employee', employeeId: target.employeeId }).catch((err) => {
+              // 拉人失败不阻断改派：投喂不看成员表，但群消息 @ 可能点不到人 → 必须留痕。
+              log().warn('改派前拉员工进团队失败（继续改派，群里可能 @ 不到）', {
+                where: `${WHERE.file}#leadIntentTimer.reassign`,
+                fields: { teamId: intent.teamId, intentId: intent.id, employeeId: target.employeeId, error: String(err) },
+              })
+            })
           }
           const claimed = await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
           await mailboxService!.dispatchTask(target.employeeId, intent.leadEmployeeId, {
@@ -950,7 +1040,12 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             senderId: intent.leadEmployeeId,
             senderName: leadEmp?.name ?? '管家',
             content: `已把超时回收的任务「${claimed.title}」重新指派给 @${target.name}，请用 task_report 回报进展。`,
-          }).catch(() => {})
+          }).catch((err) => {
+            log().warn('改派播报失败（库已改派，群里没看见归属变化）', {
+              where: `${WHERE.file}#leadIntentTimer.reassign`,
+              fields: { teamId: intent.teamId, intentId: intent.id, taskId: claimed.id, ownerId: target.employeeId, error: String(err) },
+            })
+          })
           await auditStore!.record({
             actorKind: 'employee',
             employeeId: intent.leadEmployeeId,
@@ -1017,6 +1112,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                     title: task.title,
                     teamId: intent.teamId,
                   })
+                  // 群聊入口 → 派活的关键一跳：任务号 / 负责人 / 意图号三者可互相反查。
+                  log().info('群聊任务已认领并投喂（首任务立即开工）', {
+                    where: `${WHERE.file}#apply().assign`,
+                    fields: { teamId: intent.teamId, intentId: intent.id, taskId: task.id, ownerId: target.employeeId, index },
+                  })
+                } else {
+                  log().info('群聊任务落板但暂不投喂（等前置完成再解锁）', {
+                    where: `${WHERE.file}#apply().assign`,
+                    fields: { teamId: intent.teamId, intentId: intent.id, taskId: task.id, blockedBy: task.blockedBy ?? [] },
+                  })
                 }
                 assigned += 1
               }
@@ -1048,7 +1153,10 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               target: target.name,
               detailJson: JSON.stringify({ intentId: intent.id, tasks: assigned, proposed, mention: target.name, source: intent.source, pulledIntoTeam: true }),
             })
-            log().info(`Lead 意图已落板：${assigned} 个子任务 → ${target.name}（来源 ${intent.source}，已拉入聊天室）`, { where: `${WHERE.file}#apply()`, intentId: intent.id })
+            log().info(`Lead 意图已落板：${assigned} 个子任务 → ${target.name}（来源 ${intent.source}，已拉入聊天室）`, {
+              where: `${WHERE.file}#apply()`,
+              fields: { intentId: intent.id, assigned, proposed, gate: reviewGate },
+            })
           }
         } else {
           // 未命中 @ → Lead 判定为讨论：以 Lead 身份回发聊天室（讨论可见可续）
@@ -1244,8 +1352,47 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               intentId: intent.id,
             })
           } catch (err) {
-            // 单条兜底失败不阻断其余（下轮重试；attempts 上限已在 listAwaitingOlderThan 兜底）
-            log().warn(`单条 awaiting 超时兜底失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()`, intentId: intent.id })
+            // 单条兜底失败不阻断其余。但**必须保证这条意图最终能收口**，否则它会每分钟重进这个
+            // stale 列表、永远不终态（2026-11-09 实测：团队被删后 `chatStore.send` 报「消息所属团队
+            // 不存在」，send 在 markFailed 之前 → attempts 不涨 → 无限重试）。
+            // 两种情况走终态：① 团队没了（回执永远发不出去）② 失败次数到顶。
+            const missingTeam = String(err).includes('团队不存在') || String(err).includes('团队已删除')
+            const nextAttempts = (typeof intent.attempts === 'number' ? intent.attempts : 0) + 1
+            const capped = nextAttempts >= mod.assign.intentMaxAttempts
+            log().warn('单条 awaiting 超时兜底失败', {
+              where: `${WHERE.file}#apply()`,
+              fields: { intentId: intent.id, kind: intent.intentKind, missingTeam, nextAttempts, error: String(err) },
+            })
+            if (missingTeam || capped) {
+              try {
+                await leadIntentStore!.incAttempt(intent.id)
+                await leadIntentStore!.markFailed(intent.id)
+                await auditStore!.record({
+                  actorKind: 'human',
+                  employeeId: null,
+                  userId: 'user:local',
+                  teamId: intent.teamId,
+                  action: missingTeam ? 'lead-intent/timeout-orphan' : 'lead-intent/timeout-unreplied',
+                  target: intent.senderName,
+                  detailJson: JSON.stringify({
+                    intentId: intent.id,
+                    kind: intent.intentKind,
+                    missingTeam,
+                    attempts: nextAttempts,
+                    error: String(err).slice(0, 200),
+                  }),
+                })
+                log().info('awaiting 超时兜底：回执发不出 → 直接置终态（不再重试）', {
+                  where: `${WHERE.file}#apply()`,
+                  fields: { intentId: intent.id, missingTeam, nextAttempts },
+                })
+              } catch (err2) {
+                log().warn('awaiting 超时兜底：置终态也失败（下轮再试）', {
+                  where: `${WHERE.file}#apply()`,
+                  fields: { intentId: intent.id, error: String(err2) },
+                })
+              }
+            }
           }
         }
         // 交付验收超时自动通过（2026-11-01）：验收是**人的动作**，人一忙就忘。没有兜底时
@@ -1449,12 +1596,26 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                 // 只回退我们自己 claim 的那条（owner 相同），别人刚接手的不能动。
                 const cur = await taskBoardStore!.get(stale.id).catch(() => null)
                 if (cur && cur.status === 'in_progress' && cur.ownerId === stale.ownerId) {
-                  await taskBoardStore!.release(cur.id, cur.revision).catch(() => {})
+                  await taskBoardStore!.release(cur.id, cur.revision).catch((err2) => {
+                    // 回退失败 = 任务卡在 in_progress 但没人投喂（既不在 pending 扫描、也不在 SLA）→ 必须显眼。
+                    log().warn('待开工催办失败回退 release 也失败（任务可能卡在进行中但无人知晓）', {
+                      where: `${WHERE.file}#apply().pendingNudge`,
+                      fields: { taskId: cur.id, revision: cur.revision, ownerId: cur.ownerId, error: String(err2) },
+                    })
+                  })
                 }
                 // 仍写节流戳：串行链的 pending 会被误命中（前置没完成 claim 必然失败），
                 // 不写就会每 60s 重试+刷日志；写了下轮只在 N 分钟后再试。
-                await taskBoardStore!.markPendingNudge(stale.id, Date.now()).catch(() => {})
-                log().warn(`单条待开工催办失败（下轮重试）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: stale.id })
+                await taskBoardStore!.markPendingNudge(stale.id, Date.now()).catch((err2) => {
+                  log().warn('待开工催办失败后写节流戳失败（下轮可能重复催办）', {
+                    where: `${WHERE.file}#apply().pendingNudge`,
+                    fields: { taskId: stale.id, error: String(err2) },
+                  })
+                })
+                log().warn(`单条待开工催办失败（下轮重试）：${String(err)}`, {
+                  where: `${WHERE.file}#apply().pendingNudge`,
+                  fields: { taskId: stale.id, ownerId: stale.ownerId, dispatchState: stale.dispatchState ?? null },
+                })
               }
             }
             if (reminded + redispatched > 0) {
@@ -1484,16 +1645,33 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             if (looksLikeTask(task.title)) {
               titleIntent = 'task'
             } else {
+              // 模型失败后按任务级节流再试（默认 10 分钟），避免每 60s 对同一批任务重复烧模型。
+              const nextProbeAt = slaProbeNextAt.get(task.id)
+              if (nextProbeAt !== undefined && Date.now() < nextProbeAt) continue
               const probed = await teamChatRouter.classifyIntent({
                 teamId: task.teamId,
                 text: task.title,
                 routerModel: getEmployeeModuleSettings().router.model,
               })
-              // 模型不可用/解析不了 → 按 chat 处理（宁可不催，也不发误导性催办），日志留痕。
-              titleIntent = probed ?? 'chat'
+              if (probed === null) {
+                // 2026-11-09 修（第二次）：**判不出来 ≠ 不是任务，也不能急着判成任务**。
+                // 此前 `probed ?? 'chat'` 会把模型抖动永久缓存成「chat」，一次失败就永久停催；
+                // 改成「连续 3 次失败按任务处理」又走到了另一半错：模型长期不可用（实测
+                // `router.model:''` 时每条都 abort）会去催/动历史僵尸任务，违反用户「历史数据一字不动」。
+                // 最终口径：判不出来 → 本轮跳过、**不写结论缓存**，按任务级节流下轮再试；
+                // 模型恢复后自动回到正常判定。宁可这段时间不催，也不改历史数据。
+                slaProbeNextAt.set(task.id, Date.now() + SLA_PROBE_RETRY_MS)
+                log().warn('SLA：标题判定模型不可用（本轮跳过，不写缓存，稍后重试）', {
+                  where: `${WHERE.file}#apply().slaNonTask`,
+                  fields: { taskId: task.id, title: task.title, retryInMs: SLA_PROBE_RETRY_MS },
+                })
+                continue
+              }
+              slaProbeNextAt.delete(task.id)
+              titleIntent = probed
               log().info('SLA：非任务型标题判定', {
                 where: `${WHERE.file}#apply().slaNonTask`,
-                fields: { taskId: task.id, title: task.title, intent: titleIntent, source: probed === null ? 'fallback' : 'llm' },
+                fields: { taskId: task.id, title: task.title, intent: titleIntent, source: 'llm' },
               })
             }
             slaTitleIntent.set(task.id, titleIntent)

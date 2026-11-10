@@ -3,8 +3,12 @@
 # 排除项 name 规范：直接用命令/技能的**原始名**（不加任何前缀）——
 #   内置办公技能 = 技能 SKILL.md 的 `name`：doc-summary / doc-write / docx / pdf-tool
 #       / xlsx-analyze / ppt-maker / meeting-minutes / kb-qa / office-translate
+#   可选技能（可插拔）= openapi-forge（`/openapi`，契约生产端）
 #   vendor 命令（DSH 官方）= 命令名：permission / plan / compact / goal / feedback
 # 出现在此 → 该项不显示（不加载）。
+# ⚠️ openapi-forge 的特殊性：它同时决定**工具是否上 wire** —— 被排除后
+#    openapi_probe_source / openapi_record_start 等 6 个工具不再注册，
+#    不是「隐藏了按钮但模型还能调」。
 # 模块注入的命令（如 video-hub 的 /视频下载 /视频信息 /视频摘要，pluginId 非内置）不受本文件控制。
 excludes:
   # - doc-summary
@@ -21,3 +25,5 @@ excludes:
   # - compact
   - goal
   - feedback
+  # - dasep-employee-team-builder
+  # - openapi-forge   # 去掉注释 → /openapi 从菜单消失，且 6 个工具不再注册（技能可插拔）

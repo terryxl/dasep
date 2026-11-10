@@ -39,6 +39,7 @@ import {
   buildCompactionOverrideRows,
   COMPACTION_MANAGED_IDS,
 } from './compaction-override.mjs'
+import { ensureProfilePnpmLayout } from './dsh-profile-pnpm.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DSH_ROOT = join(ROOT, 'vendor', 'deepseek-harness')
@@ -191,6 +192,12 @@ const DASEP_HOST_PLUGINS = [
   // 安全 no-op。工具名与各技能 SKILL.md 的 allow_tools 一一对应，供 skill-guard 过滤。
   // 见 dasep-desktop/tools/office/ + dasep-desktop/host/dasep-office-tools.ts。
   { id: 'dasep-office-tools', file: 'dasep-office-tools.ts' },
+  // 契约生产端工具后端（6 工具 → tools/openapi-forge/*）：探测原生规范 / 录制抓包 / 编译 /
+  // 覆盖报告 / 落 draft。**必须**与 ctx.tools 同进程（DSH），理由同上。技能在
+  // assets/openapi-forge/SKILL.md（/openapi，disable-model-invocation=true：只允许用户手动触发，
+  // 因为 openapi_record_start 会起浏览器并以用户身份旁观抓包）。
+  // 见 dasep-desktop/tools/openapi-forge/ + dasep-desktop/host/dasep-openapi-forge-tools.ts。
+  { id: 'dasep-openapi-forge-tools', file: 'dasep-openapi-forge-tools.ts' },
   // 只读档授权问答 answerer（`approval/request` 瀑布 → approval-store pending → 前端授权条）。
   // 与 skill-guard 同进程（carrier 是 agent scope），见 dasep-desktop/host/dasep-approval.ts。
   { id: 'dasep-approval', file: 'dasep-approval.ts' },
@@ -483,6 +490,27 @@ function ensureDshEnvironment() {
     const managed = readUnmanagedRows(existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : '')
     writeFileSync(patchPath, buildCordisPatch(active, idMap, managed), 'utf8')
     log(`profile cordis.patch.yml 已同步 active-packages（${active.length} 个：${active.map((n) => idMap.get(n) ?? n).join(', ')}），保留 ${managed.preserved.length} 条非托管行`)
+
+    // A2) pnpm 版本 / modules 布局对齐 —— 插件市场「安装插件」的前置条件。
+    // DSH 的 pluginManager 在 profile 目录直接 spawn `pnpm add <spec>`；pnpm 启动先跑
+    // validateModules()，把 .modules.yaml 的 maxLength / nodeLinker / hoistPattern 与本次配置
+    // 逐项比对，不符就直接抛错（连依赖解析都不做），表现为「任何插件都装不上」。
+    // 这里**以现有布局为准**写 pnpm-workspace.yaml（pnpm 10+ 只认这个文件，写 .npmrc 无效），
+    // 老 profile 不动 node_modules；仅 node_modules 缺失时才用 pnpm install 从 lockfile 恢复，
+    // 且失败会整体回滚。见 scripts/dsh-profile-pnpm.mjs；安装器落地后应复用同一个入口。
+    try {
+      const check = ensureProfilePnpmLayout({ profileDir, dshRoot: DSH_ROOT, log })
+      if (check.writes.length > 0) log(`profile pnpm 配置已对齐：${check.writes.join('、')}（版本 ${check.version ?? '未声明'}）`)
+      if (check.rebuilt) {
+        log(check.rolledBack
+          ? `profile node_modules 已回滚到原布局：${check.reason}`
+          : `profile node_modules 已复核/恢复（nodeLinker=${check.config.nodeLinker}、maxLength=${check.config.maxLength}），插件安装闭环可用`)
+      }
+      if (check.warning !== null) modError(`DSH profile "dasep" 的 pnpm 布局复核告警：${check.warning}。输出：\n${check.output}`)
+      if (!check.ok) modError(`DSH profile "dasep" 的 pnpm 布局无法自动修复，插件安装可能失败；请检查 pnpm 是否可用。输出：\n${check.output}`)
+    } catch (error) {
+      modError(`DSH profile "dasep" 的 pnpm 布局检查异常：${error instanceof Error ? (error.stack ?? error.message) : String(error)}（不阻断启动）`)
+    }
   } catch (error) {
     modError(`DSH profile "dasep" 装配失败：${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
   }

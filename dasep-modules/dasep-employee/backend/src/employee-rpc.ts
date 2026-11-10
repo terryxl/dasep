@@ -2398,7 +2398,13 @@ export function employeeChannelMethods(
                 getEmployeeModuleSettings().assign.assignReviewEnabled
                   ? `已直接派给「${emp.name}」（真人在群里点名指派，不经过派发确认闸），完成后请在群里回报。`
                   : `已派给「${emp.name}」，完成后请在群里回报。`,
-              ).catch(() => {})
+              ).catch((err) => {
+                // 任务已落板并投喂，只是群里没看到这句回执 → 不影响执行，但「说了派了却没播报」要能查。
+                log().warn('群聊定向派发回执播报失败（任务已投喂，不阻断）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assign',
+                  fields: { teamId, taskId: claimed.id, ownerId: emp.id, error: String(err) },
+                })
+              })
               auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/assign-chat', target: emp.name, detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, mention: emp.name }) })
               log().info('群聊定向派发已落板投喂', {
                 where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assign',

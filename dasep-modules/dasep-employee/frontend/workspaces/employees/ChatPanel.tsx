@@ -70,6 +70,17 @@ import styles from './employees.module.scss'
 const MAX_QUOTES = 6
 
 /**
+ * 单聊输入框占位文案（2026-11-09）。
+ *
+ * 内置管家（`kind === 'lead'`）是「一句话建数字员工团队」的入口，把这项能力写进
+ * placeholder 让用户一眼看见；普通员工单聊与任务会话沿用原来的「派活儿」口径，
+ * 不误导用户跑去别的员工窗口建团队。文案压在两行内（textarea 高 62px）。
+ */
+const CHAT_PLACEHOLDER = '给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）'
+const LEAD_CHAT_PLACEHOLDER =
+  '我可以帮你创建员工与团队，也能给员工派活儿…（可拖文件到这里，或点右侧回形针上传）'
+
+/**
  * 桌面配置桥（读 config.yml 的 employeeModule.chat.followupMode，见 sendMessage）。
  * 模块级单例，与壳侧 store 的 createRpcClient() 同一条桥。
  */
@@ -903,7 +914,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         value={draft}
         onChange={setDraft}
         onSend={(composed) => void sendMessage(composed)}
-        placeholder="给员工派活儿…（可把文件拖到这里，或点右侧回形针上传）"
+        placeholder={employee?.kind === 'lead' ? LEAD_CHAT_PLACEHOLDER : CHAT_PLACEHOLDER}
         sendDisabled={chatSession === null || !hasPayload}
         onFoldedChange={setFoldCount}
         busy={chat.working}

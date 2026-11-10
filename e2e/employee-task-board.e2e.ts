@@ -705,11 +705,14 @@ test('TC-245 九态标签三处一致：叫停 / 死信不混进「已完成」'
   await disposeEmployee(request, emp.id)
 })
 
-test('TC-246 叫停任务不再算「在办」：拒绝改派、后继不被错误解锁', async ({ request }) => {
+test('TC-246 叫停任务不再算「在办」：拒绝改派、后继被连带叫停（2026-11-09 L4 口径）', async ({ request }) => {
   const emp = await createTestEmployee(request, { namePrefix: 'E2E叫停在办' })
   const team = await createTestTeam(request, [emp.id], 'E2E叫停在办群')
 
-  // 后继任务 blockedBy 前驱：前驱「被放弃」不等于「完成」，不能解锁后继
+  // 后继任务 blockedBy 前驱：前驱「被放弃」不等于「完成」，不能解锁后继开工。
+  // 2026-11-09（L4）口径变更：前驱终止后，后继不再「永久待认领」——那是一条没人催、
+  // 没人看得见的死链（SLA 只管 in_progress）。现在改为**连带叫停**并在群里播报，
+  // 由 Lead/真人重新排活。断言因此从「仍是 pending」改为「被置 cancelled 且没开工」。
   const predecessor = await api.createTask(request, { teamId: team.id, title: uniqueName('E2E前驱-会被叫停') })
   const successor = await api.createTask(request, {
     teamId: team.id,
@@ -728,9 +731,17 @@ test('TC-246 叫停任务不再算「在办」：拒绝改派、后继不被错�
   })
   expect(reassignErr, '已叫停任务还能改派（会被当成仍在飞）').toMatch(/终态|已叫停|不可|settled/i)
 
-  // ② 后继仍是待认领（没因前驱被叫停而解锁）
+  // ② 后继**没有开工**（前驱终止不是完成，谁也不能开工），且不再挂在 pending 里当死链
   const successorNow = (await api.tasksByIds(request, [successor.id]))[0]!
-  expect(successorNow.status, '前驱叫停把后继错误解锁了').toBe('pending')
+  expect(successorNow.status, '前驱叫停把后继错误解锁开工了').not.toBe('in_progress')
+  expect(successorNow.status, '前驱叫停后后继仍是 pending（死链：没人催、没人看得见，L4 应连带叫停）').toBe('cancelled')
+
+  // ②b 连带叫停必须在群里说出来（否则人只看到一条任务静默消失）
+  const msgs = await api.listTeamChat(request, team.id)
+  expect(
+    msgs.some((m) => m.content.includes('后续任务一并叫停') && m.content.includes('E2E后继-不该被解锁')),
+    '连带叫停没有群播报（人不知道后继被一起作废了）',
+  ).toBe(true)
 
   // ③ 叫停任务不再计入 owner 的在飞负载（tasksByOwner 只应给非终态）
   const owned = await api.tasksByOwner(request, emp.id)

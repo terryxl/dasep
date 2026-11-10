@@ -1,0 +1,102 @@
+/* 设置 · 插件配置：二级 tab 内容区。
+   竖列子菜单 / 内容区骨架复用 param-settings.module.scss（.root/.subNav/.pane/...）。
+   这里只负责：DSH 主题别名桥接 + 空态/错误/刷新/插件内容容器。 */
+
+.body {
+  /* DSH 官方插件 CSS 一律引用 --dsw-alias-*；壳的主题令牌是 --card/--text/--line 等。
+     在插件内容的祖先节点上把别名映射过去：插件一行不用改，颜色也跟随壳主题。 */
+  --dsw-alias-bg-layer-1: var(--card-2);
+  --dsw-alias-bg-layer-2: var(--surface);
+  --dsw-alias-bg-layer-3: var(--surface-hover);
+  --dsw-alias-bg-mask-1: rgba(0, 0, 0, 0.62);
+  --dsw-alias-border-l1: var(--white-07);
+  --dsw-alias-border-l2: var(--line);
+  --dsw-alias-label-primary: var(--text);
+  --dsw-alias-label-secondary: var(--text-2);
+  --dsw-alias-label-tertiary: var(--text-3);
+  --dsw-alias-label-on-accent: #ffffff;
+  --dsw-alias-state-business-primary: #7c8cff;
+  --dsw-alias-state-success-primary: #3ecf8e;
+  --dsw-alias-state-warning-primary: #f0b35b;
+  --dsw-alias-state-error-primary: #f06565;
+  --dsw-mask-blur: 12px;
+  --ease-instrument: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-settle: cubic-bezier(0.34, 1.4, 0.4, 1);
+
+  min-width: 0;
+  color: var(--text);
+}
+
+/* 插件页面自身多为整页布局，容器不额外加内边距/卡片，避免双重框。 */
+.host {
+  min-height: 120px;
+}
+
+.state {
+  padding: 28px 4px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.error {
+  padding: 12px 14px;
+  border: 1px solid var(--error-text);
+  border-radius: var(--radius-sm);
+  background: rgba(240, 101, 101, 0.08);
+  color: var(--error-text);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.warnings {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.8;
+}
+.warnings b {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.refreshBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid var(--line-field);
+  border-radius: 8px;
+  background: var(--white-04);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.15s;
+}
+.refreshBtn:hover {
+  background: var(--white-07);
+  color: var(--text);
+}
+.refreshBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.refreshBtn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--white-06);
+  color: var(--text-3);
+  font-size: 10.5px;
+}

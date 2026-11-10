@@ -113,6 +113,13 @@ export interface DesktopConfig {
      * 这里只占位一个空对象键，让 `dasep-config/set` 的 validatePatch 放行该 key。
      */
     employeeModule: Record<string, unknown>
+    /**
+     * 契约生成（openapi-forge 技能）参数（设置·契约生成页写）。
+     * ⚠️ 默认值**不在本文件**：类型与钳制在
+     * `dasep-desktop/tools/openapi-forge/config.ts`，这里只占位一个空对象键，
+     * 让 `setDesktopConfig` 的 validatePatch 放行该 key（可选能力自包含）。
+     */
+    openapiForge: Record<string, unknown>
 }
 
 /* ------------------------------------------------------------------ */
@@ -161,6 +168,11 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
         type: 'object',
         default: {},
         description: '数字员工模块全局参数（默认值与合并在 dasep-employee 模块内 employee-settings.ts）',
+    },
+    openapiForge: {
+        type: 'object',
+        default: {},
+        description: '契约生成（openapi-forge）参数：探测超时 / 页面归属窗口 / 登录态保留 / 语料合并 / LLM 增强',
     },
 }
 

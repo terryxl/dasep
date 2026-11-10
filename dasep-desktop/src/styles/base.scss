@@ -34,8 +34,19 @@ samp {
   letter-spacing: normal;
 }
 
-// 全局禁止选中（左侧栏 / 顶栏 / 页面等一律不可选择），仅输入控件与 [data-selectable] 例外
+// 全局默认允许鼠标选中文字（2026-11-09）：此前 body 一律 user-select:none，
+// 提示词 / 技能 / 连接器 / 数字员工 / 插件的查看与编辑页面里，正文、模板、
+// 配置原文、安装日志全都拖选不了，只能给每个容器单独补 data-selectable。
+// 策略反过来：正文默认可选，只在明确的交互控件上关掉选择，避免双击 / 拖动误选。
 body {
+  user-select: text;
+  -webkit-user-select: text;
+}
+button,
+[role="button"],
+[role="tab"],
+[role="menuitem"],
+[draggable="true"] {
   user-select: none;
   -webkit-user-select: none;
 }
@@ -44,14 +55,18 @@ textarea {
   user-select: text;
   -webkit-user-select: text;
 }
-[data-selectable] {
+// 局部 none 容器（tab、开关、拖拽条）内部仍需放行的文本，继续用 data-selectable 开洞
+[data-selectable],
+[data-selectable] * {
   user-select: text;
   -webkit-user-select: text;
 }
+::selection,
 [data-selectable] ::selection,
 input::selection,
 textarea::selection {
   background: #1a6bf0;
+  color: #fff;
 }
 
 body::before {

@@ -80,3 +80,22 @@ export interface TeamDraftValidation {
   /** ok=true 时为清洗后的草案；否则 undefined。 */
   draft?: TeamDraft
 }
+
+/**
+ * 异常日志的统一上下文：错误文案 + 调用栈。
+ *
+ * 「一句话建团队」跨 RPC → 生成器 → LLM → 校验 → 事务五层，任何一层抛错都要能
+ * 直接看出是哪一层、哪次请求；只记 `String(err)` 会丢掉 stack，排查时只能靠猜。
+ * 零依赖纯函数，前后端都能用（经 domain barrel 导出）。
+ */
+export function errorContext(err: unknown): { error: string; stack: string } {
+  return {
+    error: err instanceof Error ? err.message : String(err),
+    stack: err instanceof Error ? (err.stack ?? '') : '',
+  }
+}
+
+/** 业务自述的日志摘要：够定位「用户当时说了什么」，又不把 2000 字全文塞进日志文件。 */
+export function businessExcerpt(business: string, max = 200): string {
+  return business.slice(0, max)
+}

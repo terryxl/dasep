@@ -182,6 +182,27 @@
       "source": "bundled",
       "modelInvocable": false,
       "userInvocable": true
+    },
+    {
+      "id": "openapi-forge",
+      "version": "0.1.0",
+      "risk": "high",
+      "permission": "workspace-write",
+      "write_ops": true,
+      "slash": [
+        "/openapi"
+      ],
+      "tools": [
+        "openapi_probe_source",
+        "openapi_record_start",
+        "openapi_record_stop",
+        "openapi_build_spec",
+        "openapi_coverage_report",
+        "openapi_write_contract"
+      ],
+      "source": "bundled",
+      "modelInvocable": false,
+      "userInvocable": true
     }
   ]
 }

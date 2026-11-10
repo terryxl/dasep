@@ -23,6 +23,8 @@ import { DEFAULT_EMPLOYEE_CAPABILITIES } from '../capabilities.ts'
 import {
   TEAM_DRAFT_MAX_BUSINESS_CHARS,
   TEAM_DRAFT_MAX_EMPLOYEES,
+  businessExcerpt,
+  errorContext,
   type TeamDraft,
 } from './contract.ts'
 import { normalizeDraftCapabilities, validateTeamDraft } from './validate.ts'
@@ -66,15 +68,29 @@ function candidateRoots(): string[] {
   return out
 }
 
+/** 模块根缺失只告警一次，避免每次生成草案都刷同一条（属部署问题，不是单次请求问题）。 */
+let rootMissingLogged = false
+
 /** 找到含 SKILL.md 的模块根；找不到返回 null。 */
 export function resolveSkillRoot(): string | null {
+  const where = 'domain/team-provision/draft-generator.ts#resolveSkillRoot'
   for (const root of candidateRoots()) {
     try {
       const file = join(root, SKILL_REL, 'SKILL.md')
       if (existsSync(file) && statSync(file).isFile()) return root
-    } catch {
-      // 权限 / 路径异常：继续试下一个候选。
+    } catch (err) {
+      log().debug('团队构建助手候选模块根不可读', {
+        where,
+        root, error: err instanceof Error ? err.message : String(err),
+      })
     }
+  }
+  if (!rootMissingLogged) {
+    rootMissingLogged = true
+    log().warn('团队构建助手找不到模块根（提示词回落内联契约）', {
+      where,
+      cwd: process.cwd(), hint: 'DASEP_EMPLOYEE_MODULE_ROOT',
+    })
   }
   return null
 }
@@ -88,7 +104,7 @@ export function readReference(name: string): string | undefined {
   } catch (err) {
     log().warn('团队构建助手读取提示词失败（回落内联通用契约）', {
       where: 'domain/team-provision/draft-generator.ts#readReference',
-      fields: { name, error: err instanceof Error ? err.message : String(err) },
+      name, error: err instanceof Error ? err.message : String(err),
     })
     return undefined
   }
@@ -122,7 +138,11 @@ function capabilitySection(): string {
       '写组名，或写组内的具体工具名都可以；组名会被服务端展开成该组全部工具。清单外的名字一律不要写。',
       '不确定就少写或留空数组，服务端会补默认能力。',
     ].join('\n')
-  } catch {
+  } catch (err) {
+    log().warn('团队构建助手读取权限矩阵失败（本次能力清单置空）', {
+      where: 'domain/team-provision/draft-generator.ts#capabilitySection',
+      error: err instanceof Error ? err.message : String(err),
+    })
     return [
       '## 当前可用能力清单',
       '本次未能读取能力清单，capabilities 一律留空数组（服务端会补默认能力）。',
@@ -259,45 +279,98 @@ function parseDraftJson(raw: string): { teamName: string; employees: readonly un
  * 全部失败抛带原因的错误 —— 前端确认卡会原样展示，绝不回落到写死的岗位清单。
  */
 export async function buildTeamDraft(business: string, options: BuildDraftOptions = {}): Promise<TeamDraft> {
+  const started = Date.now()
+  const where = 'domain/team-provision/draft-generator.ts#buildTeamDraft'
   const text = business.trim().slice(0, TEAM_DRAFT_MAX_BUSINESS_CHARS)
-  if (text === '') throw new Error('请先描述你的业务（做什么、平时有哪些环节、想让数字员工分担什么）')
+  /** 每次日志都带这份现场：用户说了什么、当次清单有多大、第几轮、耗时。 */
+  const context = {
+    businessChars: text.length,
+    business: businessExcerpt(text),
+    availableSkills: options.availableSkills?.length ?? 0,
+  }
+  if (text === '') {
+    log().warn('团队草案生成入参为空', { where, ...context })
+    throw new Error('请先描述你的业务（做什么、平时有哪些环节、想让数字员工分担什么）')
+  }
   const llm = options.llm ?? null
   if (llm === null) {
+    log().warn('团队草案生成无可用模型（不伪造岗位）', { where, ...context })
     throw new Error('当前没有可用模型，无法生成团队方案。请先在「设置 · 模型」里配置模型后重试。')
   }
   const system = buildSystem(options.availableSkills)
   const skillNames = options.availableSkills === undefined
     ? null
     : new Set(options.availableSkills.map((s) => s.name))
+  log().info('团队草案生成启动', {
+    where,
+    ...context, maxAttempts: 2, systemChars: system.length, firstMaxTokens: FIRST_MAX_TOKENS,
+  })
   let lastError = '模型未返回可解析的草案'
+  let lastRaw = ''
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const attemptStarted = Date.now()
     const prompt = attempt === 0
       ? text
       : `${text}\n\n【上一次输出不合格，请修正后重新只输出 JSON】\n${lastError}`
+    const round = {
+      ...context,
+      attempt: attempt + 1,
+      maxTokens: attempt === 0 ? FIRST_MAX_TOKENS : RETRY_MAX_TOKENS,
+    }
     try {
-      const raw = await llm({
+      lastRaw = await llm({
         system,
         prompt,
-        maxTokens: attempt === 0 ? FIRST_MAX_TOKENS : RETRY_MAX_TOKENS,
+        maxTokens: round.maxTokens,
         timeoutMs: LLM_TIMEOUT_MS,
       })
-      const parsed = parseDraftJson(raw)
+      const parsed = parseDraftJson(lastRaw)
       const candidate: unknown = {
         teamName: parsed.teamName,
         business: text,
         employees: cleanEmployees(parsed.employees, skillNames),
       }
       const v = validateTeamDraft(candidate)
-      if (v.ok && v.draft !== undefined) return v.draft
+      if (v.ok && v.draft !== undefined) {
+        log().info('团队草案生成通过校验', {
+          where,
+          ...round, teamName: v.draft.teamName, employees: v.draft.employees.length,
+          rawChars: lastRaw.length, attemptMs: Date.now() - attemptStarted,
+          elapsedMs: Date.now() - started,
+        })
+        return v.draft
+      }
       lastError = v.errors.length > 0 ? v.errors.join('；') : '草案未通过服务端校验'
+      // 带上模型原始输出片段：事后能看出是格式错、字段错还是编造了清单外的名字。
+      log().warn('团队草案未通过校验（回灌错误重试）', {
+        where,
+        ...round, errors: v.errors, parsedTeamName: parsed.teamName,
+        parsedEmployees: parsed.employees.length,
+        rawChars: lastRaw.length, rawExcerpt: businessExcerpt(lastRaw, 300),
+        attemptMs: Date.now() - attemptStarted,
+      })
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err)
       log().warn('团队草案生成本轮失败', {
-        where: 'domain/team-provision/draft-generator.ts#buildTeamDraft',
-        fields: { attempt, error: lastError },
+        where,
+        ...round, rawChars: lastRaw.length,
+        rawExcerpt: businessExcerpt(lastRaw, 300),
+        attemptMs: Date.now() - attemptStarted, elapsedMs: Date.now() - started,
+        ...errorContext(err),
+      })
+    }
+    if (attempt === 0) {
+      log().info('团队草案首轮不合格，放大预算重试一次', {
+        where,
+        ...context, reason: businessExcerpt(lastError, 300), retryMaxTokens: RETRY_MAX_TOKENS,
       })
     }
   }
+  log().error('团队草案生成最终失败（两轮均未产出合法草案）', {
+    where,
+    ...context, attempts: 2, lastError,
+    rawExcerpt: businessExcerpt(lastRaw, 300), elapsedMs: Date.now() - started,
+  })
   throw new Error(`团队草案生成失败：${lastError}`)
 }

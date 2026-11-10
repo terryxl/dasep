@@ -312,14 +312,20 @@ test.fixme('TC-239 被催办的员工真在群里回应 / TC-240 唤醒失败回
 test('TC-241 非任务型标题不再催办且历史数据一字不动（真任务照常催办）', async ({ request }) => {
   test.setTimeout(240_000)
   const owner = await createTestEmployee(request, { namePrefix: 'E2E SLA标题闸' })
+  // 对照组必须**另一个人**（2026-11-09）：员工在同一团队里回话会刷新「自己名下所有 in_progress 任务」
+  // 的 activity_at（群聊回复无法归因到具体任务，这是既有的误刷口径）。若两条任务同一个 owner，
+  // 对照组被催 → 员工回话 → 顺带把僵尸的 activity_at 也刷新，本用例就会误报「历史数据被动过」。
+  const other = await createTestEmployee(request, { namePrefix: 'E2E SLA标题对照' })
   // 非任务型标题：不含派活动词 → looksLikeTask=false → classifyIntent；无模型时 fallback='chat' → 跳过催办
   const zombieTitle = uniqueName('E2E @小测 在不在')
   const { task: zombie, team } = await claimedTask(request, owner.id, null, 'E2E SLA标题群', zombieTitle)
   // 真任务标题（含明确派活动词 → 确定性快筛判成 task，不烧模型）
   const realTitle = uniqueName('E2E 整理历史订单 标题闸对照')
-  const real = await api.createTask(request, { teamId: team.id, title: realTitle, ownerId: owner.id })
+  // other 必须先成为团队成员，否则创建/认领会被成员校验拦住。
+  await api.addTeamMember(request, team.id, other.id)
+  const real = await api.createTask(request, { teamId: team.id, title: realTitle, ownerId: other.id })
   const realTask =
-    real.status === 'in_progress' ? real : await api.claimTask(request, real.id, real.revision, owner.id)
+    real.status === 'in_progress' ? real : await api.claimTask(request, real.id, real.revision, other.id)
 
   // 两条都拨到 stale 档（>15min 且 <45min）
   ageTask(zombie.id, { activityAgoMinutes: 30 })
@@ -368,6 +374,7 @@ test('TC-241 非任务型标题不再催办且历史数据一字不动（真任�
   await api.removeTask(request, realTask.id)
   await api.removeTeam(request, team.id)
   await disposeEmployee(request, owner.id)
+  await disposeEmployee(request, other.id)
 })
 
 test('TC-262 单聊任务（originKind=chat）SLA 只发单聊催办 / 不进群 / 不自动回收', async ({ request }) => {

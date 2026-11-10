@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog"
 import { getModelLabel, setModelLabel } from "../../store/modelStore";
 import type { ModelSelection } from "../../services/types";
-import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions } from "./catalogView.ts";
+import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions, providerLabel } from "./catalogView.ts";
 import { modelButtonLabel } from "./modelButtonLabel.ts";
 import { ICONS, IconCaret } from "@dasep-ai/component"
 import home from "../../styles/home.module.scss";
@@ -399,7 +399,7 @@ export default function ModelPicker({
                         className={home.modelGroupHead}
                         title={`provider 路由 ${group.id}`}
                       >
-                        {group.name}
+                        {providerLabel(group)}
                       </div>
                       {group.models.map((model) => {
                         const on = current !== null && current.provider === group.id && current.model === model.id;
@@ -407,7 +407,7 @@ export default function ModelPicker({
                           <div
                             className={on ? `${home.mi} ${home.on}` : home.mi}
                             key={model.id}
-                            onMouseEnter={(e) => hoverRow({ provider: group.id, providerName: group.name, model }, e.currentTarget)}
+                            onMouseEnter={(e) => hoverRow({ provider: group.id, providerName: providerLabel(group), model }, e.currentTarget)}
                             onClick={() => {
                               // 切模型：带该模型自己的策略——'auto' → 不带 effort（host 自动判定，
                               // DSH 用 defaultEffort 作合法底值）；具体档位 → 带；没写 → 目录 defaultEffort。

@@ -269,6 +269,12 @@
 - `ticket-*` 组（约 3000 行）本次只抽读了 RPC 入口与看门狗参数，未逐函数评审；G4 建议的用例需要在补测时一并做代码走查。
 - 执行结果文档里的 228 条用例我没有逐条复跑（仓库当前未构建、未启动 `pnpm dev:all`），本报告的“通过/失败”引用均来自该文档，代码层面的结论来自源码。
 - **2026-11-09 生命周期六组修复后的未验证项**：全量 e2e（`e2e/employee-*.e2e.ts`）仍未复跑，本轮只有 `pnpm typecheck` + `tsc` 重编 + 两组临时脚本断言（数据层 20 条、收口/叫停 10 条，跑完已删）；「管家收到 collect 意图后真的回一条总结」「管家按 approval 意图代批」需要真实模型跑群聊才看得出来；`pendingNudgeMinutes` 只验证了 DAO 与设置清洗，未经过一轮真实 tick；截断告警只验证了编译，未造 200+ 积压触发过。
+- **e2e 复跑进度（2026-11-09 21:30 前后，环境多次重启干扰）**：`employee-robustness` 4 passed / 9 skipped / exit=0；`employee-task-board` 12 passed / 5 skipped / exit=0（TC-246 已按 L4 新口径改断言：后继被连带叫停 + 群播报，不再是「仍 pending」）。`employee-sla-watchdog` / `employee-pending` 两次跑到一半都遇到 `connect ECONNREFUSED ::1:1420`（用户重启 dev:all，日志里有对应 Ctrl+C 记录），**这两份尚未取得可信结果**，需在环境稳定后重跑。
+- **e2e 最终结果（2026-11-09 22:30，环境 22:29 重启、加载 21:50 产物）**：`employee-sla-watchdog` + `employee-pending` 合并跑 **7 passed / 75 skipped / exit=0 / 8.0m**（TC-145a/145b/242/243/244/241/262 全绿）；`employee-task-board` + `employee-robustness` 合并跑 **16 passed / 14 skipped / exit=0 / 3.1m**（含 TC-246、TC-215）。四份 spec 至此全部 exit=0，无红用例。
+- **本轮两个失败的真实原因（都不是本轮新引入的功能回归）**：① **TC-242** 挂在建员工那一步——`昵称「E2E昵称-157-60」与员工「E2E 真任务-1108-160157-60」的昵称重复`，是**测试数据污染**：昵称由 `name.slice(-6)` 派生（时间戳尾巴+两位随机），跨轮次会撞上前几次被 Ctrl+C 打断留下的员工；已把 `e2e/support/dasep.ts` 的昵称加独立随机段，复跑变绿。② **TC-241** 报「僵尸任务 activity_at 被动过」——**L11 第一版（连续 3 轮失败按任务处理）的直接后果**（`router.model` 为空 → 每条都失败 → 第 3 轮把 `E2E @小测 在不在` 当任务并进 SLA 评估，刷新了 `activity_at`，差值 ≈31min 恰好等于一次 ageTask 的 30 分钟档）。改口径后仍有一次红，根因是**用例自身不隔离**：僵尸与对照组共用同一个 owner，对照组被催 → 员工在群里回话 → `touchTaskActivity` 会刷新「自己名下所有 in_progress 任务」的 `activity_at`（群聊回复无法归因到具体任务，是既有口径），把僵尸顺带刷新了。已给对照组换独立员工（并 `addTeamMember` 入队），复跑变绿。
+- **§8.1 日志的实地验证情况**：`标题判定模型不可用（本轮跳过，不写缓存，稍后重试）` 在 22:2x 的跑次里实时出现 7 条，`where=index.ts#apply().slaNonTask` 与字段正确；其余节点（`task_assign 执行完成` / `后继解锁扫描完成` / `员工交付已播报` / `收尾开始` / `管家收口跳过` / `连带叫停后继`）在这四份 e2e 里**没有被走到**，仍属「静态核对、未实测」。
+- **L10/L11 的证据来源**：两条缺陷均由 `~/.dasep/logs/2026-11-09/app.log` 的重复异常定位（`消息所属团队不存在` 每分钟一条、`classifyIntent aborted` 紧跟 `标题不是任务 → 跳过催办`），修复后只做了 typecheck + 重编；**未用自动化用例或真实 tick 复现**，对应手工用例 TC-298 / TC-299 尚未执行。
+- **§8.1 日志补全只做到部分实测**：`SLA：标题判定模型不可用…` 已在真实跑次里 grep 到（字段与 `where` 正确），但 `task_assign 执行完成` / `后继解锁扫描完成` / `员工交付已播报` / `收尾开始` / `管家收口跳过` / `连带叫停后继` 这几条对应的业务链（Lead 拆活、交付验收、管家收口）在现有 e2e 里没有被走到，仍是静态核对。
 
 ---
 
@@ -293,6 +299,24 @@
 ---
 
 ## 8. 修复记录（2026-11-09，P1 三处已落地）
+
+### 8.1 生命周期日志补全（2026-11-09，按 `employee-mailbox-service.ts` 口径）
+
+口径统一为：`log().info/warn('中文结论（括号里写后果）', { where: '<文件>#<函数名>', fields: { 关键 id + 计数/原因 } })`；失败一律带 `error: String(err)`，不吞异常。只补**判断结论**与**静默返回**，不补「函数进来了」这类无信息噪声。
+
+| 节点 | 文件 | 新增日志（grep 关键词） | 要回答的问题 |
+| --- | --- | --- | --- |
+| 群聊入口 → 派活 | `index.ts#apply().assign` | `群聊任务已认领并投喂`、`群聊任务落板但暂不投喂`、`Lead 意图已落板`（加 `assigned/proposed/gate`） | 这条群消息到底派了几条、哪条立即开工、哪条在等前置 |
+| 改派支线（SLA 回收唤醒） | `index.ts#leadIntentTimer.reassign` | `改派回执播报失败` ×2、`改派前拉员工进团队失败`、`改派播报失败` | Lead 说 @ 了但群里没声，是播报挂了还是根本没改派 |
+| 待开工老化（L5） | `index.ts#apply().pendingNudge` | `待开工催办失败回退 release 也失败`、`写节流戳失败`，单条 warn 带 `ownerId/dispatchState` | claim 成功但投喂失败时，任务有没有回退到待认领 |
+| 交付 / 验收收尾 | `employee-task-settle.ts` | `员工交付已播报`、`验收通过收尾开始`、`人工结案收尾开始` | 交付/结案这条链有没有真的跑完（播报-解锁-收口） |
+| 收口（L1） | `employee-task-settle.ts#notifyLeadCollect()` | `管家收口跳过：mailbox.notifyTaskIntent 未注入`、`…不属于群聊来源`、`…团队无 Lead`、`…批次数据不一致`、`管家收口暂缓：同批任务尚未全部结束`（带 `pendingIds`）、`…60s 去重窗口内已投喂过` | 「管家为什么没收到总结」的五种原因，各有一条日志 |
+| 后继解锁 / 连带叫停 | `employee-task-settle.ts` | `后继已就绪但停在「待派发确认」`、`后继解锁扫描完成`（`unblocked/manual/proposedSkip/stillBlocked/skipped`）、`终止任务已连带叫停后继`（含 `dependentIds` 与原 `dispatchState`）、`终止任务无需连带叫停` | 串行链断在哪一环、叫停停了哪几条 |
+| 派发确认 | `employee-task-settle.ts` | `派发确认已批准并开工`、`派发确认已驳回` | 草案最终是开了还是废了 |
+| 工具拆活 | `employee-collab-tools.ts#tool:task_assign()` | `task_assign 执行完成`（`created/failed/pulled/awaitingApproval/deferred/undelivered/gate`） | Lead 自称派了 N 条，其中几条真叫醒了人 |
+| 群聊定向派发 | `employee-rpc.ts#teamChatSend.assign` | `群聊定向派发回执播报失败` | 任务已投喂但群里没看到回执 |
+
+> 说明：这些是**可观测性改造**，不改行为；`typecheck` exit=0、`tsc` 已重编 dist（21:39:02），但**没有**逐条在日志里验证过——需要重启后跑一轮真实群聊/任务链才能确认 `where` 与字段正确（已记入 §6）。
 
 | 缺陷 | 改动 | 文件 |
 | --- | --- | --- |
@@ -396,6 +420,7 @@ B8（`assertMemorySubject`）与 B11（`setStatus` 回执）在 RPC 闭包内，
 - **落地（2026-11-09）**：`index.ts` 群聊主路径建任务时按 `assignReviewEnabled` 落 `dispatch_state='proposed'`，**不 claim、不投喂**，并把草案数上抛：群播报改口为「已创建 N 个子任务，其中 M 条**待真人确认派发**，确认后才会叫醒 @某人」（原口径说「已指派」，而员工其实没收到——这是最容易出的假象）；审计 `detailJson` 补 `proposed`。
   - 人类在群里显式 @ 员工（`employee-rpc.ts::teamChatSend`）仍不过闸（人当场点名即确认），但新增一条回执「已直接派给『X』（真人在群里点名指派，不经过派发确认闸）」——例外必须在播报里写清。
   - 串行子任务同样逐条落 proposed：与 `task_assign` 工具的口径一致（每条都要点头），不会出现「批了第一条、后面偷偷开跑」。
+  - **默认值改关（2026-11-09 二次调整，用户口径）**：`assignReviewEnabled` 的代码级默认从 `true` 改为 `false` —— 上一版"默认开 + 覆盖群聊主路径"会让开箱即用的每条群聊任务都停在「待派发」，人不在电脑前等于全员停摆（还会被 L5 每 30 分钟催一次）。现在：**默认不拦**，要人在派活前把关时到设置里显式打开；打开后的行为（群聊主路径也过闸、播报改口、真人 @ 不过闸）完全不变。同步改了 `task_assign` 的工具描述（它原来对 Lead 说"默认开"）、运行配置 `~/.dasep/dasep-desktop/config.yml` 里的既有 `true`（不改进程读到的仍是旧值，改默认等于没改）。
 
 ### L4【P2 · 已修 2026-11-09】叫停 / 死信不处理「下游被阻断」，群里也没有一句话
 
@@ -445,6 +470,39 @@ B8（`assertMemorySubject`）与 B11（`setStatus` 回执）在 RPC 闭包内，
 - 员工交付后验收通过时只有群消息 @ 负责人，没有像打回那样直投任务会话（`employee-rpc.ts:1332-1345` 只有 reject 直投）。群消息在任务会话里不一定会被员工下一轮看到，属于「告知可能丢失」，建议 accept 也发一句任务会话回执。
 - **落地（2026-11-09）**：`announceSubmitted` / `announceReviewed` 文末都带上 `任务 <id>`（同名任务/一串子任务时能直接回任务板定位）；`employee/taskReview` 的 accept 分支补 `sendTaskChat`：「[验收通过] 『X』已通过验收（备注）…这条任务到此结束，不用再改」，与 reject 对称，失败只 warn（库里已置 accepted）。
 
+### L10【P1 · 已修 2026-11-09】awaiting 意图超时兜底：团队没了就永远重试，意图永不终态
+
+实证（`~/.dasep/logs/2026-11-09/app.log`，每分钟一条）：
+
+```
+[dasep-employee-store] 单条 awaiting 超时兜底失败（下轮重试）：Error: [dasep-storage] 消息所属团队不存在: 3845361a-...
+```
+
+`index.ts` 的 stale 分支顺序是 `chatStore.send()` → `incAttempt()` → `markFailed()`。团队被删（或换库、e2e 清理）后 `send` 抛「消息所属团队不存在」，异常在 `markFailed` 之前被 catch，于是 `attempts` 永不增长：
+
+- `listAwaitingOlderThan(..., intentMaxAttempts)` 按 attempts 过滤 → 这条意图每次都命中 stale 列表；
+- 每 60s tick 重跑一次 → 日志无限刷、审计里永远有一条「处理中」的意图；
+- 叫停/授权超时的语义也失效：员工/真人得不到任何回执，面板上这条永远挂着。
+
+**落地**：catch 里区分两种终态并**强制收口**——① `String(err)` 含「团队不存在/团队已删除」→ 说明回执永远发不出去，直接 `incAttempt + markFailed`，审计 `lead-intent/timeout-orphan`；② 其它错误累计到 `intentMaxAttempts` → 同样置终态，审计 `lead-intent/timeout-unreplied`。两条都带 `attempts / missingTeam / error(前 200 字)`，`markFailed` 自身失败只 warn 下轮再试。改完不再有「无限重试」路径：最多 3 轮必然终态。
+
+### L11【P1 · 已修 2026-11-09】SLA 标题判定把「模型失败」当成「不是任务」并永久缓存 → 一次抖动，这个任务永久无人催
+
+实证（同日志）：`classifyIntent() 失败：模型生成失败（终止原因：aborted）` 紧跟 `SLA：非任务型标题判定 intent=chat source=fallback` 与 `标题不是任务 → 跳过催办`。`router.model` 为空（壳侧回落全局默认，模型不可用时直接 abort）时每条都走这条路径。
+
+原逻辑 `titleIntent = probed ?? 'chat'` + `slaTitleIntent.set(task.id, titleIntent)`：**判不出来被写成结论并缓存**。一次超时/解析失败就把该任务永久归为闲聊，之后再也不会催办、也不 release，SLA 看门狗对它彻底失明——正是「监督链断掉」最隐蔽的一种。
+
+**落地**（2026-11-09 二次修正，见下方「实测回退」）：
+
+- `probed === null` 不再等于 `chat`：**本轮跳过、不写任何结论缓存**，也不改任务任何字段；只用 `slaProbeNextAt` 做 10 分钟任务级节流，避免同一批任务每 60s 重复烧模型；
+- 判定成功则清掉节流戳；非空结论照旧缓存（不重复烧模型）；
+- 确定性快筛 `looksLikeTask` 仍在模型之前，真任务根本不进模型路径；
+- 日志：`SLA：标题判定模型不可用（本轮跳过，不写缓存，稍后重试）`（带 `taskId/title/retryInMs`），成功后 `SLA：非任务型标题判定 source=llm`。
+
+**实测回退（第一版落地被判错）**：第一版写成「连续 3 轮失败 → 按任务处理」，理由是「宁可误催一次，也不静默失守」。跑 `employee-sla-watchdog` 时 TC-241 当场抓到反例——`config.yml` 的 `router.model` 为空，模型**长期**不可用，第 3 轮（21:47:58）把历史僵尸标题 `E2E @小测 在不在` 判成任务并刷新了 `activity_at`（`expected 1794230111728 / received 1794231968000`，差 ≈31min），直接违反用户定的「非任务型历史僵尸任务一字不动」。结论：模型不可用时**必须什么都不做**——宁可不催，也不改历史数据；「静默失守」由日志显式告警兜底，而不是靠猜结论。
+
+**未覆盖**：`router.model` 长期不可用时，标题含派活动词的真任务不受影响（走确定性快筛），但标题隐晦的真任务会在这段时间内不被催办——这是已知取舍，日志里有每 10 分钟一条的告警可查。无单测，靠 TC-241 / TC-299 间接覆盖。
+
 ### 建议实施顺序
 
 | 顺序 | 项 | 状态 | 理由 |
@@ -455,6 +513,9 @@ B8（`assertMemorySubject`）与 B11（`setStatus` 回执）在 RPC 闭包内，
 | 4 | **L3** 派发闸统一入口 | 已完成 | 涉及产品口径（人类 @ 是否过闸），要先定口径 |
 | 5 | **L5 + L8** 督导补盲 | 已完成 | 同一 tick 同一类改动，一起做省一次回归 |
 | 6 | **L4 + L6 + L9** | 已完成 | 播报类补全，收益可感知但不动主流程 |
+| 7 | **L10** awaiting 意图超时兜底 | 已完成 | 日志实证的无限重试，直接让意图永远收不了口 |
+| 8 | **L11** SLA 标题判定失败缓存 | 已完成 | 一次模型抖动就永久停催，是「监督静默失守」最隐蔽的一类 |
 
 > 2026-11-09 收尾：六组全部落地并通过 typecheck / 编译 / 两组运行时断言；L8 的截断告警同日补齐；用例文档已新增 §48（TC-272～TC-297，26 条，未执行），并把 TC-144 改成九态、TC-158 拆为 158 / 158b、TC-215 补上「collect 意图」与「派发闸」两条观察项。剩下的只有全量 e2e 复跑与需要真实模型的两条（collect 总结 / approval 代批）。
-| 6 | **L4 + L6 + L9** | 播报类补全，收益可感知但不动主流程 |
+>
+> 同日追加（L10/L11，来自重启后 app.log 的真实异常）：超时回执在团队被删后无限重试、意图永不终态；SLA 标题判定把「模型失败」永久缓存成「不是任务」，一次抖动即永久停止催办。两处已修 + 重编，详见下方 L10/L11。

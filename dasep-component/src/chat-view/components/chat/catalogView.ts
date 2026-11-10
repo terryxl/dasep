@@ -67,6 +67,19 @@ const EFFORT_NAME_ZH: Readonly<Record<string, string>> = {
 }
 
 /**
+ * 分组抬头 / 详情面板里该显示的「提供商名」。
+ *
+ * `自定义` 是设置页那张通用服务商卡片的名字，不是 provider 的身份；用户手写网关时
+ * 照抄进档案后，弹层里就会并排出现两个「自定义」分组，谁也分不清是哪个端点。
+ * 这类通用名一律退回真实 route id（弹层原本就用它做 title），其余名字原样显示。
+ * @param group - 目录分组（`session/modelCatalog.groups` 的一项）。
+ */
+export function providerLabel(group: { readonly id: string; readonly name?: string }): string {
+  const name = (group.name ?? '').trim()
+  return name === '' || name === '自定义' || name === 'Custom' ? group.id : name
+}
+
+/**
  * 从 `settings/describe` 取出用户声明过的 LLM 路由（`llm-pi-ai.providers` 的 key）。
  *
  * 取**生效值**（`view.value`，base 与 user 合并后）而不是只取 `user` 层：
