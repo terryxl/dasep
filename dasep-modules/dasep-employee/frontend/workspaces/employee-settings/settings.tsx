@@ -38,7 +38,7 @@ import {
   parseEmployeeModuleSettings,
   type EmployeeModuleSettings,
 } from "@domain/index";
-import { useModelOptions } from "../employees/shared";
+import { useGroupedModelOptions } from "../employees/shared";
 import s from "./settings-page.module.scss";
 
 const client = createRpcClient();
@@ -601,7 +601,7 @@ export default function EmployeeSettings() {
   const [tab, setTab] = useState<TabId>("assign");
   const [values, setValues] = useState<EmployeeModuleSettings>(DEFAULT_EMPLOYEE_MODULE_SETTINGS);
   // Router 模型下拉选项（与员工表单「模型」下拉同源：只列用户真实配置过的 LLM）。
-  const modelOptions = useModelOptions();
+  const modelGroups = useGroupedModelOptions();
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [err, setErr] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -1019,10 +1019,14 @@ export default function EmployeeSettings() {
                   onChange={(e) => patch((p) => ({ ...p, router: { ...p.router, model: e.target.value } }))}
                 >
                   <option value="">默认（跟随全局）</option>
-                  {modelOptions.map((o) => (
-                    <option key={o.key} value={o.key}>
-                      {o.label}
-                    </option>
+                  {modelGroups.map((g) => (
+                    <optgroup key={g.provider} label={g.provider}>
+                      {g.options.map((o) => (
+                        <option key={o.key} value={o.key}>
+                          {o.model}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>

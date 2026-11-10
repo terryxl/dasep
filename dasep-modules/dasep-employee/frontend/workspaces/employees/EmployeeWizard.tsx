@@ -23,7 +23,7 @@ import { useMemo, useState } from 'react'
 import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
-import { useModelOptions } from './shared'
+import { useGroupedModelOptions } from './shared'
 import { AVATAR_CHOICES } from './market/employeeAvatars'
 import styles from './employees.module.scss'
 
@@ -198,7 +198,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
   }, [wName, wNickname, employees, editEmp?.id])
 
   // S18b 模型选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
-  const modelOptions = useModelOptions()
+  const modelGroups = useGroupedModelOptions()
 
   // Skill 候选：与聊天输入框「/」弹出层**完全同源** —— 走 dasep-component 的共享 hook，
   // 共用同一份 fetchCatalog 与模块级缓存，因此 DB（dasep_skill 已启用）+ 本机 .agents 技能
@@ -362,8 +362,12 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
             <span className={styles.pubLabel}>模型（该员工对话时使用的模型；留空则跟随全局默认）</span>
             <select className={styles.pubSelect} value={wModel} onChange={(e) => setWModel(e.target.value)}>
               <option value="">默认（跟随设置）</option>
-              {modelOptions.map((o) => (
-                <option key={o.key} value={o.key}>{o.label}</option>
+              {modelGroups.map((g) => (
+                <optgroup key={g.provider} label={g.provider}>
+                  {g.options.map((o) => (
+                    <option key={o.key} value={o.key}>{o.model}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </label>

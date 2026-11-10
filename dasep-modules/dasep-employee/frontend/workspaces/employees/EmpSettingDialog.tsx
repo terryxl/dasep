@@ -5,7 +5,7 @@
  */
 import { useState } from 'react'
 import type { EmployeeRpc, EmpSettingTarget } from './shared'
-import { useModelOptions } from './shared'
+import { useGroupedModelOptions } from './shared'
 import styles from './employees.module.scss'
 
 export default function EmpSettingDialog({ setting, rpc, onClose, onSaved }: {
@@ -19,7 +19,7 @@ export default function EmpSettingDialog({ setting, rpc, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null)
 
   // 模型下拉选项：弹窗挂载时才直读 DSH 模型目录（失败降级为空 → 仅显示默认）。
-  const modelOptions = useModelOptions()
+  const modelGroups = useGroupedModelOptions()
 
   const title =
     setting.field === 'model' ? '修改模型' : setting.field === 'sandbox' ? '修改权限（Sandbox）' : '修改工作空间（Memory Scope）'
@@ -66,8 +66,12 @@ export default function EmpSettingDialog({ setting, rpc, onClose, onSaved }: {
               onChange={(e) => setVal(e.target.value)}
             >
               <option value="">默认（跟随设置）</option>
-              {modelOptions.map((o) => (
-                <option key={o.key} value={o.key}>{o.label}</option>
+              {modelGroups.map((g) => (
+                <optgroup key={g.provider} label={g.provider}>
+                  {g.options.map((o) => (
+                    <option key={o.key} value={o.key}>{o.model}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           ) : setting.field === 'sandbox' ? (

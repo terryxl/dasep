@@ -4,8 +4,8 @@
  * 都是纯函数或轻量 hook，供 Sidebar / ChatPanel / EmployeeWizard / EmpSettingDialog
  * 等拆分组件复用；不放 dasep-component（仅本工作区使用）。
  *
- * 模型下拉的**投影规则**在 `@dasep-ai/common/digital-employee` 的
- * `buildConfiguredLlmOptions()`（纯逻辑，契约层）；本文件只负责取数 + React 状态。
+ * 模型下拉的**投影规则**在 `@domain/index` 的 `buildConfiguredLlmOptions()`
+ * （纯逻辑，契约层）；本文件只负责取数 + React 状态 + 按 provider 分组。
  */
 import { useEffect, useState } from 'react'
 import { buildConfiguredLlmOptions } from '@domain/index'
@@ -204,12 +204,12 @@ export interface EmpSettingTarget {
 }
 
 /**
- * S18b 模型下拉选项：**只列用户在「设置 → 模型与智能」里真实配置过的 LLM**。
+ * S18b 模型下拉选项：**列 DSH 内核目录里当前能跑的 LLM**。
  *
- * 真源是 `settings/describe` 的 `llm-pi-ai.providers`；`session/modelCatalog`
- * 只作补全（给没显式列模型的 route 补清单 / 显示名），**不新增** route ——
- * 否则 DSH 内置适配器自带的那两条默认 DeepSeek（`deepseek-official`）会混进下拉，
- * 而用户既没创建过、也删不掉。
+ * 真源是 `session/modelCatalog` 的 groups（内核视角，含插件动态注册、
+ * 不接 settings seam 的 provider）；`settings/describe` 退为补显示名 /
+ * 点名清单 / 兜底已声明但暂时列不出模型的 route。口径与对话页「选择模型」
+ * 弹层一致，判据不含任何插件名或模型名，装/卸插件自动跟随。
  *
  * 只在向导 / 弹窗挂载时拉一次（懒加载 = 用到才请求）。
  */
@@ -219,12 +219,13 @@ export function useModelOptions(): ConfiguredLlmOption[] {
     let alive = true
     const rpc = createDshRpc()
     void (async () => {
-      let describe: SettingsDescribeWire
+      // 设置文档只影响显示名与补全清单，读不到不该让整个下拉变空
+      // （插件模型本来就不写 settings，模型池以内核目录为准）。
+      let describe: SettingsDescribeWire = { namespaces: [] }
       try {
         describe = await rpc.call<SettingsDescribeWire>('settings/describe', { args: {} })
       } catch {
-        // 读不到设置文档 = 无从判断用户配了什么，保持空（不回退到内置目录，那是噪音源）
-        return
+        // 保持空文档，继续用 catalog
       }
       let catalog: ModelCatalogGroupsWire | null = null
       try {
@@ -240,4 +241,26 @@ export function useModelOptions(): ConfiguredLlmOption[] {
     }
   }, [])
   return options
+}
+
+/** 按 provider 分组的模型选项（对话页「选择模型」弹层同款口径，用于 `<optgroup>`）。 */
+export interface ModelOptionGroup {
+  /** 供应商展示名（= optgroup 的 label）。 */
+  readonly provider: string
+  readonly options: readonly ConfiguredLlmOption[]
+}
+
+/**
+ * 把平铺选项按 provider 归并，顺序沿用内核目录顺序（先出现的分组在前）。
+ * 选项量只有几十到几百条，每次渲染现算即可，不必引入 useMemo。
+ */
+export function useGroupedModelOptions(): ModelOptionGroup[] {
+  const options = useModelOptions()
+  const byProvider = new Map<string, ConfiguredLlmOption[]>()
+  for (const option of options) {
+    const list = byProvider.get(option.provider)
+    if (list) list.push(option)
+    else byProvider.set(option.provider, [option])
+  }
+  return [...byProvider].map(([provider, list]) => ({ provider, options: list }))
 }
