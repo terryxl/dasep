@@ -1379,6 +1379,9 @@
   --composer-pt: 0px;
   // 内边距对齐消息区（.scroll 的 12px），输入盒与消息左右边缘严格对齐
   padding: 0px 12px;
+  // 询问确认弹层（QuestionOverlay）的覆盖内边距：与输入盒等宽，不盖到 padding 外。
+  --ask-overlay-x: 12px;
+  --ask-overlay-y: 0px;
 }
 
 .chatComposer {

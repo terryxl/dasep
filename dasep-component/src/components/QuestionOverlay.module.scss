@@ -1,0 +1,478 @@
+/* QuestionOverlay —— 通用询问确认 / 越权审批弹层。
+ *
+ * 视觉口径：编号选项卡（题干 + 说明 + ①②③ 徽章选项 + 行间细线 + ✎ 其他补充…
+ * + 右上 ‹ n/N › ✕）。高亮行带圆角底色与行尾 →，配色全部消费壳的 CSS 变量
+ * （variables.scss 默认暗色、html[data-theme=light] 切亮色），每个变量带 fallback，
+ * 插件半身（--dsw-alias-* 环境）里也不会退化成纯黑。
+ *
+ * 定位契约：根 .overlay 必须挂在 position:relative 的输入容器内。left/right/bottom:0 +
+ * min-height:100% 保证至少盖满输入框；内容多时向上生长，max-height 封顶 + 内部滚动。
+ * 根节点不透明，底层 Composer 被完全遮住。.inline 供没有输入容器的场景使用。
+ */
+
+/* 两种 placement 共用的卡片外观 */
+@mixin card-shell {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--line, #2c303c);
+  background: var(--work-bg, #1b1c20);
+  box-shadow: var(--popup-shadow, 0 12px 32px rgba(0, 0, 0, 0.45));
+  color: var(--text, #e8ecf4);
+  font-size: 13px;
+}
+
+.overlay {
+  @include card-shell;
+  position: absolute;
+  /* 容器左右 / 底部 padding 由调用方经变量传入，保证弹层与输入盒严格等宽对齐。 */
+  left: var(--ask-overlay-x, 0px);
+  right: var(--ask-overlay-x, 0px);
+  bottom: var(--ask-overlay-y, 0px);
+  min-height: 100%;
+  max-height: min(60vh, 520px);
+  z-index: 30;
+}
+
+/* 同一输入区可能同时挂起「问询」与「越权审批」两个弹层；审批 fail-closed 且
+   120s 超时，优先级更高，抬到问询之上（调用方传 elevated）。 */
+.elevated {
+  z-index: 40;
+}
+
+/* 无输入容器（多选模式等）时的内联形态：不脱离文档流、不盖任何东西。 */
+.inline {
+  @include card-shell;
+  position: relative;
+  width: min(100%, var(--chat-col, 1180px));
+  max-height: min(60vh, 520px);
+  margin: 8px auto;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  padding: 14px 16px 12px;
+}
+
+/* ── 头部：题干 + 说明 + 右上 倒计时/翻页/关闭 ─────────────────────── */
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: none;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+}
+
+.headText {
+  min-width: 0;
+  flex: 1;
+}
+
+.title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--text, #e8ecf4);
+  word-break: break-word;
+}
+
+.description {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #a9b2c4);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 命令 / 路径类说明：等宽 + 单行截断，贴近截图里那行 shell 命令。 */
+.descriptionMono {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.headerChip {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--text-2, #a9b2c4);
+  background: var(--line-soft, rgba(255, 255, 255, 0.07));
+}
+
+.headOps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding-top: 1px;
+}
+
+.countdown {
+  font-size: 11px;
+  color: var(--text-2, #a9b2c4);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.pagerArrow {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2, #a9b2c4);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+
+  &:hover:not(:disabled) {
+    background: var(--line-soft, rgba(255, 255, 255, 0.07));
+    color: var(--text, #e8ecf4);
+  }
+
+  &:disabled {
+    opacity: 0.32;
+    cursor: default;
+  }
+}
+
+.pagerText {
+  min-width: 32px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-2, #a9b2c4);
+  font-variant-numeric: tabular-nums;
+}
+
+.close {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2, #a9b2c4);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+
+  &:hover {
+    background: var(--line-soft, rgba(255, 255, 255, 0.07));
+    color: var(--text, #e8ecf4);
+  }
+}
+
+/* ── 选项列表 ─────────────────────────────────────────────────────── */
+.body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.detail {
+  padding-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2, #a9b2c4);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+}
+
+.optionRow {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  border-radius: 8px;
+  background: transparent;
+  transition: background 0.12s ease;
+
+  &:hover {
+    background: var(--line-soft, rgba(255, 255, 255, 0.055));
+  }
+}
+
+.optionOn {
+  background: var(--white-18, rgba(255, 255, 255, 0.1));
+
+  &:hover {
+    background: var(--white-18, rgba(255, 255, 255, 0.1));
+  }
+}
+
+.optionHover {
+  background: var(--line-soft, rgba(255, 255, 255, 0.075));
+}
+
+.optionMain {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* 编号徽章：截图里的圆角小方块 ① ② ③ */
+.optionIndex {
+  flex: none;
+  width: 19px;
+  height: 19px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--line-soft, rgba(255, 255, 255, 0.09));
+  color: var(--text, #e8ecf4);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.optionOn .optionIndex,
+.optionHover .optionIndex {
+  background: var(--white-18, rgba(255, 255, 255, 0.17));
+}
+
+.optionLabelWrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.optionLabel {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text, #e8ecf4);
+  word-break: break-word;
+}
+
+.recommended {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--on-accent, #fff);
+  background: var(--btn-primary, #3f6ad5);
+  vertical-align: 1px;
+}
+
+.optionHint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-2, #a9b2c4);
+  word-break: break-word;
+}
+
+.optionGo {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-right: 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text, #e8ecf4);
+  font-size: 15px;
+  cursor: pointer;
+  opacity: 0;
+
+  &:hover {
+    opacity: 1;
+    background: var(--line-soft, rgba(255, 255, 255, 0.08));
+  }
+}
+
+/* 只有高亮 / 悬停 / 选中行显示 →，与截图一致 */
+.optionRow:hover .optionGo,
+.optionHover .optionGo,
+.optionOn .optionGo {
+  opacity: 0.85;
+}
+
+/* ── ✎ 其他补充… ──────────────────────────────────────────────────── */
+.customRow {
+  border-top: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+  padding: 4px 0 2px;
+}
+
+.customToggle {
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2, #a9b2c4);
+  font: inherit;
+  font-size: 12px;
+  font-style: italic;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--line-soft, rgba(255, 255, 255, 0.055));
+    color: var(--text, #e8ecf4);
+  }
+}
+
+.customIcon {
+  font-style: normal;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.customInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  max-height: 96px;
+  resize: vertical;
+  padding: 6px 10px;
+  border: 1px solid var(--line, #2c303c);
+  border-radius: 8px;
+  outline: none;
+  background: var(--field, rgba(0, 0, 0, 0.22));
+  color: var(--text, #e8ecf4);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+
+  &::placeholder {
+    color: var(--text-2, #a9b2c4);
+    opacity: 0.75;
+  }
+
+  &:focus {
+    border-color: var(--btn-primary, #3f6ad5);
+  }
+}
+
+/* ── 底部：补充说明 / 翻页 / 确认（默认不显示大按钮条，贴近截图）──── */
+.footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft, rgba(255, 255, 255, 0.07));
+}
+
+.footerNote {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-2, #a9b2c4);
+}
+
+.keyHint {
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.footerRight {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ghost,
+.primary {
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ghost {
+  border: 1px solid var(--line, #2c303c);
+  background: transparent;
+  color: var(--text-2, #a9b2c4);
+
+  &:hover:not(:disabled) {
+    color: var(--text, #e8ecf4);
+    background: var(--line-soft, rgba(255, 255, 255, 0.07));
+  }
+}
+
+.primary {
+  border: 1px solid var(--btn-primary, #3f6ad5);
+  background: var(--btn-primary, #3f6ad5);
+  color: var(--on-accent, #fff);
+
+  &:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
+}
+
+.ghost:disabled,
+.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 键盘可达：根节点拿焦点时不画多余描边，各交互元素保留 focus-visible。 */
+.optionMain:focus-visible,
+.optionGo:focus-visible,
+.customToggle:focus-visible,
+.ghost:focus-visible,
+.primary:focus-visible,
+.close:focus-visible,
+.pagerArrow:focus-visible {
+  outline: 2px solid var(--btn-primary, #3f6ad5);
+  outline-offset: 1px;
+}

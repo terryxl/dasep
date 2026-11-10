@@ -1,10 +1,14 @@
 /**
- * PermissionAskBar —— 权限授权弹出层（输入框上方，独立组件）。
+ * PermissionAskBar —— 权限授权弹出层（整块覆盖输入区，独立组件）。
  *
  * 链路：模型工具调用被判为需审批（skill-guard 的 `ask`，或围栏提权）→ DSH approval 通道
  * → dasep-approval answerer 挂 pending → 本组件轮询 `approval/pending` 取到 →
- * 在**输入框上方**弹一个条（工具名 + 原因 + 两个按钮），
+ * **复用通用编号卡 QuestionOverlay**（与模型询问确认同一套视觉）整块盖住输入区，
  * **不写入消息列表、不污染上下文**。
+ *
+ * 2026-11-10 视觉统一：原来是输入框盒内首行的琥珀横条 + 两个按钮，现改为
+ * 编号选项卡（① 允许 / ② 禁止操作，高亮行带 →）。选项是真实动作，不造后端
+ * 不支持的「本会话始终允许」语义 —— 作用域差异放在选项说明与底部提示里。
  *
  * ## 按钮文案按作用域区分（`ask.scope`）
  *
@@ -34,6 +38,10 @@
  *   - 回应结果：`ok` / `consumed`（consumed=false 即静默失败，是「点了没反应」的判据）。
  */
 import { useEffect, useRef, useState } from "react";
+import QuestionOverlay, {
+  type AskAnswer,
+  type AskRequest,
+} from "../../../components/QuestionOverlay";
 import chat from "../../styles/chat.module.scss";
 import { requestFocusTool } from "../../store/toolFocusStore";
 import { errorFields } from "../../services/log"
@@ -88,9 +96,15 @@ interface PermissionAskBarProps {
    * 省略 = 按「在跑」处理（保持旧行为，供未提供该信号的调用方兼容）。
    */
   working?: boolean;
+  /**
+   * 定位形态：'overlay' = 整块覆盖输入区（默认，须挂在 position:relative 的
+   * composerWrap 内）；'inline' = 普通文档流卡片（多选模式下输入区被消息选择条
+   * 替换、没有定位容器时用）。
+   */
+  placement?: 'overlay' | 'inline';
 }
 
-export default function PermissionAskBar({ rpc, sessionId, working = true }: PermissionAskBarProps) {
+export default function PermissionAskBar({ rpc, sessionId, working = true, placement = 'overlay' }: PermissionAskBarProps) {
   // 轮询到的 pending 列表（本地副本；同时写入共享 store 供卡片/其它消费方读取）。
   const [list, setList] = useState<readonly ApprovalAskView[]>([]);
   // ⚠️ 2026-10-16 用户诉求：授权提示统一放在「输入框上方紧挨着的条」——显示本会话**全部**
@@ -248,44 +262,66 @@ export default function PermissionAskBar({ rpc, sessionId, working = true }: Per
 
   if (!ask) return null;
   const text = ask.displayReason?.zh ?? ask.reason;
-  // 作用域决定按钮文案：策略询问可记整回合；围栏提权（vendor 只认本次）不能许诺。
+  // 作用域决定「允许」文案：策略询问可记整回合；围栏提权（vendor 只认本次）不能许诺。
+  // 选项只放后端真实支持的两种动作（allow=true / false），不造「会话内始终允许」
+  // 这种 scope=once 时根本做不到的按钮 —— 会骗用户。作用域差异写在选项说明里。
   const turnScoped = ask.scope === "turn";
-  // 排队提示：并发安全工具（如 web_fetch 同批多个调用）会同时挂多个 ask，授权条一次只显示
-  // 第一条，其余在 120s 超时前依次询问 —— 显式告知剩余数量，避免用户误以为只有一条。
-  const queueHint = pendingCount > 1 ? ` · 还有 ${pendingCount - 1} 个待授权，将依次询问` : "";
+  const allowLabel = ask.escalation
+    ? "提权·仅本次允许"
+    : turnScoped
+      ? "本回合允许"
+      : "仅本次允许";
+  const deadline = ask.expiresAt ?? ask.askedAt + APPROVAL_ASK_TIMEOUT_MS;
+  const remain = Math.ceil((deadline - nowTick) / 1000);
+  // 排队提示：并发安全工具（如 web_fetch 同批多个调用）会同时挂多个 ask，卡片一次只显示
+  // 第一条，其余在超时前依次询问 —— 显式告知剩余数量，避免用户误以为只有一条。
+  const queueNote = pendingCount > 1 ? `还有 ${pendingCount - 1} 个待授权，将依次询问` : null;
+
+  const request: AskRequest = {
+    id: ask.id,
+    sessionId: ask.sessionId,
+    title: `检测到需要授权的操作 · ${ask.toolName}`,
+    description: text,
+    // 原因常是 shell 命令 / 文件路径：等宽单行截断，贴近截图里那行命令。
+    descriptionMono: /[/\\[]|(?:^|\s)(?:find|grep|echo|rm|cat|sed|node|pnpm|git)\b/.test(text),
+    questions: [
+      {
+        id: ask.id,
+        question: `工具 ${ask.toolName} 请求授权`,
+        options: [
+          { label: allowLabel, description: turnScoped ? HINT_TURN : HINT_ONCE },
+          { label: "禁止操作", description: "拒绝本次调用；同类操作再次发起仍会询问" },
+        ],
+        multiSelect: false,
+      },
+    ],
+    expiresAt: deadline,
+  };
+
+  /** 编号卡的答案 → approval/respond 的布尔值。只看第一个选项标签。 */
+  const onAnswer = (answer: AskAnswer): Promise<void> => {
+    const picked = answer.answers[0]?.selected ?? [];
+    return respond(picked.includes(allowLabel));
+  };
+
   return (
-    <div className={chat.permissionAsk} role="alert">
-      <span className={chat.permissionAskIcon} aria-hidden="true" />
-      <div className={chat.permissionAskText}>
-        <span className={chat.permissionAskReason}>
-          工具 {ask.toolName}：{text}
-          {ask.escalation && (
-            <span className={chat.permissionAskEscalation}> · 提权到完全访问</span>
-          )}
-        </span>
-        <span className={chat.permissionAskHint}>
-          {turnScoped ? HINT_TURN : HINT_ONCE}
-          {ask.escalation && (
-            <span className={chat.permissionAskEscalationHint}>⚠️ 临时完全访问，仅本次</span>
-          )}
-          {/* C / 超时倒计时：剩余秒数（静默超时会按禁止处理，让用户知道紧迫性）。
-              失效时刻取后端 expiresAt —— 聊天窗 120s、数字员工无 UI 会话 30min。 */}
-          {(() => {
-            const deadline = ask.expiresAt ?? ask.askedAt + APPROVAL_ASK_TIMEOUT_MS;
-            const remain = Math.ceil((deadline - nowTick) / 1000);
-            return remain > 0 ? ` · 剩余 ${remain}s 未回应将自动禁止` : ` · 即将超时（将自动禁止）`;
-          })()}
-          {queueHint}
-        </span>
-      </div>
-      <div className={chat.permissionAskActions}>
-        <button type="button" className={chat.permissionAskAllow} onClick={() => void respond(true)}>
-          {ask.escalation ? "提权·仅本次允许" : turnScoped ? "本回合允许" : "仅本次允许"}
-        </button>
-        <button type="button" className={chat.permissionAskDeny} onClick={() => void respond(false)}>
-          禁止操作
-        </button>
-      </div>
-    </div>
+    <QuestionOverlay
+      request={request}
+      onAnswer={onAnswer}
+      // 审批没有「跳过」语义：不传 onSkip → 不显示 ✕、Esc 不跳过；
+      // 超时由后端按禁止处理，用户不会误以为已经放过。
+      placement={placement}
+      customEnabled={false}
+      pager={false}
+      clickToSubmit
+      elevated
+      footerNote={
+        <>
+          <span>{remain > 0 ? `剩余 ${remain}s 未回应将自动禁止` : "即将超时（将自动禁止）"}</span>
+          {ask.escalation && <span className={chat.permissionAskEscalationHint}>⚠️ 临时完全访问，仅本次</span>}
+          {queueNote !== null && <span>{queueNote}</span>}
+        </>
+      }
+    />
   );
 }

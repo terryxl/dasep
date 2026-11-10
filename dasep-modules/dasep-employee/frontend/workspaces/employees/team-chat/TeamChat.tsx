@@ -36,7 +36,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, type ChainEntry } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, QuestionOverlay, useUserQuestions, pickUserQuestion, submitUserQuestion, skipUserQuestion, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
@@ -330,6 +330,13 @@ function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: strin
 export function TeamChat(props: TeamChatProps) {
     const { teamId, sender, transport, title, members, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings } = props
     const chat = useTeamChat(teamId, sender, transport)
+    // 模型任务中途询问确认：群聊没有稳定的 DSH sessionId，用 teamId + 运行中员工的
+    // sessionId 一起做归属匹配；'global' 兜底显示无归属问询（本地 requestAsk 也走这里）。
+    const askRequests = useUserQuestions()
+    const pendingAsk = useMemo(
+        () => pickUserQuestion(askRequests, [teamId, ...chat.running.map((r) => r.sessionId), 'global']),
+        [askRequests, teamId, chat.running],
+    )
     /** 链路加载器：props.loadChain 优先，回落 transport.chain（TeamPanel 走 transport 注入）。 */
     const chainLoader = useMemo(() => loadChain ?? transport.chain ?? undefined, [loadChain, transport])
 
@@ -1454,6 +1461,13 @@ export function TeamChat(props: TeamChatProps) {
                 quote={quoteItems}
                 // 输入 @ 弹数字员工层（本群聊成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
+                overlay={pendingAsk === null ? undefined : (
+                    <QuestionOverlay
+                        request={pendingAsk}
+                        onAnswer={(answer) => submitUserQuestion(pendingAsk.id, answer)}
+                        onSkip={() => skipUserQuestion(pendingAsk.id)}
+                    />
+                )}
             />
             )}
             </div>

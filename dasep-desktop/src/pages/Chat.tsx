@@ -54,6 +54,12 @@ import {
   useQuoteAskRequest,
   locateRequestOf,
   requestReflectLocate,
+  QuestionOverlay,
+  useUserQuestions,
+  pickUserQuestion,
+  submitUserQuestion,
+  skipUserQuestion,
+  setUserQuestionRpc,
   ConfirmDialog,
   toast,
   SessionTitleBar
@@ -77,6 +83,7 @@ import { COMPACT_WHILE_BUSY_HINT, COMPACT_WHILE_BUSY_MS, isCompactionRequest } f
 import { getFollowupMode } from "@dasep-ai/component/src/chat-view/store/followupModeStore.ts";
 // 右侧分屏布局（左内容 / 右预览）
 import splitCss from "../styles/chat-split.module.scss";
+import { isSplitScopeAllowed } from "../services/desktop-behaviors";
 // 分屏目标类型：`import type` 编译期擦除，不会把懒加载 chunk 提前拉进来
 import type { SplitTarget } from "../components/SplitPane.tsx";
 
@@ -326,16 +333,22 @@ export default function Chat({
   /**
    * 把「应用内打开」的两个钩子挂到 window 上，供壳里所有入口复用：
    * - `__dasepOpenInSplit(url)`：外链（desktop-behaviors 的 openExternal 先问它）
-   * - `__dasepOpenFileInSplit({path,line})`：本地文件（FileLink 先问它）
+   * - `__dasepOpenFileInSplit({path,line})`：本地文件（FileLink / FileTarget 先问它）
    * 返回 true = 已由分屏接管，调用方不再走系统浏览器 / 系统默认程序。
+   *
+   * 铁律：只有点击发生在「当前对话消息区」（`data-dasep-chat-messages`）时才接管。
+   * 模块前端的历史对话页、群聊时间线、设置 / 市场 / 插件配置页复用同一批组件，
+   * 以前会被这两个全局钩子无差别截走，在「新建任务」右侧开出一堆分屏。
    */
   useEffect(() => {
     const w = window as unknown as Record<string, unknown>;
     w.__dasepOpenInSplit = (url: string): boolean => {
+      if (!isSplitScopeAllowed()) return false;
       openSplitTab({ kind: "url", url });
       return true;
     };
     w.__dasepOpenFileInSplit = (req: { path: string; line?: number }): boolean => {
+      if (!isSplitScopeAllowed()) return false;
       if (!req || typeof req.path !== "string" || req.path === "") return false;
       openSplitTab({ kind: "file", path: req.path, line: req.line });
       return true;
@@ -464,6 +477,8 @@ export default function Chat({
   // C / 工具审批RPC注入，ToolCard组件使用
   useEffect(() => {
     setApprovalRpc(rpc);
+    // 问询弹层与权限审批条共用同一个 RpcClient（不额外开一条轮询）
+    setUserQuestionRpc(rpc);
   }, [rpc]);
 
   // 消息**元数据** dasep_message_meta = DSH MessageId对应的附加信息
@@ -524,6 +539,13 @@ export default function Chat({
   const selection = useMessageSelection(session.messages, { pairEligible });
   // 模型链路开关，控制是否显示链路tab
   const chainEnabled = useModelChainEnabled();
+  // ── 模型任务中途询问确认（DSH ask_user_question → host answerer → RPC 轮询）──
+  // 弹层整块覆盖 composerWrap；scopes 里带 'global' 兜底显示无会话归属的问询。
+  const askRequests = useUserQuestions();
+  const pendingAsk = useMemo(
+    () => pickUserQuestion(askRequests, [session.sessionId ?? "", "global"]),
+    [askRequests, session.sessionId],
+  );
 
   // ── 模型返回链路关键节点埋点 ───────────────────────────────────────────────
   // 只记「状态跃迁」，不追每帧流式输出；与 useChatSession.ts 内部日志互补：那边记事件帧，
@@ -1015,7 +1037,9 @@ export default function Chat({
       {/* 左列与右分屏各自「顶栏 + 内容」纵向排列：
           两列的顶栏同高（35px）、底边线在同一水平线上 → 视觉上是一条贯穿整窗的分隔线。 */}
       <div className={splitCss.row} ref={rowRef}>
-        <div className={splitCss.main}>
+        {/* 分屏白名单：只有这一列里的「当前对话消息区」链接/文件才允许在右侧分屏打开。
+            设置弹窗 / 市场 / 模块历史页都渲染在本列之外，desktop-behaviors 据此直接走系统浏览器。 */}
+        <div className={splitCss.main} data-dasep-chat-messages="1">
       <SessionTitleBar
         sessionId={session.sessionId}
         actions={
@@ -1176,7 +1200,7 @@ export default function Chat({
                     </button>
                   </div>
                 ) : null}
-                <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} />
+                {/* 越权申请审批条已移到 composerWrap 内，与询问弹层同层整块覆盖输入区。 */}
               </>
             }
             onOpenSettings={onOpenSettings}
@@ -1481,6 +1505,17 @@ export default function Chat({
             // `@`文件路径引用，添加本地路径引用
             onAddFileRef={(ref) => attachments.addPathRef(ref.path, ref.name)}
           />
+          {/* 询问确认弹层：absolute 覆盖整个输入区（composerWrap 是定位基准） */}
+          {pendingAsk !== null && (
+            <QuestionOverlay
+              request={pendingAsk}
+              onAnswer={(answer) => submitUserQuestion(pendingAsk.id, answer)}
+              onSkip={() => skipUserQuestion(pendingAsk.id)}
+            />
+          )}
+          {/* 越权申请审批：同款编号卡、同层覆盖输入区。
+              两者同时挂起时审批（fail-closed、120s 超时）优先级更高，层级由 elevated 抬高。 */}
+          <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} />
         </div>
       )}
       {!selection.active && <div className={chat.disclaimer}>AI 生成内容仅供参考</div>}
@@ -1651,8 +1686,11 @@ export default function Chat({
       </div>
       {/* 权限申请栏，多选消息时置顶渲染
           多选模式 store 状态A，最多3条批量操作
-          多选状态下替换底部输入区域 */}
-      {selection.active && <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} />}
+          多选状态下替换底部输入区域：此时没有 composerWrap 定位容器，
+          审批卡走 inline（普通文档流），避免 absolute 相对错误容器漂移。 */}
+      {selection.active && (
+        <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} placement="inline" />
+      )}
       {selection.active && (
         <MessageSelectionBar
           count={selection.count}

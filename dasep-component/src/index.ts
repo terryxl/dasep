@@ -14,6 +14,20 @@ export * from './components/chatPaneIcons.tsx'
 
 // ── 通用弹层 ──
 export { default as ConfirmDialog } from './components/ConfirmDialog.tsx'
+
+// ── 通用询问确认弹层（模型任务中途提问）：主程序 Chat / 数字员工群聊·单聊共用 ──
+// UI 与数据源分离：QuestionOverlay 只认 AskRequest，真链路（DSH ask_user_question →
+// host answerer → RPC 轮询）与本地 requestAsk() 都在 store/userQuestionStore.ts。
+export { default as QuestionOverlay } from './components/QuestionOverlay.tsx'
+export type {
+  AskOption, AskQuestion, AskAnswerItem, AskAnswer, AskRequest, AskRespondResult,
+  QuestionOverlayProps,
+} from './components/QuestionOverlay.tsx'
+export {
+  useUserQuestions, pickUserQuestion, submitUserQuestion, skipUserQuestion,
+  requestAsk, setUserQuestionRpc, subscribeUserQuestions, getUserQuestionsSnapshot,
+} from './store/userQuestionStore.ts'
+export type { AskRequestInput } from './store/userQuestionStore.ts'
 export { default as Overlay, OVERLAY_Z } from './components/Overlay.tsx'
 
 export { default as SessionTitleBar } from './chat-view/components/chat/SessionTitleBar.tsx'

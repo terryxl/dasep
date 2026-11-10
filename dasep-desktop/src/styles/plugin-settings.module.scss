@@ -1,10 +1,11 @@
 /* 设置 · 插件配置：二级 tab 内容区。
    竖列子菜单 / 内容区骨架复用 param-settings.module.scss（.root/.subNav/.pane/...）。
-   这里只负责：DSH 主题别名桥接 + 空态/错误/刷新/插件内容容器。 */
+   这里只负责：DSH 主题别名桥接 + 全屏背景隔离 + 空态/错误/刷新/插件内容容器。 */
 
-.body {
-  /* DSH 官方插件 CSS 一律引用 --dsw-alias-*；壳的主题令牌是 --card/--text/--line 等。
-     在插件内容的祖先节点上把别名映射过去：插件一行不用改，颜色也跟随壳主题。 */
+/* DSH 官方插件 CSS 一律引用 --dsw-alias-*；壳的主题令牌是 --card/--text/--line 等。
+   挂在 :root 而不是内容区：插件的 modal / toast 会 createPortal 到 document.body，
+   只在 .body 上定义会拿不到颜色（弹层全黑/透明）。令牌本身随壳主题切换。 */
+:global(:root) {
   --dsw-alias-bg-layer-1: var(--card-2);
   --dsw-alias-bg-layer-2: var(--surface);
   --dsw-alias-bg-layer-3: var(--surface-hover);
@@ -22,7 +23,59 @@
   --dsw-mask-blur: 12px;
   --ease-instrument: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-settle: cubic-bezier(0.34, 1.4, 0.4, 1);
+}
 
+/* 插件自带的 .ofm_aurora 是 position:fixed;inset:0 的三团彩色光晕，
+   .ofm_root::before 是同尺寸的全屏噪点层：官方 DSH 是整页 shell，这两层当背景；
+   塞进设置弹窗后 fixed 层会溢出到内容区之外，把左侧菜单和弹窗外的壳 UI 染成紫/绿。
+   直接隐藏这两层——它们只是毛玻璃的取样源，不参与任何布局与交互。 */
+:global {
+  .dasep-plugin-host .ofm_aurora,
+  .dasep-plugin-host .ofm_root::before {
+    display: none !important;
+  }
+
+  /* 插件自带的 .ofm_nav 是 position:sticky 的半透明毛玻璃条，按「整页 shell」
+     设计：贴视口顶、靠 backdrop-filter 虚化背景。塞进设置弹窗后滚动容器变成
+     .pane（overflow-y:auto + padding），出现两个问题：
+       ① top:0 停在 padding-top 之下 → 条上方留一条缝，没「靠最上」；
+       ② 底色是 color-mix(... 62%, transparent) + blur，下面滚上来的文字透出来
+          → 「上面没有盖住下面的内容」；.ofm_root > * 的 z-index:1 还会让 DOM
+          靠后的兄弟盖在 nav 上。
+     宿主侧统一收编：贴顶、横贯内容区、不透明底色、抬高层级。插件 bundle / vendor
+     全程不改。 */
+  .dasep-plugin-host .ofm_nav {
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 100 !important;
+    margin: 0 -22px !important;
+    padding: 10px 22px !important;
+    border-radius: 0 !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-top: none !important;
+    background: var(--card-2) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: 0 10px 20px rgba(0, 0, 0, 0.28) !important;
+  }
+
+  /* 插件把 .ofm_root / .ofm_shell 合在同一个元素上（className: 'ofm_root ofm_shell'），
+     且 isolation:isolate 建了层叠上下文：nav 的 z-index 只在这个上下文内有效。
+     给根容器显式提层，避免 .pane 里后续的兄弟（warnings 等）盖住整个插件块。 */
+  .dasep-plugin-host .ofm_root {
+    position: relative;
+    z-index: 2;
+  }
+}
+
+/* 本页专用：滚动容器 padding-top 归零，让 sticky 条能真正贴到内容区最上沿。
+   左右 / 底部 padding 保留，插件 nav 用负 margin 横贯铺满（见上方 :global 规则）。 */
+.paneFlush {
+  padding-top: 0 !important;
+}
+
+.body {
   min-width: 0;
   color: var(--text);
 }

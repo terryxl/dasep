@@ -31,8 +31,13 @@
  * AppSecret 全程不出插件进程（协议里就不回传）；扫码成功后由插件自己写配置 + HMR。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getDefaultLogger } from "@dasep-ai/common";
 import { Overlay, ICONS, toast } from "@dasep-ai/component";
+import { openInSystemBrowser } from "../../../services/desktop-behaviors";
 import styles from "../../../styles/market.module.scss";
+
+/** 绑定弹窗自己的日志通道：排查「点了没反应」时直接看 `app.log` 里的 dasep-ui.qqbot-bind。 */
+const log = getDefaultLogger("dasep-ui.qqbot-bind");
 
 /** 插件绑定状态线上形态（与 dsh-qqbot dist/shared/bind-protocol.d.ts 对齐）。 */
 type BindState =
@@ -73,6 +78,8 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
   // 硬错误（插件未启用 / 路由不可达）：与扫码成败无关，必须可见。
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 外链结果反馈：壳里「点了没反应」最难查，这里必须留一句看得见的状态。
+  const [linkNote, setLinkNote] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
   // 打开后端不在 waiting（无码可拿）时，自动 refresh 换新码（8s 节流，防止轮询里循环刷）。
   const lastAutoRefresh = useRef(0);
@@ -201,9 +208,38 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
               </div>
               {qr.url && (
                 <div style={{ textAlign: "center", marginTop: 6 }}>
-                  <a href={qr.url} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: "var(--brand)" }}>
+                  <a
+                    href={qr.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    // 显式接管：壳（WebView2）不处理 target=_blank，光靠全局拦截容易漏
+                    data-dasep-external="self"
+                    style={{ fontSize: 12, color: "var(--brand)" }}
+                    onClick={(event) => {
+                      // 一律自己接管：壳（WebView2）会**静默丢弃** target=_blank，光靠全局
+                      // 拦截一旦漏掉就是「点了没反应」；浏览器里 openExternal 用合成锚点，
+                      // 同样能正常打开，不必分支。
+                      event.preventDefault();
+                      event.stopPropagation();
+                      // 走**强制系统浏览器**通道：openExternal 会先问「应用内分屏」，
+                      // 分屏钩子一旦接手就返回 true 却不弹浏览器 —— 扫码页没必要进分屏。
+                      setLinkNote("正在交给系统浏览器…");
+                      log.info("点击「用浏览器打开扫码」", { url: qr.url });
+                      void openInSystemBrowser(qr.url as string).then((opened) => {
+                        log.info("打开结果", { opened });
+                        setLinkNote(
+                          opened
+                            ? "已交给系统浏览器；若没看到窗口，请到任务栏找浏览器（有时会开在后台标签页）"
+                            : "打开失败：链接已复制到剪贴板，粘贴到浏览器地址栏即可扫码",
+                        );
+                      });
+                    }}
+                  >
                     二维码显示异常？点此用浏览器打开扫码
                   </a>
+                  {linkNote !== null && (
+                    <div style={{ marginTop: 4, fontSize: 12, color: "var(--text-3)" }}>{linkNote}</div>
+                  )}
                 </div>
               )}
             </>

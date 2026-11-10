@@ -153,7 +153,9 @@ export default function PluginSettings() {
 
         {/* 当前插件名 / 包名版本 / 刷新已提到页面顶栏（SettingsHeader），
             内容区直接从状态或插件自己的设置页开始，不重复一块标题。 */}
-        <div className={param.pane}>
+        {/* paneFlush：滚动容器 padding-top 归零，插件自带的 sticky 导航条才能真正
+            贴到内容区最上沿并盖住下面滚上来的内容（见 plugin-settings.module.scss）。 */}
+        <div className={`${param.pane} ${styles.paneFlush}`}>
           {error !== null && (
             <div className={styles.error}>
               {error}
@@ -174,7 +176,7 @@ export default function PluginSettings() {
           )}
           {!loading && error === null && active && (
             <div className={styles.body}>
-              <div className={styles.host}>
+              <div className={`${styles.host} dasep-plugin-host`}>
                 <PluginBoundary key={`${active.key}:${generation}`}>
                   {createElement(active.Component, active.props)}
                 </PluginBoundary>

@@ -52,6 +52,12 @@ import {
   // 单聊消息多选删除（2026-11-01）：复用壳同一条 host 桥（dasep-message/removeMany，
   // DSH surface replace —— 用户消息 + 模型回答 + 工具调用从模型上下文一并移除）
   createRpcClient,
+  // 模型任务中途询问确认（与主程序 Chat / 群聊共用同一弹层）
+  QuestionOverlay,
+  useUserQuestions,
+  pickUserQuestion,
+  submitUserQuestion,
+  skipUserQuestion,
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, getDefaultLogger, logCatch, modelRequestIndexBySeq, type QuoteRef } from '@dasep-ai/common'
@@ -240,6 +246,12 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 让 hook 自己 createSession 会绕开映射。未拿到 sessionId 时传 null —— hook 停在 idle，不建流。
    */
   const followSessionId = chatSession?.sessionId ?? null
+  // 单聊会话 id 就是 DSH agent.id，问询按它精确归属；'global' 兜底本地 requestAsk。
+  const askRequests = useUserQuestions()
+  const pendingAsk = useMemo(
+    () => pickUserQuestion(askRequests, [followSessionId ?? '', 'global']),
+    [askRequests, followSessionId],
+  )
   const chat = useChatSession(followSessionId, {
     // 发送前把暂存附件上传成 DSH content part（上传要用真实会话 id，由 hook 在提交时注入）
     attachmentParts: (sid) => attachments.serialize(sid),
@@ -933,6 +945,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           onClose: () => setQuotes((arr) => arr.filter((x) => quoteKeyOf(x) !== quoteKeyOf(q))),
           onJump: q.seq !== null ? () => jumpToQuote(q) : undefined,
         }))}
+        overlay={pendingAsk === null ? undefined : (
+          <QuestionOverlay
+            request={pendingAsk}
+            onAnswer={(answer) => submitUserQuestion(pendingAsk.id, answer)}
+            onSkip={() => skipUserQuestion(pendingAsk.id)}
+          />
+        )}
       />
       )}
       {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨群聊的当前任务） */}

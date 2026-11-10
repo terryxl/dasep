@@ -27,6 +27,8 @@
  */
 
 import { createDshRpc, type DshRpcCaller } from './rpc.ts'
+// 询问确认弹层的 UI 契约（type-only，编译期擦除，不产生运行时循环依赖）。
+import type { AskAnswer, AskRequest, AskRespondResult } from '../../components/QuestionOverlay.tsx'
 // 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
 // （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
 // 类型 type-only 编译期擦除。
@@ -887,6 +889,10 @@ export interface DasepClient {
   approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
   /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
   approvalTicketRespond(taskId: string, approve: boolean, comment?: string): Promise<ApprovalTicketRespondResult>
+  /** 查询挂起的模型问询（QuestionOverlay 的数据源）；省略 sessionId = 全部。 */
+  userQuestionPending(sessionId?: string): Promise<readonly AskRequest[]>
+  /** 提交答案；answer=null 表示跳过。sessionId 省略时后端不做归属校验。 */
+  userQuestionRespond(id: string, answer: AskAnswer | null, sessionId?: string): Promise<AskRespondResult>
 }
 
 /** 对外统一暴露的组合客户端：官方 RPC + DASEP 工具 API。 */
@@ -1343,6 +1349,22 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<{ ok: boolean; mode: string }>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.setSandboxMode}`,
         { args: { mode, ...(sessionId ? { sessionId } : {}) } },
+      ),
+    userQuestionPending: (sessionId?: string) =>
+      caller.call<readonly AskRequest[]>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.userQuestionPending}`,
+        { args: { ...(sessionId ? { sessionId } : {}) } },
+      ),
+    userQuestionRespond: (id: string, answer: AskAnswer | null, sessionId?: string) =>
+      caller.call<AskRespondResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.userQuestionRespond}`,
+        {
+          args: {
+            id,
+            ...(answer !== null ? { answer } : { skip: true }),
+            ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }),
+          },
+        },
       ),
     approvalPending: (sessionId?: string) =>
       caller.call<readonly ApprovalAskView[]>(

@@ -12,6 +12,25 @@ use tauri::{
 
 const MAIN_WINDOW: &str = "main";
 
+/// 托盘初始化环境快照（**只加日志，不改任何行为**）。
+///
+/// 目的：把「普通权限托盘正常 / 提权后托盘消失」这类现象，和真实的完整性级别、
+/// 线程、图标来源对齐，不用再靠猜。`setup` 会吞掉初始化失败，所以这里必须把
+/// 环境信息和失败原因打到 stderr，否则表现为「进程活着、日志正常、没图标」。
+#[cfg(windows)]
+fn log_tray_environment() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    let integrity = crate::desktop::open::current_process_integrity();
+    let tid = unsafe { GetCurrentThreadId() };
+    eprintln!(
+        "[desktop] 托盘环境：完整性={integrity} pid={} 线程={tid}",
+        std::process::id()
+    );
+}
+
+#[cfg(not(windows))]
+fn log_tray_environment() {}
+
 /// 加载托盘图标（两级回退 + 尺寸日志）：
 ///
 /// 1. **默认窗口图标**（`default_window_icon`）——与主窗口同源、确定可见：2026-10-16
@@ -24,27 +43,37 @@ const MAIN_WINDOW: &str = "main";
 /// `new`/`new_owned`/`from_app_icon_resource`/`from_icon_resource`，**没有 `from_bytes`**
 /// （编译失败导致 tauri dev 重编译中断、壳闪退）——已撤掉。
 fn load_tray_icon(app: &App) -> Result<tauri::image::Image<'_>, String> {
-    if let Some(icon) = app.default_window_icon() {
-        eprintln!(
-            "[desktop] 托盘图标：取自默认窗口图标（{}x{}）",
-            icon.width(),
-            icon.height()
-        );
-        return Ok(icon.clone());
+    match app.default_window_icon() {
+        Some(icon) => {
+            eprintln!(
+                "[desktop] 托盘图标：取自默认窗口图标（{}x{}）",
+                icon.width(),
+                icon.height()
+            );
+            return Ok(icon.clone());
+        }
+        None => eprintln!("[desktop] 托盘图标：default_window_icon() 为空 → 回退内嵌 ICO 资源"),
     }
-    if let Ok(icon) = tauri::image::Image::from_app_icon_resource(32) {
-        eprintln!(
-            "[desktop] 托盘图标：取自应用内嵌 ICO 资源（{}x{}）",
-            icon.width(),
-            icon.height()
-        );
-        return Ok(icon);
+    match tauri::image::Image::from_app_icon_resource(32) {
+        Ok(icon) => {
+            eprintln!(
+                "[desktop] 托盘图标：取自应用内嵌 ICO 资源（{}x{}）",
+                icon.width(),
+                icon.height()
+            );
+            Ok(icon)
+        }
+        Err(err) => {
+            eprintln!("[desktop] 托盘图标：内嵌 ICO 资源加载失败：{err}");
+            Err(format!("窗口图标为空，且内嵌 ICO 资源加载失败：{err}"))
+        }
     }
-    Err("无法获取任何托盘图标（窗口图标与 ICO 资源均为空）".into())
 }
 
 /// 建托盘图标与右键菜单。
 pub fn init(app: &App) -> tauri::Result<()> {
+    log_tray_environment();
+
     let show = MenuItem::with_id(app, "show", "显示主界面", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -59,9 +88,9 @@ pub fn init(app: &App) -> tauri::Result<()> {
     // git 历史证明「以前一直正常」的版本（10-08 48963aa）就是 build 后**直接丢弃句柄**；
     // 10-16 加的 app.manage(tray) 与 set_icon(NIM_MODIFY) 反而导致不显示——日志里
     // set_icon 每次报「拒绝访问 (os error 5)」，Tauri 2 Windows 的 set_icon 实现若内部
-    // 先删后加、删除成功后添加被拒 → 已创建的图标被删掉 → 托盘消失。故恢复原样：
+    // 先删后加、删除成功后添加被拒 → 已创建的图标被删掉 → 托盘消失。故保持原样：
     // build 即注册（Tauri 内部 registry 持有），句柄 drop 不影响图标，不再画蛇添足。
-    TrayIconBuilder::with_id("dasep-main-tray")
+    let built = TrayIconBuilder::with_id("dasep-main-tray")
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -80,9 +109,30 @@ pub fn init(app: &App) -> tauri::Result<()> {
                 show_main_window(tray.app_handle());
             }
         })
-        .build(app)?;
+        .build(app);
+
+    match built {
+        Ok(_tray) => {
+            // 句柄按既有约定立即释放；这一行是「NIM_ADD 至少没返回错误」的落点。
+            eprintln!("[desktop] 托盘注册调用成功（build 返回 Ok）");
+        }
+        Err(err) => {
+            // 关键诊断：以前这个错误被 setup 一行 warn 带过，看不出是图标资源、
+            // 菜单创建还是 Windows 侧的 NIM_ADD 被拒。补上 Win32 错误码与完整错误链。
+            #[cfg(windows)]
+            {
+                let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+                eprintln!("[desktop] ⚠️ 托盘注册失败：Win32 错误码={code} 错误链={err:#}");
+            }
+            #[cfg(not(windows))]
+            eprintln!("[desktop] ⚠️ 托盘注册失败：{err:#}");
+            return Err(err);
+        }
+    }
 
     // 自检（仅诊断，不改行为）：build 后图标应已注册到 App manager。
+    // 注意：`tray_by_id` 命中只说明 Tauri registry 里有，**不等于** Windows 通知区域
+    // 真的画出来了；若日志全绿但右下角仍无图标，再查溢出区 / 图标缓存 / IL 回调。
     match app.tray_by_id("dasep-main-tray") {
         Some(_) => eprintln!("[desktop] 托盘句柄已注册（tray_by_id 命中）"),
         None => eprintln!("[desktop] ⚠️ 托盘句柄未注册（tray_by_id 未命中）"),

@@ -47,6 +47,29 @@ export async function openExternalLink(url: string): Promise<OpenExternalResult>
   return await copy(target);
 }
 
+/**
+ * 强制用系统浏览器打开（跳过应用内分屏）。
+ *
+ * 为什么要单独一个：壳的 `openExternal` 会**先问分屏钩子**，分屏一旦接手就返回 true、
+ * 屏幕上只是多了个右侧分栏，浏览器根本没起来 —— 对「扫码页」这类必须去浏览器的链接，
+ * 表现就是「点了没反应」。壳同时挂了 `__dasepOpenExternalSystem`（强制浏览器），这里优先用它。
+ */
+export async function openExternalInBrowser(url: string): Promise<OpenExternalResult> {
+  const target = url.trim();
+  if (target === '') return 'failed';
+  const sys = (window as unknown as Record<string, unknown>).__dasepOpenExternalSystem;
+  if (typeof sys === 'function') {
+    try {
+      const opened = await (sys as OpenExternalBridge)(target);
+      if (opened) return 'opened';
+      return await copy(target);
+    } catch {
+      /* 老壳没有这条桥 → 退回通用桥 */
+    }
+  }
+  return await openExternalLink(target);
+}
+
 async function copy(text: string): Promise<OpenExternalResult> {
   try {
     await navigator.clipboard.writeText(text);

@@ -32,7 +32,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Overlay, ICONS, toast } from "@dasep-ai/component";
-import { openExternalLink, hasShellBridge } from "../lib/openExternal";
+import { openExternalInBrowser } from "../lib/openExternal";
 import styles from "../market/market.module.scss";
 
 /** 插件绑定状态线上形态（与 dsh-qqbot dist/shared/bind-protocol.d.ts 对齐）。 */
@@ -211,12 +211,12 @@ export default function QqBotBindDialog({ onClose }: { onClose: () => void }) {
                     data-dasep-external="self"
                     style={{ fontSize: 12, color: "var(--brand)" }}
                     onClick={(e) => {
-                      // 浏览器：不拦，原生 target=_blank 最稳（window.open 会被弹窗拦截）。
-                      if (!hasShellBridge()) return;
-                      // 壳（WebView2）不吃 target=_blank：显式交给系统浏览器，失败给可见反馈。
+                      // 壳（WebView2）**静默丢弃** target=_blank：这里一律自己接管，
+                      // 不再依赖「有壳桥才拦」—— 桥拿不到时 openExternalLink 会复制链接，
+                      // 至少给出一条能看见的反馈，而不是点了毫无反应。
                       e.preventDefault();
                       e.stopPropagation();
-                      void openExternalLink(qr.url as string).then((r) => {
+                      void openExternalInBrowser(qr.url as string).then((r) => {
                         if (r === "opened") return;
                         toast(r === "copied" ? "已复制扫码链接，粘贴到浏览器打开" : "打开失败：请手动复制链接", {
                           kind: "info",

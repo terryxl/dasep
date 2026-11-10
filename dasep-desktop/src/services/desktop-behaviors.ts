@@ -3,15 +3,68 @@
  * 后续窗口级扩展（原生菜单联动、托盘交互、单实例提示等）在此目录追加模块，并在 `setupDesktopBehaviors` 中注册。
  */
 import { invoke } from "@tauri-apps/api/core";
+import { getDefaultLogger } from "@dasep-ai/common";
+
+/** 外链通道日志：排查「点了没反应」时看 `app.log` 里的 dasep-ui.external-link。 */
+const log = getDefaultLogger("dasep-ui.external-link");
 
 /** 应用启动时挂载全部窗口级行为。 */
 export function setupDesktopBehaviors(): void {
+  // 必须最先注册：capture 阶段记录「这次点击来自哪里」，后面所有分流都读这个标记。
+  trackSplitScope();
   disableDefaultContextMenu();
   lockSelectionShortcuts();
   blockFunctionKeys();
   routeExternalLinks();
   exposeOpenExternal();
   exposePathBridges();
+}
+
+/**
+ * 「本次点击是否发生在当前对话的消息区（模型回复 / 用户回复）」。
+ *
+ * 为什么需要它：分屏钩子挂在 window 上、Chat 挂载期间全局有效，于是设置弹窗、市场页、
+ * 插件配置页、模块里的历史对话页点外链，也统统被塞进「新建任务」的右侧分屏 ——
+ * 而系统浏览器那条通道永远走不到，表现就是「点用浏览器打开没反应」。
+ *
+ * 判据用 DOM 标记而非全局状态：Chat.tsx 给当前对话消息区打了
+ * `data-dasep-chat-messages`，只有点击目标落在这个容器内才允许分屏。
+ * capture 阶段先写、组件 onClick（bubble）后读，同一次事件内必定一致；
+ * `stopPropagation` 也拦不住（window capture 早于 target）。
+ */
+const SPLIT_SCOPE_ATTR = "data-dasep-chat-messages";
+/** 标记有效期：避免上一次点击残留让「程序主动调用」误开分屏。 */
+const SPLIT_SCOPE_TTL = 1500;
+
+function inChatMessages(event: MouseEvent): boolean {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  for (const node of path) {
+    if (typeof Element !== "undefined" && node instanceof Element) {
+      if (node.closest(`[${SPLIT_SCOPE_ATTR}]`) !== null) return true;
+    }
+  }
+  const el = event.target as HTMLElement | null;
+  return (el?.closest?.(`[${SPLIT_SCOPE_ATTR}]`) ?? null) !== null;
+}
+
+function trackSplitScope(): void {
+  const mark = (event: MouseEvent): void => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__dasepSplitScope = inChatMessages(event);
+    w.__dasepSplitScopeAt = Date.now();
+  };
+  window.addEventListener("click", mark, { capture: true });
+  window.addEventListener("auxclick", mark as unknown as EventListener, { capture: true });
+}
+
+/** 供 Chat.tsx 的两个分屏钩子读取：只有当前点击来自对话消息区才允许应用内分屏。 */
+export function isSplitScopeAllowed(): boolean {
+  const w = window as unknown as {
+    __dasepSplitScope?: boolean;
+    __dasepSplitScopeAt?: number;
+  };
+  if (w.__dasepSplitScope !== true) return false;
+  return Date.now() - (w.__dasepSplitScopeAt ?? 0) < SPLIT_SCOPE_TTL;
 }
 
 /**
@@ -112,14 +165,14 @@ function inTauri(): boolean {
 }
 
 /**
- * 外链一律交给系统浏览器。
+ * 壳里外链统一接管，再按来源分流：当前对话消息区 → 应用内分屏，其它 → 系统浏览器。
  *
  * 根因：Tauri 的 WebView2 **不处理 `target="_blank"`** —— 新窗口请求默认被拒，于是
  * `<a target="_blank">` 在壳里点了毫无反应（同一页面在浏览器里是正常的）。也不能退化成
  * `location.href = url`：那会把整个 webview 导航到外站，不可逆。
  *
- * 挂 document 级捕获监听而不是逐个改组件：壳内所有前端（聊天 Markdown 链接、
- * 模块自己的外链、市场页）一次性都修好。
+ * 挂 window 级捕获监听而不是逐个改组件：壳内所有前端（聊天 Markdown 链接、
+ * 模块自己的外链、市场页、设置弹窗）一次性都修好。浏览器 dev 不拦，放行原生导航。
  */
 function routeExternalLinks(): void {
   const handler = (event: MouseEvent): void => {
@@ -160,44 +213,68 @@ function routeExternalLinks(): void {
   window.addEventListener("auxclick", handler as unknown as EventListener, { capture: true });
 }
 
-/** 打开外链：**优先应用内右侧分屏**，没人接管才交给系统浏览器。
+/** 打开外链：**只有当前对话消息区里点的链接才走应用内分屏**，其余一律系统浏览器。
  *
- * 为什么不再直接甩给系统浏览器：壳里那条交接（Rust `open_external`）在部分 Windows
- * 环境会「调用返回成功、浏览器没打开」；聊天页挂一个 `__dasepOpenInSplit` 钩子后，
- * 链接就在应用内分屏渲染，点了必然有反馈。模块前端/其它页面没有这个钩子时，
- * 自动退回原来的系统浏览器路径。
+ * 旧行为是「优先分屏、没人接管才浏览器」，但分屏钩子挂在 window 上、Chat 挂载期间
+ * 全局有效，导致设置 / 市场 / 插件配置 / 模块历史对话页的链接全被塞进「新建任务」
+ * 右侧分屏，系统浏览器通道几乎永远走不到 —— 用户看到的「点用浏览器打开没反应」
+ * 就是这么来的。现在改用 `isSplitScopeAllowed()`（capture 阶段按 DOM 来源判定）把
+ * 分屏严格限定在模型回复 / 用户回复里。
  *
  * 返回 `true` = 已经被某个通道接走；`false` = 全都失败（此时链接已进剪贴板）。
  */
 export async function openExternal(url: string): Promise<boolean> {
-  // 1) 应用内分屏（聊天页在挂载期间注册）
-  const inSplit = (window as unknown as { __dasepOpenInSplit?: (u: string) => boolean })
-    .__dasepOpenInSplit;
-  if (typeof inSplit === "function") {
-    try {
-      if (inSplit(url) === true) return true;
-    } catch (err) {
-      console.warn("[dasep] 分屏打开失败，退回系统浏览器", err);
+  log.info("openExternal 进入", { url, inTauri: inTauri(), splitScope: isSplitScopeAllowed() });
+  // 1) 应用内分屏：仅限当前对话消息区（Chat.tsx 在挂载期间注册钩子）
+  if (isSplitScopeAllowed()) {
+    const inSplit = (window as unknown as { __dasepOpenInSplit?: (u: string) => boolean })
+      .__dasepOpenInSplit;
+    if (typeof inSplit === "function") {
+      try {
+        if (inSplit(url) === true) return true;
+      } catch (err) {
+        console.warn("[dasep] 分屏打开失败，退回系统浏览器", err);
+      }
     }
   }
-  // 2) 系统浏览器（原路径）
+  // 2) 系统浏览器：设置 / 市场 / 插件配置 / 非当前对话的历史页都走这里
   return openInSystemBrowser(url);
 }
 
 /** 强制用系统浏览器打开（跳过应用内分屏）。分屏头部的「在系统浏览器打开」用它。 */
 export async function openInSystemBrowser(url: string): Promise<boolean> {
   if (!inTauri()) {
-    const win = window.open(url, "_blank", "noopener,noreferrer");
-    if (win !== null) return true;
+    // 浏览器 dev：走原生 `<a target="_blank">` 导航。之前这里直接 `window.open`，
+    // Firefox 等会按弹窗拦截掉，而模块前端又把 `<a>` 的 preventDefault 做了 ——
+    // 两头都没打开，「点用浏览器打开没反应」就是这么来的。合成锚点点击最稳。
+    try {
+      const a = document.createElement("a");
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    } catch {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (win !== null) return true;
+    }
     return copyToClipboard(url);
   }
   try {
+    log.info("invoke open_external", { url });
     await invoke("open_external", { url });
+    log.info("invoke open_external 成功", { url });
     return true;
   } catch (err) {
     // 旧壳没有该命令（release 包早于命令加入）/ 命令报错：先退回 window.open，
     // 再不行就把链接塞进剪贴板，用户能自己粘到浏览器。
-    console.warn("[dasep] open_external 失败，尝试退化路径", err);
+    log.error("invoke open_external 失败，尝试退化路径", {
+      url,
+      error: err instanceof Error ? err.message : String(err),
+    });
     try {
       const win = window.open(url, "_blank", "noopener,noreferrer");
       if (win !== null) return true;

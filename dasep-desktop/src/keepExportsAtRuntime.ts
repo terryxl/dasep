@@ -184,6 +184,12 @@ import {
   hitPasteSlotAt,
   syncPasteCaret,
   PASTE_BUBBLE_INSET,
+  // 模型任务中途询问确认弹层（主程序 Chat / 数字员工群聊·单聊共用，2026-11-10）
+  QuestionOverlay,
+  useUserQuestions,
+  pickUserQuestion,
+  submitUserQuestion,
+  skipUserQuestion,
 } from "./vendor-shim";
 
 /**
@@ -294,4 +300,10 @@ import {
   hitPasteSlotAt,
   syncPasteCaret,
   PASTE_BUBBLE_INSET,
+  // 模型任务中途询问确认弹层（2026-11-10）
+  QuestionOverlay,
+  useUserQuestions,
+  pickUserQuestion,
+  submitUserQuestion,
+  skipUserQuestion,
 };

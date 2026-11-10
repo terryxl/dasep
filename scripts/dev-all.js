@@ -205,6 +205,10 @@ const DASEP_HOST_PLUGINS = [
   // storages/sqlite/main.db），只建 dasep_ 前缀表。不挂 RPC —— dasep-tools（frontend overlay）
   // 经 approval/ticket-list 惰性读它（getApprovalTaskStore()，每次调用时取，不依赖激活顺序）。
   { id: 'dasep-approval-store', file: 'dasep-approval-store.ts' },
+  // 模型中途问询（ask_user_question）的 answerer：与 dasep-approval 同款，订阅
+  // user-questions/request 瀑布 → 挂同进程 pending 表 → dasep/user-question/* RPC → 前端弹层。
+  // 必须与 agent 循环 / dasep-tools 同进程（carrier 是 agent scope，pending 是同进程单例）。
+  { id: 'dasep-user-questions', file: 'dasep-user-questions.ts' },
   // 连接器 tool bridge：把 connector-core 的「action → DSH Agent 工具」挂进 DSH（T1/T7/T8 落地点）。
   // 薄桥（host/dasep-connector-bridge.ts）re-export connector-core 的 apply；host MiniContext 无
   // ctx.tools → 安全 no-op，工具注册只在 DSH 发生。见 dasep-connector-core/src/tool-bridge.ts。

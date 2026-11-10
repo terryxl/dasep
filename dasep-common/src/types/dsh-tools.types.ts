@@ -74,6 +74,10 @@ export const DASEP_TOOLS_METHODS = {
      * 这个是落盘单据的状态推进（乐观锁 + 一次性消费）。
      */
     approvalTicketRespond: 'approval/ticket-respond',
+    /** 查询当前挂起的模型问询（host answerer 接管 user-questions/request 后挂起，前端轮询弹层）。 */
+    userQuestionPending: 'user-question/pending',
+    /** 提交答案 / 跳过一次模型问询（settle 同进程 pending，解除模型工具等待）。 */
+    userQuestionRespond: 'user-question/respond',
     /**
      * 按 table 坐标取业务表的数据行（全域数映表格页用）。
      *

@@ -5,13 +5,15 @@
  * DSH 插件的浏览器半身（package.json `dsh.client`）是一段手写 ModuleLoader bundle：
  * `window.__ModuleLoader__.load({ id, factory })` → `factory(require)` 返回 cordis 客户端插件
  * `{ apply, inject, name }`，apply 内用 `ctx.slots.inject('settings.section', …)` 注册设置页。
- * 官方 web shell 提供 `window.__ModuleLoader__` + cordis Context + slots/locale 服务；
+ * 官方 web shell 提供 `window.__ModuleLoader__` + cordis Context + slots/locale/connection 服务；
  * dasep 壳替换了官方 web UI，这些 bundle 一直没有宿主，插件设置页自然不显示。
  *
  * 这里复刻**只够渲染 settings.section 的最小面**：
  *   · `__ModuleLoader__.load` 收集 factory；
  *   · `require` 映射到壳自己的 react / react-dom（必须同一实例，hooks 才有效）；
  *   · `ctx.locale` / `ctx.effect` / `ctx.slots` / `ctx.get` 的最小实现；
+ *   · `ctx.connection.rpc.call` —— 复刻 DSH web connection 的 `/api` unary RPC 协议，
+ *     插件的渠道包（如 `/api/channel-pack`）因此能拿到账号/余额/签到等数据；
  *   · 收集到的每个 registration 变成一个二级 tab 的组件与 props。
  * 插件自己的 `/api/…` 请求依旧走壳的同源通道（dev 由 Vite /api 代理、生产同源托管 DSH）。
  *
@@ -104,6 +106,74 @@ function once(fn: () => void): () => void {
   };
 }
 
+/** DSH connection 的 server-response.result 形状（插件自己按 ok/value 解包）。 */
+interface ConnectionRpcResult {
+  ok: boolean;
+  value?: unknown;
+  error?: { code?: string; message?: string };
+}
+
+/**
+ * 复刻 DSH `packages/client/connection/src/client/rpc.ts#createWebConnectionRpc` 的 unary 调用。
+ *
+ * 官方 web shell 把 `connection` 作为服务挂到 ctx 上；插件的渠道包用它调
+ * `connection.rpc.call('/api', 'channel-pack', { method, payload })`，请求体是
+ * `{ type:'client-request', rpcId, method:'channel-pack', payload }`，响应体是
+ * `{ type:'server-response', rpcId, result:{ ok:true, value } }`。
+ * 壳本身同源托管（dev 由 Vite 代理转发）DSH，所以这里直接 fetch 即可，不需要另开桥。
+ *
+ * 少了它，插件会显示「宿主未提供 connection 服务，渠道操作暂不可用」并且渠道卡片是空壳。
+ */
+function createConnectionService(): Record<string, unknown> {
+  const rpc = {
+    async call(
+      channel: string,
+      endpoint: string,
+      payload: unknown,
+      signal?: AbortSignal,
+    ): Promise<ConnectionRpcResult> {
+      if (!/^\/[A-Za-z0-9._~-]+$/.test(channel) || !/^[A-Za-z0-9_$.-]+$/.test(endpoint)) {
+        throw new Error(`非法的 connection RPC 目标：${channel}/${endpoint}`);
+      }
+      const rpcId =
+        typeof globalThis.crypto?.randomUUID === "function"
+          ? globalThis.crypto.randomUUID()
+          : `dasep-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      // createWebConnectionRpc: `${channel}/${endpoint}`.slice(1) → "api/channel-pack"
+      const route = `${channel}/${endpoint}`.slice(1);
+      const response = await fetch(`/${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "client-request",
+          rpcId,
+          method: endpoint,
+          payload,
+        }),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (!response.ok) {
+        throw new Error(`connection RPC ${endpoint} 传输失败：HTTP ${response.status}`);
+      }
+      const envelope = (await response.json()) as {
+        type?: string;
+        rpcId?: string;
+        result?: ConnectionRpcResult;
+      };
+      if (signal?.aborted) throw new Error(`connection RPC ${endpoint} 已取消`);
+      if (envelope.rpcId !== rpcId) {
+        throw new Error(`connection RPC ${endpoint} 响应 rpcId 不匹配`);
+      }
+      if (envelope.result === undefined) {
+        throw new Error(`connection RPC ${endpoint} 响应缺少 result`);
+      }
+      // 返回 result 本身而非 value：插件的 useChannelRpc 自己判 ok 并解包。
+      return envelope.result;
+    },
+  };
+  return { rpc };
+}
+
 /**
  * dev 兜底：Vite 直接读 profile manifest（host 桥新 RPC 要重启 DSH 才生效）。
  * 生产同源托管没有这个端点 → 返回 null → 回落 DSH RPC。
@@ -171,7 +241,8 @@ function makeRequire() {
 /**
  * 构造最小 cordis 客户端 ctx。只实现插件实际会碰到的服务：
  * locale（字典 + t）、effect（同步执行 + 收集 cleanup）、slots（只投影 settings.section）、
- * get（未注入服务一律抛错，官方 ctx 也是这个语义，插件自带 try/catch）。
+ * connection（/api unary RPC）、get（cordis 的机会式查找：未提供的服务返回 undefined）、
+ * inject（本壳服务同步就位，等价于立即执行回调）。
  */
 function createClientContext(
   bundle: PluginClientBundle,
@@ -281,12 +352,22 @@ function createClientContext(
     entries: () => [],
   };
 
+  const connection = createConnectionService();
+  const services: Record<string, unknown> = { locale, slots, connection };
+
   const ctx: Record<string, unknown> = {
     locale,
     slots,
     effect,
-    get(name: string): never {
-      throw new Error(`[dasep-plugin-client] 服务未注入：${name}`);
+    connection,
+    /** cordis ctx.get(name)：服务不存在时返回 undefined，而不是抛错。 */
+    get(name: string): unknown {
+      return Object.prototype.hasOwnProperty.call(services, name) ? services[name] : undefined;
+    },
+    /** 本壳的服务同步就位；缺少依赖的 inject 直接跳过（插件会自行降级）。 */
+    inject(names: string[], fn: (context: Record<string, unknown>) => unknown): () => void {
+      if (!Array.isArray(names) || names.some((n) => services[n] === undefined)) return () => {};
+      return effect(() => fn(ctx), "inject");
     },
     on: () => () => {},
     set: () => {},

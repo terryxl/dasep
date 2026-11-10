@@ -569,6 +569,9 @@
 // 输入框/免责声明：与消息列表同一内容列，保证左右边缘对齐
 .composer-wrap {
   position: relative; // 定位基准：待发送附件横条悬浮贴齐输入框上边框（见 .attachRail）
+  // 询问确认弹层（QuestionOverlay）的覆盖内边距：与自身 padding 对齐 → 弹层与输入盒等宽。
+  --ask-overlay-x: var(--chat-pad, 16px);
+  --ask-overlay-y: var(--composer-pt, 12px);
   width: min(100%, var(--chat-col, 1180px));
   margin: 0 auto;
   // --composer-pt 由 .page.page 下发（同页的「回到底部」按钮也要用同一数值换算位置）

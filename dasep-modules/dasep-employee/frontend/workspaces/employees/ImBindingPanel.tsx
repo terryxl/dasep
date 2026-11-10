@@ -26,7 +26,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createDshRpc, type ImBindingWire, type ImChannelId } from '@dasep-ai/common'
-import { hasShellBridge, openExternalLink } from '../../lib/openExternal'
+import { openExternalInBrowser } from '../../lib/openExternal'
 import type { useEmployeeRpc, ImChannelStatusWire, ImScanPhaseWire } from './services/employee.rpc'
 import styles from './employees.module.scss'
 
@@ -437,11 +437,11 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
               data-dasep-external="self"
               onClick={(e) => {
                 // 浏览器里**不要拦**：原生 <a target="_blank"> 最稳（window.open 会被弹窗拦截）。
-                if (!hasShellBridge()) return
-                // 壳（WebView2）不吃 target=_blank，显式交给系统浏览器。
+                // 壳（WebView2）**静默丢弃** target=_blank：一律自己接管（不再依赖有壳桥才拦），
+                // 桥拿不到时 openExternalLink 会复制链接，下面还有「复制链接」按钮兜底。
                 e.preventDefault()
                 e.stopPropagation()
-                void openExternalLink(qrView.url).then((r) => {
+                void openExternalInBrowser(qrView.url).then((r) => {
                   setQrLinkNote(
                     r === 'opened'
                       ? null

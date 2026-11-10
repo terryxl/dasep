@@ -266,6 +266,15 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
         ])
         .setup(|app| {
             desktop::setup(app)?;
+            // 排障：把本进程的完整性级别打进日志。打开外链 / 托盘图标能否工作，
+            // 只取决于「本进程 vs 桌面 Shell(explorer)」的完整性是否同级
+            // （UIPI 只放行同级或从高到低的消息，低→高会被静默丢弃）。
+            eprintln!(
+                "[boot] pid={} 提权={} 完整性={}",
+                std::process::id(),
+                desktop::open::current_process_elevated(),
+                desktop::open::current_process_integrity()
+            );
 
             // 窗口 visible=false 启动（tauri.conf.json）：前端首帧渲染好后调 show()。
             // 这里加兜底：4s 内前端没起来（页面加载失败 / JS 崩溃）就强制显示，

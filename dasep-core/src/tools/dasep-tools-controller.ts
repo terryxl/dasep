@@ -7,6 +7,11 @@
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
 import { type ApprovalAskView, type ApprovalPendingArgs, type ApprovalRespondArgs, type ApprovalRespondResult, type ApprovalTicketListArgs, type ApprovalTicketListResult, type ApprovalTicketRespondArgs, type ApprovalTicketRespondResult, type DasepLogEntry, type DasepLogWriteArgs, type DasepLogWriteResult, type GetLogLevelResult, type IApprovalTaskStore, type ILogger, type OpenFileAtLineArgs, type OpenFileAtLineResult, type ReadAttachmentArgs, type ReadAttachmentResult, type ReadLocalFileArgs, type ReadLocalFileResult, type RevealPathArgs, type RevealPathResult, type UploadDayLogsArgs, type UploadDayLogsResult, DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, normalizeLogConfig, respondApproval, setSandboxMode } from '@dasep-ai/common'
+import {
+    listPendingUserQuestions, respondUserQuestion,
+    type UserQuestionAskView, type UserQuestionPendingArgs,
+    type UserQuestionRespondArgs, type UserQuestionRespondResult,
+} from '@dasep-ai/common'
 import { uploadDayLogsToSaaS } from '../logs/upload.ts'
 import { revealPath } from './reveal-path.ts'
 import { readAttachment } from './attachment-read.ts'
@@ -45,6 +50,8 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.approvalRespond]: (args: ApprovalRespondArgs) => Promise<ApprovalRespondResult>
         [DASEP_TOOLS_METHODS.approvalTicketList]: (args: ApprovalTicketListArgs) => Promise<ApprovalTicketListResult>
         [DASEP_TOOLS_METHODS.approvalTicketRespond]: (args: ApprovalTicketRespondArgs) => Promise<ApprovalTicketRespondResult>
+        [DASEP_TOOLS_METHODS.userQuestionPending]: (args: UserQuestionPendingArgs) => Promise<readonly UserQuestionAskView[]>
+        [DASEP_TOOLS_METHODS.userQuestionRespond]: (args: UserQuestionRespondArgs) => Promise<UserQuestionRespondResult>
     }
 }
 
@@ -177,6 +184,27 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                   : { ok: false, consumed: false, reason: 'not-found' as const, error: '该授权请求已超时或已回应' }
               }
               return { ok: true, consumed: true }
+            },
+            // 查询挂起的模型问询（host answerer 写、这里读；同进程 pending 表）。
+            [DASEP_TOOLS_METHODS.userQuestionPending]: async (args) => {
+              const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+              const list = listPendingUserQuestions(sessionId)
+              if (list.length > 0) {
+                logger.debug('[dasep-tools] user-question/pending 返回 ' + list.length + ' 条（session=' + (sessionId ?? '*') + '）')
+              }
+              return list
+            },
+            // 提交答案 / 跳过：answer=null 或 skip=true 都按「跳过」settle，模型工具解除等待。
+            [DASEP_TOOLS_METHODS.userQuestionRespond]: async (args) => {
+              const id = typeof args?.id === 'string' ? args.id : ''
+              const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+              if (id === '') {
+                return { ok: false, consumed: false, reason: 'bad-args' as const, error: '缺少参数 id' }
+              }
+              const answer = args?.skip === true ? null : (args?.answer ?? null)
+              const result = respondUserQuestion(id, answer, sessionId)
+              logger.info('[dasep-tools] user-question/respond id=' + id + ' ok=' + result.ok + (result.ok ? '' : ' reason=' + (result.reason ?? '')))
+              return result
             },
             // 查询业务审核单（跨天落盘，ApprovalTask；前端任务展示 / 等待轮询）。
             // 能力在 dasep_approval_task 表（host/dasep-approval-store 持有的 DAO）；

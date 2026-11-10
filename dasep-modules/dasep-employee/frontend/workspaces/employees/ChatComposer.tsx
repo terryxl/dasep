@@ -112,6 +112,11 @@ export interface ChatComposerProps {
    * 外层的 sendDisabled / 空文本判断需要把「只有 chip 没正文」也算作有内容时用它感知。
    */
   onFoldedChange?: (count: number) => void
+  /**
+   * 整块覆盖输入盒的询问确认弹层（QuestionOverlay）。必须放在 .chatComposerWrap 内、
+   * 与 .chatComposer 平级 —— 放进 .chatComposer 会被它的 overflow:hidden 裁掉。
+   */
+  overlay?: ReactNode
 }
 
 /** 正在输入的提及 token：start = 起点下标，end = 光标，query = 之间文字。
@@ -134,6 +139,7 @@ export function ChatComposer(props: ChatComposerProps) {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
     busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, quote, followups, mentionItems,
     onFoldedChange,
+    overlay,
   } = props
   const fileInputRef = useRef<HTMLInputElement>(null)
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -538,6 +544,8 @@ export function ChatComposer(props: ChatComposerProps) {
           }}
         />
       )}
+      {/* 询问确认弹层：与输入盒平级，absolute 覆盖整个 .chatComposerWrap */}
+      {overlay}
     </div>
   )
 }
