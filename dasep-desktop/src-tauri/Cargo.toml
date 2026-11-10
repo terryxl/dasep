@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "DASEP Desktop 桌面壳（Tauri v2 + React）"
 edition = "2021"
 rust-version = "1.77.2"
+# 本 crate 有两个可执行文件：主壳 dasep-desktop 与开链接用的 dasep-open-helper。
+# 必须钉住默认运行目标，否则 `cargo run`（tauri dev 的 DevCommand 就是它）会报
+# "could not determine which binary to run" 并直接退出（2026-11-10 实测 exit 101）。
+default-run = "dasep-desktop"
 
 # 供移动端/桌面端统一调用入口，桌面端只需 rlib
 [lib]

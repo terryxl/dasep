@@ -14,6 +14,10 @@
 //! - 出参：结果写 `%TEMP%\dasep-open-result.txt`，内容为 `ShellExecuteW` 的返回值
 //!   （大于 32 表示成功），便于壳判定真实结果而不是"调用了就算成功"。
 
+// ⚠️ 必须是 GUI 子系统：否则每次被拉起都会先闪一个黑色 cmd 窗口再消失
+// （2026-11-10 用户实测反馈「先开了一个 cmd 窗口，然后又消失了，才打开浏览器」）。
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg(windows)]
 fn main() {
     use std::ffi::OsStr;

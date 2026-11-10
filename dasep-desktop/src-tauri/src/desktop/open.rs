@@ -126,16 +126,23 @@ fn open_external_blocking(target: &str) -> Result<(), String> {
 
     let mut attempts: Vec<String> = Vec::new();
 
-    // ① Helper 双进程（首选）：壳只写 URL 文件，由 Medium 的桌面 Shell 拉起 helper，
-    //    helper 在 Medium 下 ShellExecuteW。壳自身是 Low 时这是唯一能出正常浏览器的路径。
-    match open_via_helper(target) {
-        Ok(()) => {
-            eprintln!("[open] 打开外链成功（helper 双进程）");
-            return Ok(());
-        }
-        Err(err) => {
-            eprintln!("[open] helper 路径失败：{err}");
-            attempts.push(format!("helper：{err}"));
+    // 先看自己是什么完整性：**Low 才需要 helper**，正常权限直接 ShellExecute 最快。
+    // 旧顺序是「helper 优先」，结果是每次点链接都要多两次进程往返（explorer → helper），
+    // 还要轮询 8 秒回执；壳恢复成 MEDIUM 后这条完全没必要（2026-11-10 修正）。
+    let self_low = current_process_integrity().starts_with("LOW");
+
+    // ① Helper 双进程（仅当壳自己是 Low 时的首选）：
+    //    壳只写 URL 文件，由 Medium 的桌面 Shell 拉起 helper，helper 在 Medium 下 ShellExecuteW。
+    if self_low {
+        match open_via_helper(target) {
+            Ok(()) => {
+                eprintln!("[open] 打开外链成功（helper 双进程）");
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("[open] helper 路径失败：{err}");
+                attempts.push(format!("helper：{err}"));
+            }
         }
     }
 
@@ -157,7 +164,7 @@ fn open_external_blocking(target: &str) -> Result<(), String> {
         }
     }
 
-    // ② explorer.exe 转发：不经 cmd、URL 作为独立参数；冷启动靠进程数增长取证。
+    // ③ explorer.exe 转发：前两条都失败时才用（无令牌操作，交给桌面 Shell 调度）。
     match open_via_shell(target) {
         Ok(()) => {
             eprintln!("[open] explorer 已调用，等待浏览器进程");

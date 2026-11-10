@@ -1,6 +1,7 @@
 # 前端构建产物
 node_modules/
 dist/
+.devbuild/
 
 # Tauri 生成物
 src-tauri/target/

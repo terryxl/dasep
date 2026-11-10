@@ -3,17 +3,20 @@
  *
  * 数据来自 DSH 真实注册表（`session/modelCatalog`）：它的实现是
  * `buildModelCatalog(ctx)` → `ctx.llm.listProviders()` 逐个 `listModels()`
- * （vendor api/session-controller/src/catalog.ts），也就是
- * **用户在 DSH 里配好 provider 凭据后真正能跑的那些模型**，
- * 不是我们前端写死的清单。返回体自带三块：
+ * （vendor api/session-controller/src/catalog.ts），也就是**当前进程里所有
+ * 能跑起来的 provider**，不是我们前端写死的清单。返回体自带三块：
  * - `groups`：可用的 provider → 模型（含 reasoning 档位）；
  * - `default`：DSH 持久化的全局默认选择（`agentDefaultModel`）；
  * - `failures`：配了 provider 但取不到模型的（如缺 API Key）。
  *
  * **但要过一道筛子**：`modelCatalog` 是内核视角，必然带上基座自带的
  * `deepseek-official` / `deepseek-account`（用户没配过、也删不掉，没配 Key 时
- * 一选就报错）。弹层只显示**已声明路由**下的分组，口径与设置页 `buildProviders`
- * 完全一致 —— 规则与理由见 `components/chat/catalogView.ts`。
+ * 一选就报错）。早期弹层用「`llm-pi-ai.providers` 的 key」当白名单，那会连带
+ * 把**运行时动态注册**的 provider（插件挂到 `ctx.llm`、不接 settings seam）
+ * 全挡掉 —— DSH 原生选择器没有这层白名单，所以同一个插件在 DSH 里看得见、
+ * 在桌面壳里看不见。现在由 `visibleProviderRoutes()` 完全对齐 DSH 口径：
+ * 内核已剔掉列不出模型的分组，前端不再二次过滤，任何插件自动可见。
+ * 规则与理由见 `components/chat/catalogView.ts`。
  *
  * 同理 `default` 也要过筛子：profile 里的 `agent-default-model` 指着
  * `deepseek-official/deepseek-v4-pro`，被筛掉后不能当成"当前模型"显示。
@@ -34,7 +37,7 @@ import { getModelSelection, setModelSelection, subscribeModelSelection } from '.
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from '../services/rpcMessages.ts'
-import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups, modelContextWindows } from '../components/chat/catalogView.ts'
+import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups, visibleProviderRoutes, modelContextWindows } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.model-catalog')
@@ -58,11 +61,13 @@ export interface CatalogModelRow {
   readonly model: ModelProviderGroup['models'][number]
 }
 
-/** 一次加载拿到的两半：内核目录 + 用户声明的路由（两者必须同一次读到，否则会错位）。 */
+/** 一次加载拿到的一整份视图：目录 / 声明路由 / 允许集合 / 上下文窗口必须同一次读到，否则会错位。 */
 interface CatalogView {
   readonly catalog: ModelCatalog
-  /** `llm-pi-ai.providers` 的 key —— 弹层允许出现的分组。 */
+  /** `llm-pi-ai.providers` 的 key —— 用户在设置页真实写过的档案（档案真值，供设置页与上下文窗口用）。 */
   readonly routes: readonly string[]
+  /** 弹层允许出现的 provider —— 由 `visibleProviderRoutes()` 按通用规则算出（含动态注册的插件）。 */
+  readonly allowedRoutes: readonly string[]
   /** 每条模型的上下文窗口（key = `route:modelId`，来自同一份 settings，见 modelContextWindows）。 */
   readonly contextWindows: ReadonlyMap<string, number>
 }
@@ -95,10 +100,9 @@ function subscribe(onChange: () => void): () => void {
 /**
  * 取「内核目录 + 已声明路由」。
  *
- * 两者**必须一起取**：分开取会出现「目录是新的、路由是旧的」的中间态，
- * 把刚配好的路由的模型全部筛掉。所以合成一个 Promise 与一份缓存。
- * 任一失败即整体失败 —— 拿不到 `describe` 就无法判断哪些该显示，
- * 此时**宁可报错也不能退回未过滤**（那正是要消灭的噪音）。
+ * 两者**必须一起取**：分开取会出现「目录是新的、配置是旧的」的中间态，
+ * 把刚配好的路由或刚挂上的插件漏掉。所以合成一个 Promise 与一份缓存。
+ * 任一失败即整体失败（`describe` 还供上下文窗口用，不能只拿半份）。
  * @param force - 忽略新鲜期，强制走网络。
  * @returns 目录视图。
  */
@@ -112,6 +116,9 @@ function loadView(force: boolean): Promise<CatalogView> {
       const value: CatalogView = {
         catalog,
         routes: declaredLlmRoutes(describe),
+        // 完全对齐 DSH：允许集合只由内核目录决定，不按用户档案二次过滤，
+        // 因此插件 / 宿主运行时注册的 provider 自动出现在选择器里。
+        allowedRoutes: visibleProviderRoutes(catalog),
         contextWindows: modelContextWindows(describe),
       }
       cache = { value, at: Date.now() }
@@ -148,11 +155,11 @@ export interface UseModelCatalog {
   readonly error: string | null
   /** 强制重新拉取（忽略缓存）。 */
   readonly reload: () => void
-  /** 可用的 provider 分组（**只含用户已声明路由**）。 */
+  /** 可用的 provider 分组（**已按通用允许集合过滤**，含插件动态注册的分组）。 */
   readonly groups: readonly ModelProviderGroup[]
-  /** 已声明路由的加载失败（如某条配了但端点不通）。 */
+  /** 允许集合内 provider 的加载失败（如某条配了但端点不通 / 插件列不出模型）。 */
   readonly failures: readonly ModelCatalogFailure[]
-  /** 当前视为「已配置」的 LLM 路由（= `llm-pi-ai.providers` 的 key）。 */
+  /** 用户写过的 LLM 档案路由（= `llm-pi-ai.providers` 的 key，设置页与上下文窗口用）。 */
   readonly routes: readonly string[]
   /** 拍平的行（需要做搜索/定位时用）。 */
   readonly rows: readonly CatalogModelRow[]
@@ -173,7 +180,7 @@ export interface UseModelCatalog {
 }
 
 /**
- * 订阅 DSH 模型目录（已按「已声明路由」过滤）。
+ * 订阅 DSH 模型目录（已按 `visibleProviderRoutes()` 的通用规则过滤）。
  * @param active - 是否正在使用（弹层打开时传 true 才会触发加载）。
  */
 export function useModelCatalog(active = true): UseModelCatalog {
@@ -237,15 +244,17 @@ export function useModelCatalog(active = true): UseModelCatalog {
 
   const catalog = view?.catalog ?? null
   const routes = view?.routes ?? NO_ROUTES
+  const allowedRoutes = view?.allowedRoutes ?? NO_ROUTES
 
-  // 弹层里能出现的分组：已声明路由 ∩ catalog 分组（见 components/chat/catalogView.ts）
+  // 弹层里能出现的分组：通用允许集合 ∩ catalog 分组（见 components/chat/catalogView.ts）。
+  // 允许集合含运行时动态注册的 provider（插件），不再只认 `llm-pi-ai` 档案。
   const groups = useMemo<readonly ModelProviderGroup[]>(
-    () => visibleModelGroups(catalog?.groups ?? [], routes),
-    [catalog, routes],
+    () => visibleModelGroups(catalog?.groups ?? [], allowedRoutes),
+    [catalog, allowedRoutes],
   )
   const failures = useMemo<readonly ModelCatalogFailure[]>(
-    () => visibleCatalogFailures(catalog?.failures ?? [], routes),
-    [catalog, routes],
+    () => visibleCatalogFailures(catalog?.failures ?? [], allowedRoutes),
+    [catalog, allowedRoutes],
   )
 
   const rows = useMemo<CatalogModelRow[]>(

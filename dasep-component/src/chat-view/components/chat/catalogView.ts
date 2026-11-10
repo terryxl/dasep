@@ -1,32 +1,35 @@
 /**
  * 对话页「选择模型」弹层的可见目录投影（纯逻辑，无 React、无浏览器 API）。
  *
- * 口径与设置页的 `buildProviders`（`components/setting/configuredModels.model.ts`）
- * **完全一致**：只认「配置里真实声明过的 LLM 路由」，即命名空间 `llm-pi-ai` 的
- * `providers` 的 key。
- *
- * ## 为什么必须过滤
- *
- * `session/modelCatalog` 是**内核视角**的列表 —— `buildModelCatalog(ctx)` 把
+ * 数据源 `session/modelCatalog` 是**内核视角**：`buildModelCatalog(ctx)` 把
  * `ctx.llm.listProviders()` 的每个 provider 都列出来（vendor
- * api/session-controller/src/catalog.ts），既不看凭据是否配好，也不问是谁配的。
- * 于是它必然带上基座自带的：
+ * api/session-controller/src/catalog.ts），且已剔掉 `models.length === 0` 的分组。
+ * DSH 原生选择器就是直接展示这份 groups —— 它没有第二层过滤，所以插件
+ * 往 `ctx.llm` 注册的任何 provider 都会立刻出现在它的选择器里。
+ *
+ * ## 为什么我们还留一层过滤
+ *
+ * 内核目录必然带上基座自带的：
  * - `deepseek-official` —— `llm-deepseek-api-key` 无条件注册，模型写死在
  *   `llm-deepseek/src/models.ts` 的 `DEFAULT_MODELS`（两条）。没配官方 Key 时
  *   **一选就报 `MISSING_CREDENTIAL`**，是死行；
- * - `deepseek-account` —— 登录态路由，没登录时无模型（会被 `models.length > 0`
- *   挡掉，登录后就冒出来）。
+ * - `deepseek-account` —— 登录态路由，未登录时无模型（会被内核自己挡掉）。
  *
- * 这两条用户既没配过、也删不掉，属性就是**噪音**（判词同设置页那段注释）。
+ * 这两条用户既没配过、也删不掉，属性就是**噪音**。
  *
- * ## 为什么取交集是安全的
+ * ## 口径演进（2026-11-10）
  *
- * pi-ai 只为 `llm-pi-ai.providers` 里声明的 route 注册 adapter
- * （vendor llm-pi-ai/src/index.ts：`const routes = [...profiles().keys()]`，
- * 且 `loader/volatile-update` 时重注册）。所以
- * 「catalog 里的分组」∩「已声明 route」**恰好等于用户真正配好的那些**：
- * 过滤既不误伤任何可用项，也不放进任何噪音项。设置里删掉一条路由，
- * 交集里立刻消失（pi-ai 的 `registration.replace(routes)` 会把 adapter 摘掉）。
+ * 早期用「`llm-pi-ai.providers` 的 key」当白名单，等价于「只认设置页配过的
+ * 路由」。这在只有 pi-ai provider 时成立，却把**运行时动态注册**的 provider
+ * 全挡了：插件通过 `ctx.llm.registerAdapter` 挂载、用自有 JSON 存储、
+ * 不接 settings seam，永远不会出现在那份白名单里 —— 表现为「DSH 里看得到
+ * 分组，桌面壳里看不到」。
+ *
+ * 现由 {@link visibleProviderRoutes} 完全对齐 DSH：不再二次过滤，内核确认能列出
+ * 模型的 provider 全部放行。判据只读内核注册表本身，**不含任何插件名 / 模型名**，
+ * 因此对新装、升级、卸载的任何插件都自动生效，不需要再改前端。设置页增删
+ * pi-ai 路由的行为保持原样（`declaredLlmRoutes` 仍是档案真值，供设置页与
+ * 上下文窗口使用）。
  *
  * 独立成文件是为了能脱离浏览器直接断言（见 `.workbuddy/verify-chat-catalog.mjs`）。
  */
@@ -131,13 +134,50 @@ export function modelContextWindows(describe: SettingsDescribeValue | null): Rea
 }
 
 /**
- * 只保留已声明路由的分组。
+ * 弹层允许出现的 provider 集合 —— **完全对齐 DSH 原生选择器**。
+ *
+ * 内核 `buildModelCatalog` 已经把 `models.length === 0` 的分组剔掉，DSH 的选择器
+ * 就是直接展示这份 `groups`，没有第二层过滤。所以这里也不再按「用户是否在
+ * `llm-pi-ai.providers` 写过档案」来筛：那道白名单会把**运行时动态注册**的
+ * provider（插件 / 宿主注入，用自有存储、不接 settings seam）全部挡掉 —— 正是
+ * 「DSH 里看得到分组、桌面壳里看不到」的根因。
+ *
+ * 判据只读内核自己的注册表，**不含任何插件名 / 模型名 / 产品白名单**：
+ * 以后新装、升级、卸载任何插件，选择器都自动跟随，不需要再改前端。
+ * `failures` 一并纳入，好让「provider 列不出模型」在弹层里有可见原因。
+ *
+ * ⚠️ 曾用 `llm/listConfigurableProviders` 区分「基座死行」与「插件」，行不通：
+ * 插件为了让设置页出现「检测模型」按钮，同样会调
+ * `registerConfigurableProviders` 注册自己的主路由，那会把主分组误挡、
+ * 只留下 region-limited 分组。任何按「谁注册过」分类的做法都会踩这个坑。
+ *
+ * 与 DSH 一致，基座自带且能列出模型的 provider（如 `deepseek-official`）也会
+ * 出现；没配凭据时选中会报错 —— 这是 DSH 原生行为，不是新引入的回归。
+ * @param catalog - `session/modelCatalog` 返回体。
+ * @returns 允许出现的 provider id 列表（顺序 = 内核目录顺序）。
+ */
+export function visibleProviderRoutes(
+  catalog: {
+    readonly groups: readonly { readonly id: string }[]
+    readonly routableProviders: readonly string[]
+    readonly failures: readonly { readonly id: string }[]
+  },
+): readonly string[] {
+  return [...new Set<string>([
+    ...catalog.groups.map((group) => group.id),
+    ...catalog.routableProviders,
+    ...catalog.failures.map((failure) => failure.id),
+  ])]
+}
+
+/**
+ * 只保留允许集合里的分组。
  *
  * 分组顺序跟随 catalog（DSH 是权威顺序）；组内模型清单**原样透出** ——
  * 某条路由能跑哪些模型由它的 adapter 说了算，不在这里二次裁剪。
  * @param groups - `session/modelCatalog` 的 `groups`。
- * @param routes - {@link declaredLlmRoutes} 的结果。
- * @returns 过滤后的分组；`routes` 为空时恒为空数组（弹层显示空态）。
+ * @param routes - {@link visibleProviderRoutes} 的结果（允许出现的 provider）。
+ * @returns 过滤后的分组；允许集合为空时恒为空数组（弹层显示空态）。
  */
 export function visibleModelGroups(
   groups: readonly ModelProviderGroup[],
@@ -149,12 +189,13 @@ export function visibleModelGroups(
 }
 
 /**
- * 只保留已声明路由的加载失败。
+ * 只保留允许集合里的加载失败。
  *
- * 同口径：没配过的路由即便取模型失败也不该出现在弹层里（否则基座那条
- * `deepseek-official` 一缺 Key 就顶着一条红字，用户根本管不着它）。
+ * 同口径：用户没配过的基座路由即便取模型失败也不该出现在弹层里（否则
+ * `deepseek-official` 一缺 Key 就顶着一条红字，用户根本管不着它）；
+ * 动态注册的 provider 若列不出模型则**应当**显示，方便定位插件问题。
  * @param failures - `session/modelCatalog` 的 `failures`。
- * @param routes - {@link declaredLlmRoutes} 的结果。
+ * @param routes - {@link visibleProviderRoutes} 的结果。
  * @returns 过滤后的失败列表。
  */
 export function visibleCatalogFailures(

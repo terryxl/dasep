@@ -28,45 +28,48 @@
 /* 插件自带的 .ofm_aurora 是 position:fixed;inset:0 的三团彩色光晕，
    .ofm_root::before 是同尺寸的全屏噪点层：官方 DSH 是整页 shell，这两层当背景；
    塞进设置弹窗后 fixed 层会溢出到内容区之外，把左侧菜单和弹窗外的壳 UI 染成紫/绿。
-   直接隐藏这两层——它们只是毛玻璃的取样源，不参与任何布局与交互。 */
-:global {
-  .dasep-plugin-host .ofm_aurora,
-  .dasep-plugin-host .ofm_root::before {
-    display: none !important;
-  }
+   直接隐藏这两层——它们只是毛玻璃的取样源，不参与任何布局与交互。
+   ⚠️ 这里刻意**不用** `:global { … }` 包裹块：SCSS 编译 + CSS Modules 处理后，
+   包裹块内部的独立注释会被编译成一个「选择器为空、只剩注释」的空规则
+   （`… { display:none }` 后面紧跟一行裸 `{`），esbuild 压缩 CSS 时就会报
+   `Unexpected "{" [css-syntax-error]`（2026-11-10 build:web 告警）。
+   改成逐条 `:global(...)` 前置写法，生成的选择器完全一致，且不再产生空规则。 */
+:global(.dasep-plugin-host) .ofm_aurora,
+:global(.dasep-plugin-host) .ofm_root::before {
+  display: none !important;
+}
 
-  /* 插件自带的 .ofm_nav 是 position:sticky 的半透明毛玻璃条，按「整页 shell」
-     设计：贴视口顶、靠 backdrop-filter 虚化背景。塞进设置弹窗后滚动容器变成
-     .pane（overflow-y:auto + padding），出现两个问题：
-       ① top:0 停在 padding-top 之下 → 条上方留一条缝，没「靠最上」；
-       ② 底色是 color-mix(... 62%, transparent) + blur，下面滚上来的文字透出来
-          → 「上面没有盖住下面的内容」；.ofm_root > * 的 z-index:1 还会让 DOM
-          靠后的兄弟盖在 nav 上。
-     宿主侧统一收编：贴顶、横贯内容区、不透明底色、抬高层级。插件 bundle / vendor
-     全程不改。 */
-  .dasep-plugin-host .ofm_nav {
-    position: sticky !important;
-    top: 0 !important;
-    z-index: 100 !important;
-    margin: 0 -22px !important;
-    padding: 10px 22px !important;
-    border-radius: 0 !important;
-    border-left: none !important;
-    border-right: none !important;
-    border-top: none !important;
-    background: var(--card-2) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    box-shadow: 0 10px 20px rgba(0, 0, 0, 0.28) !important;
-  }
+/* 插件自带的 .ofm_nav 是 position:sticky 的半透明毛玻璃条，按「整页 shell」
+   设计：贴视口顶、靠 backdrop-filter 虚化背景。塞进设置弹窗后滚动容器变成
+   .pane（overflow-y:auto + padding），出现两个问题：
+     ① top:0 停在 padding-top 之下 → 条上方留一条缝，没「靠最上」；
+     ② 底色是 color-mix(... 62%, transparent) + blur，下面滚上来的文字透出来
+        → 「上面没有盖住下面的内容」；.ofm_root > * 的 z-index:1 还会让 DOM
+        靠后的兄弟盖在 nav 上。
+   宿主侧统一收编：贴顶、横贯内容区、不透明底色、抬高层级。插件 bundle / vendor
+   全程不改。 */
+:global(.dasep-plugin-host) .ofm_nav {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 100 !important;
+  margin: 0 -22px !important;
+  padding: 10px 22px !important;
+  border-radius: 0 !important;
+  border-left: none !important;
+  border-right: none !important;
+  border-top: none !important;
+  background: var(--card-2) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 10px 20px rgba(0, 0, 0, 0.28) !important;
+}
 
-  /* 插件把 .ofm_root / .ofm_shell 合在同一个元素上（className: 'ofm_root ofm_shell'），
-     且 isolation:isolate 建了层叠上下文：nav 的 z-index 只在这个上下文内有效。
-     给根容器显式提层，避免 .pane 里后续的兄弟（warnings 等）盖住整个插件块。 */
-  .dasep-plugin-host .ofm_root {
-    position: relative;
-    z-index: 2;
-  }
+/* 插件把 .ofm_root / .ofm_shell 合在同一个元素上（className: 'ofm_root ofm_shell'），
+   且 isolation:isolate 建了层叠上下文：nav 的 z-index 只在这个上下文内有效。
+   给根容器显式提层，避免 .pane 里后续的兄弟（warnings 等）盖住整个插件块。 */
+:global(.dasep-plugin-host) .ofm_root {
+  position: relative;
+  z-index: 2;
 }
 
 /* 本页专用：滚动容器 padding-top 归零，让 sticky 条能真正贴到内容区最上沿。

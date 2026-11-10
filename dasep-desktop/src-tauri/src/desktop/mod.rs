@@ -8,8 +8,7 @@ pub mod open;
 pub mod reveal;
 pub mod tray;
 
-use tauri::{Manager, Window, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri::{Window, WindowEvent};
 
 /// 应用启动时挂载窗口级能力。
 ///
@@ -31,21 +30,25 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 窗口事件统一入口：右上角关闭 → 弹「确认退出」，确认才真正退出进程。
+/// 窗口事件统一入口：右上角关闭 = **只隐藏窗口，不退出程序**。
+///
+/// 2026-11-10 用户明确要求：关掉右上角的 ✕ 就是关窗口，程序继续驻留托盘；
+/// 真正的退出只走托盘右键菜单里的「退出」（`app.exit(0)`）。
+///
+/// 因此这里**不再弹任何确认对话框**（旧的「关闭窗口将退出 DASEP 程序…」是由
+/// `tauri_plugin_dialog` 的阻塞式消息框弹的），改为 `hide()` + `prevent_close()`。
+/// 隐藏而非销毁窗口：WebView2 里的会话、播放中的状态都保持，托盘左键 / 菜单
+/// 「显示主界面」再 `show()` 回来即可，不必重新加载页面。
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         if window.label() == "main" {
-            let app = window.app_handle().clone();
-            let confirmed = app
-                .dialog()
-                .message("关闭窗口将退出 DASEP 程序，确定退出吗？")
-                .title("确认退出")
-                .buttons(MessageDialogButtons::OkCancelCustom("退出".to_string(), "取消".to_string()))
-                .blocking_show();
-            if !confirmed {
-                api.prevent_close();
+            // 先拦住销毁流程，再隐藏：顺序反了会导致窗口已被拆掉、hide 无效。
+            api.prevent_close();
+            if let Err(error) = window.hide() {
+                eprintln!("[desktop] 关闭窗口时隐藏失败（窗口可能仍可见）：{error}");
+            } else {
+                eprintln!("[desktop] 右上角关闭 → 仅隐藏窗口（程序继续驻留托盘）");
             }
-            // confirmed == true：允许关闭 → 真正退出进程
         }
     }
 }

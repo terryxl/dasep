@@ -999,11 +999,18 @@ async function main() {
   // 直接顶掉（立刻 exit 0）→ dev-all 以为「壳退出」→ 连坐停掉 host + DSH。
   // 症状就是「启动后窗口闪一下/没反应，整套又全停了」。
   killResidualDesktopApp('启动桌面壳前')
-  log('启动 dasep-desktop 壳（pnpm dev：Vite + Tauri 窗口）…')
+  // 为什么不再直接 `pnpm dev`（tauri dev）：
+  // tauri dev 起的是 `src-tauri\target\debug\dasep-desktop.exe`，这个**具体路径**在本机被外部
+  // 安全策略钉成 LOW(0x1000) 低完整性进程 → 托盘图标注册成功但永远不显示（UIPI 丢弃
+  // Shell_NotifyIcon），打开的浏览器也是 Low、读不到 profile 起来就死 → 用户看到「点了没反应」。
+  // 对照实测：同一份 exe 复制到 `target\dbg-copy\`、`dist-test\`、`%TEMP%` 都是 MEDIUM，托盘与
+  // 浏览器都正常。所以改由 dev-desktop-medium.js：仍编到原 target（保持增量速度），
+  // 再把 exe 复制到 `dasep-desktop\.devbuild\` 并以副本启动 → 进程是 MEDIUM。
+  log('启动 dasep-desktop 壳（Vite + Rust 以 MEDIUM 副本启动）…')
   const desktop = new ProcessGuard({
     name: 'dasep-desktop',
-    command: 'pnpm',
-    args: ['--dir', DESKTOP_DIR, 'dev'],
+    command: process.execPath,
+    args: [join(ROOT, 'scripts', 'dev-desktop-medium.js')],
     cwd: ROOT,
     restart: { maxRestarts: 0 },
     logger: logger.child('dasep-desktop'),
