@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apply as applyDshSkillGuard, name as pluginName } from '../dasep-desktop/host/dasep-skill-guard.ts'
-import { configureRoots, resetPermissionMatrixCache, setSandboxMode, hasTurnGrant, listPendingApprovals, noteTurn, registerPolicyAsk, resetTurnGrants, respondApproval, takePolicyAsk, askForApproval } from '@dasep-ai/common'
+import { clearTurnMarks, configureRoots, resetPermissionMatrixCache, setSandboxMode, hasGrant, hasSessionGrant, hasTurnGrant, listPendingApprovals, noteTurn, registerPolicyAsk, resetTurnGrants, respondApproval, takePolicyAsk, askForApproval, type ApprovalRemember } from '@dasep-ai/common'
 
 /**
  * DSH 进程侧 skill-guard 装配（dasep-desktop/host/dasep-skill-guard.ts）+ 配置驱动拦截回归测试。
@@ -262,14 +262,21 @@ async function fireAs(
  * 模拟 answerer + 前端的一次完整授权：skill-guard 登记过（或此处直接登记）→ 取出 →
  * 挂 pending → 用户在弹条上点「允许/禁止」。全同步（discard 掉 askForApproval 的 promise）。
  */
-function respondViaChannel(sessionId: string, grantKey: string, callId: string, allow: boolean): void {
+function respondViaChannel(
+    sessionId: string,
+    grantKey: string,
+    callId: string,
+    allow: boolean,
+    remember?: ApprovalRemember,
+): void {
     registerPolicyAsk(callId, sessionId, grantKey)
     const pa = takePolicyAsk(callId)!
     void askForApproval({ sessionId, toolName: 'x', reason: 'test', scope: 'turn', grantKey: pa.grantKey })
     const view = listPendingApprovals(sessionId).at(-1)!
     // 2026-10-29：归属校验返回 `{ok}`/`{ok:false,reason}`（不再是 boolean）。
     // 这里带 sessionId 走「本会话回应」这条真实路径。
-    assert.deepEqual(respondApproval(view.id, allow, sessionId), { ok: true })
+    // 2026-11-10：第 4 参 = 前端点「始终允许」时传的 remember='session'。
+    assert.deepEqual(respondApproval(view.id, allow, sessionId, remember), { ok: true })
 }
 
 test('回合级授权：本回合内同格不再询问；换回合后重新询问', async () => {
@@ -395,6 +402,60 @@ test('turn-grants：装配 pre-step/disposed；pre-step 原样返回 next；换�
 
     // 缺 on 的 ctx：只 warn，不抛
     assert.doesNotThrow(() => installTurnGrants({}))
+
+    resetTurnGrants()
+})
+
+// ── 会话级「始终允许」（2026-11-10 第三个选项）─────────────────────────────────
+// 语义：`respond(id, true, sid, 'session')` 多写一份会话级记忆 —— 跨回合仍放行，
+// 但**不出本会话**（另一个会话照样问）、agent 销毁 / 进程重启即失效（不落盘）。
+// skill-guard 询问前读 `hasGrant`（回合 ∪ 会话）直接放行，不再挂 ask。
+
+test('始终允许：跨回合仍放行，但不出本会话；agent 销毁后失效', async () => {
+    resetTurnGrants()
+    const { ctx, listeners } = makeFakeCtx()
+    applyDshSkillGuard(ctx)
+    noteTurn('always-s1', 1)
+
+    const first = await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/a1' }, sessionId: 'always-s1', callId: 'al1' })
+    assert.equal(first.kind, 'ask')
+    respondViaChannel('always-s1', 'tools.webFetch', 'al2', true, 'session')
+    assert.equal(hasSessionGrant('always-s1', 'tools.webFetch'), true)
+    assert.equal(hasGrant('always-s1', 'tools.webFetch'), true)
+
+    // 同回合：放行（回合 ∪ 会话都命中）
+    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/a2' }, sessionId: 'always-s1', callId: 'al3' })).kind, 'allow')
+
+    // 新回合：回合记忆已清空，会话记忆仍在 → 依然不弹条
+    noteTurn('always-s1', 2)
+    assert.equal(hasTurnGrant('always-s1', 'tools.webFetch'), false, '新回合必须清掉回合记忆')
+    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/a3' }, sessionId: 'always-s1', callId: 'al4' })).kind, 'allow')
+
+    // 另一个会话：不受影响，仍要问
+    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/a4' }, sessionId: 'always-s2', callId: 'al5' })).kind, 'ask')
+
+    // agent 销毁（turn-grants 的 agent/disposed → clearTurnMarks）→ 会话记忆一并清
+    clearTurnMarks('always-s1')
+    assert.equal(hasSessionGrant('always-s1', 'tools.webFetch'), false)
+    assert.equal((await fireAs(listeners, 'workspace-write', { name: 'web_fetch', args: { url: 'https://e.com/a5' }, sessionId: 'always-s1', callId: 'al6' })).kind, 'ask')
+
+    resetTurnGrants()
+})
+
+test('始终允许：拒绝 / 沙箱提权(once) 都不写会话记忆（fail-safe）', () => {
+    resetTurnGrants()
+
+    // 点「禁止操作」时哪怕误带 remember，也绝不写任何记忆
+    respondViaChannel('always-deny', 'tools.webFetch', 'al7', false, 'session')
+    assert.equal(hasGrant('always-deny', 'tools.webFetch'), false)
+
+    // 沙箱提权：scope='once' + 无 grantKey → 后端只认本次，不许诺「始终」
+    void askForApproval({ sessionId: 'always-once', toolName: 'pwsh', reason: 'escalate sandbox', scope: 'once' })
+    const onceView = listPendingApprovals('always-once').at(-1)!
+    assert.equal(onceView.scope, 'once')
+    assert.deepEqual(respondApproval(onceView.id, true, 'always-once', 'session'), { ok: true })
+    assert.equal(hasSessionGrant('always-once', 'commands.dangerous'), false)
+    assert.equal(hasGrant('always-once', 'commands.dangerous'), false)
 
     resetTurnGrants()
 })

@@ -196,6 +196,11 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 - **⭐ 授权作用域 = 本回合 + 同格**（2026-10-13 补）：用户点「本回合允许」后，**本回合内同一矩阵格子**
   （同一 `toolGroup` / `commandClass` / `protectedPath`）的后续询问由本层直接放行，不再弹条；
   用户下一条消息 = 新回合 → 记忆清空。用户点「禁止操作」**不写任何记忆**（只否掉那一次）。详见 §8.7。
+- **⭐ 第三个选项「始终允许」= 会话级记忆**（2026-11-10 补）：策略询问（`scope='turn'`）的授权条多一项，
+  `approval/respond` 带 `remember='session'` → `approval-store` 除回合记忆外再写 `sessionGrants`，
+  本层改读 `hasGrant`（回合 ∪ 会话）→ **跨回合**同格直接放行；`noteTurn` 不清它，
+  `agent/disposed` → `clearTurnMarks` 才清，不落盘、不跨会话、不跨进程重启。
+  沙箱提权（`scope='once'`）**没有这一项**（vendor 只认本次，摆出来就是假按钮）。
 - **⭐ 防双弹窗**：本次调用自带成对 `sandbox_permissions` + `justification` 时，本层把 `ask` 让给围栏
   （围栏自己会问）—— 否则同一次调用弹两次审批（2026-10-13 事故）。
 - 装配入口：`dasep-desktop/host/dasep-skill-guard.ts`（必须挂 DSH 进程；挂 `dasep.patch.yml` 的 host 进程没有 waterfall，会静默失效）
@@ -591,6 +596,13 @@ flowchart LR
 | UI | `dasep-desktop/src/components/chat/PermissionPicker.tsx` | 三档描述按矩阵改写（只解释行为，判定不在这层） |
 | 配置真源 | `config/permission-matrix.json` | `decisions.ask` 文案 + 新增 `approvalScope` 说明（记多久 / 键是什么 / 边界在哪） |
 | 测试 | **新** `tests/permission-matrix.test.ts`；扩写 `tests/skill-guard-dsh.test.ts` | 引擎 7 组 + 隐藏集合/档位订阅 3 组 + 装配 9 例 + **回合级授权 6 例** |
+
+> **2026-11-10 增量（第三个选项「始终允许」）**：上表「授权条 UI / 授权记忆 / 回合边界 /
+> 策略闸门」四行按此增量理解 —— 授权条策略询问由两项变三项（`禁止操作` / `始终允许` /
+> `本回合允许`，沙箱提权仍两项）；`approval/respond` 增可选 `remember='session'`，
+> `approval-store` 增 `sessionGrants` / `hasSessionGrant` / `hasGrant`；
+> `guards.ts` 询问前改读 `hasGrant`（回合 ∪ 会话）；`noteTurn` 只清回合记忆，
+> `agent/disposed` → `clearTurnMarks` 连会话记忆一起清（不落盘、不跨会话、不跨重启）。
 
 ### 8.2 数据流
 

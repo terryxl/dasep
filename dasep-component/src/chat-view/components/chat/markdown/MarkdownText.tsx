@@ -112,9 +112,21 @@ function inlineParse(text: string, linkFiles = true): ReactNode[] {
     if (m.index > 0) out.push(rest.slice(0, m.index));
     const [full, , code, alt, imgUrl, ltext, linkUrl, bold, strike, ital, ital2, , math, bare, winPath] = m;
     if (code !== undefined) {
-      // 行内代码内部一律保留原始文字：不升级 FileLink、不做可点击链接
-      // （模型回复里写在代码/路径块中的文件路径应保持原样，不转卡片）。
-      out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
+      // 模型极爱把路径写成行内代码（`E:\xxx\y.txt`），而 INLINE_RE 把反引号排在第一分支，
+      // 旧实现在这里无条件 push <code> —— 于是「聊天历史文档展示模式」两个档位看起来
+      // 完全一样：预览模式不出 FileLink 卡片、文本模式不出可点链接，用户会以为设置坏了。
+      // 判据沿用裸路径那套严格白名单（绝对路径 + 扩展名 + 无命令符号），只有「整段行内代码
+      // 就是一条本地路径」才升级；命令 / 代码片段 / 相对文件名一律保持原始 <code>。
+      const trimmed = code.trim();
+      if (looksLikeLocalPath(trimmed)) {
+        out.push(
+          linkFiles
+            ? <FileLink key={key++} href={trimmed} />
+            : <PlainFileLink key={key++} href={trimmed} text={code} />,
+        );
+      } else {
+        out.push(<code key={key++} className={md.inlineCode}>{code}</code>);
+      }
     } else if (bare !== undefined) {
       // 裸网址（模型直接写 http(s)://... 而非 [文字](url)）：自动转链接。
       // 去掉粘在尾部的标点（中文句号/括号等很常见），标点退回普通文本。

@@ -165,6 +165,7 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               return list
             },
             // 回应一次授权问答：授权 → 本回合写/命令放行；禁止 → 本回合不再询问（模型收到拒绝即停）。
+            // remember='session'（第三个选项「始终允许」）→ 额外写会话级记忆，跨回合不再询问。
             // 能力在 approval-store；失败（已超时/已回应/归属不符）不抛，回 ok:false。
             [DASEP_TOOLS_METHODS.approvalRespond]: async (args) => {
               const id = typeof args?.id === 'string' ? args.id : ''
@@ -172,12 +173,14 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               // 归属校验（2026-10-29）：带 sessionId 时必须是这条 ask 的会话 —— 多会话/多员工
               // 并发下，A 的授权条不能批掉 B 的请求。不带 = 全局汇总入口（任务中心）。
               const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
+              // 只认白名单值：老前端 / 任务中心不传 → undefined（回合记忆），不会放宽任何档位。
+              const remember = args?.remember === 'session' ? 'session' as const : undefined
               if (id === '') {
                 return { ok: false, consumed: false, error: '缺少参数 id' }
               }
-              const result = respondApproval(id, allow, sessionId)
+              const result = respondApproval(id, allow, sessionId, remember)
               // info（非 debug）：这是「用户点击授权 → 后端是否真的消费」的唯一后端证据。
-              logger.info(`[dasep-tools] approval/respond id=${id} allow=${allow} ok=${result.ok}${result.ok ? '' : ` reason=${result.reason}`}（session=${sessionId ?? '全局'}）`)
+              logger.info(`[dasep-tools] approval/respond id=${id} allow=${allow} remember=${remember ?? 'turn'} ok=${result.ok}${result.ok ? '' : ` reason=${result.reason}`}（session=${sessionId ?? '全局'}）`)
               if (!result.ok) {
                 return result.reason === 'session-mismatch'
                   ? { ok: false, consumed: false, reason: 'session-mismatch' as const, error: '该授权请求不属于当前会话，已忽略（请在该会话内操作）' }

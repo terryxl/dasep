@@ -6,23 +6,26 @@
  * **复用通用编号卡 QuestionOverlay**（与模型询问确认同一套视觉）整块盖住输入区，
  * **不写入消息列表、不污染上下文**。
  *
- * 2026-11-10 视觉统一：原来是输入框盒内首行的琥珀横条 + 两个按钮，现改为
- * 编号选项卡（① 允许 / ② 禁止操作，高亮行带 →）。选项是真实动作，不造后端
- * 不支持的「本会话始终允许」语义 —— 作用域差异放在选项说明与底部提示里。
+ * 2026-11-10 视觉统一 + 三选项：原来是输入框盒内首行的琥珀横条 + 两个按钮，现改为
+ * 编号选项卡（① 禁止操作 / ② 始终允许 / ③ 本回合允许，高亮行带 →）。
+ * **每个选项都对应后端真实动作**：`approval/respond` 新增可选 `remember='session'`，
+ * approval-store 多写一份会话级记忆，skill-guard 询问前直接放行 —— 不是假按钮。
  *
- * ## 按钮文案按作用域区分（`ask.scope`）
+ * ## 按钮按作用域区分（`ask.scope`）
  *
- * 同一个弹条服务两条来源，语义不同 —— 文案必须跟着变，否则会骗用户：
- *
- * | scope | 来源 | 按钮 | 说明行 |
+ * | scope | 来源 | 选项 | 说明行 |
  * |---|---|---|---|
- * | `'turn'` | 策略询问（矩阵 `ask` 格） | **本回合允许** | 本回合内同类操作不再询问 |
- * | `'once'` | 沙箱越界写提权（vendor 只认一次） | **仅本次允许** | 仅本次调用生效 |
+ * | `'turn'` | 策略询问（矩阵 `ask` 格） | ① 禁止操作 / ② 始终允许 / ③ **本回合允许** | 三项 |
+ * | `'once'` | 沙箱越界写提权（vendor 只认一次） | ① 禁止操作 / ② **仅本次允许** | 两项 |
  *
- * - 「本回合允许」→ `approval/respond(id, true)` → 本次放行，且 `approval-store` 记下
- *   (会话, 矩阵格子)，**本回合内同格**的后续询问由 skill-guard 直接放行（不再弹条）；
- *   用户下一条消息 = 新回合 → 记忆清空，重新开始询问。
- * - 「禁止操作」→ `approval/respond(id, false)` → 本次拒绝；**不写任何回合记忆**
+ * ⚠️ `'once'` 不显示「始终允许」：后端没有矩阵格子、vendor 明写 "applies only to this
+ * call"，硬摆第三项就是骗人（见 approval-store 的 fail-safe）。这也是「三个」有前提的原因。
+ *
+ * - 「本回合允许」→ `respond(id, true)` → 本次放行 + 回合记忆，**本回合内同格**不再弹条；
+ *   用户下一条消息 = 新回合 → 回合记忆清空，重新开始询问。
+ * - 「始终允许」→ `respond(id, true, sessionId, 'session')` → 额外写**会话级**记忆，
+ *   跨回合不再挂 ask；换会话 / agent 销毁 / 进程重启即失效，不落盘、不跨会话。
+ * - 「禁止操作」→ `respond(id, false)` → 本次拒绝；**不写任何记忆**
  *   （拒绝只否掉那一次，同类操作再次发起仍会问）。
  * - 120s 未操作 → 宿主按「禁止」处理（fail-closed），条自然消失。
  *
@@ -85,6 +88,11 @@ const TICK_MS = 1_000;
 /** 说明行文案（按作用域）。 */
 const HINT_TURN = "本回合内同类操作将不再询问";
 const HINT_ONCE = "仅本次调用生效";
+const HINT_ALWAYS = "本会话内同类操作不再询问（换会话或重启后失效）";
+const HINT_DENY = "拒绝本次调用；同类操作再次发起仍会询问";
+/** 选项标签（onAnswer 按标签分派动作，别改一处漏一处）。 */
+const LABEL_DENY = "禁止操作";
+const LABEL_ALWAYS = "始终允许";
 
 interface PermissionAskBarProps {
   /** 组合 RPC 客户端（页面层传入，与 metaRpc 同源）。 */
@@ -217,23 +225,29 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
     };
   }, [rpc, sessionId, working]);
 
-  const respond = async (allow: boolean) => {
+  /** remember='session' 即第三个选项「始终允许」；省略 = 只写回合记忆。 */
+  const respond = async (allow: boolean, remember?: 'session') => {
     if (!ask || answeringRef.current) return;
     answeringRef.current = true;
     // 快照当前 ask：await 期间 list 更新不影响本条日志的字段。
     const target = ask;
-    log.info(allow ? "用户点击「允许」（兜底条）" : "用户点击「禁止操作」（兜底条）", {
-      op: allow ? "grant" : "reject",
-      where: "components/chat/PermissionAskBar.tsx#respond",
-      fields: { sessionId, id: target.id, toolName: target.toolName, scope: target.scope },
-    });
+    log.info(
+      allow
+        ? remember === "session" ? "用户点击「始终允许」（兜底条）" : "用户点击「允许」（兜底条）"
+        : "用户点击「禁止操作」（兜底条）",
+      {
+        op: remember === "session" ? "grant-session" : allow ? "grant" : "reject",
+        where: "components/chat/PermissionAskBar.tsx#respond",
+        fields: { sessionId, id: target.id, toolName: target.toolName, scope: target.scope, remember: remember ?? "turn" },
+      },
+    );
     try {
       // ⚠️ consumed=false / ok=false 的「已失效」提示与 toast 已下沉到 store/approvalPendingStore
       // #respondApproval 统一出口（卡片与兜底条共用，见 2026-10-16 卡片静默修复）；这里不再
       // 各自 toast，避免同一次点击双弹。只保留日志与乐观移除。
       // 带本方 sessionId 做归属校验（2026-10-29）：后端 session-mismatch 时**不消费**，
       // 那条 ask 仍归它自己的会话 —— 防多会话并发下「A 的条批掉 B 的请求」。
-      const res = await respondApproval(target.id, allow, sessionId ?? undefined);
+      const res = await respondApproval(target.id, allow, sessionId ?? undefined, remember);
       log.info("授权回应已提交（兜底条）", {
         op: "respond-done",
         where: "components/chat/PermissionAskBar.tsx#respond",
@@ -242,6 +256,7 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
           id: target.id,
           toolName: target.toolName,
           scope: target.scope,
+          remember: remember ?? "turn",
           ok: res?.ok,
           consumed: res?.consumed,
           ...(res?.error !== undefined ? { error: res.error } : {}),
@@ -262,9 +277,8 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
 
   if (!ask) return null;
   const text = ask.displayReason?.zh ?? ask.reason;
-  // 作用域决定「允许」文案：策略询问可记整回合；围栏提权（vendor 只认本次）不能许诺。
-  // 选项只放后端真实支持的两种动作（allow=true / false），不造「会话内始终允许」
-  // 这种 scope=once 时根本做不到的按钮 —— 会骗用户。作用域差异写在选项说明里。
+  // 作用域决定「允许」文案 + 选项数量：策略询问可记整回合 / 整会话；围栏提权
+  // （vendor 只认本次）既不能许诺，也没有矩阵格子可记 —— 保持两项，见文件头表格。
   const turnScoped = ask.scope === "turn";
   const allowLabel = ask.escalation
     ? "提权·仅本次允许"
@@ -277,6 +291,14 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
   // 第一条，其余在超时前依次询问 —— 显式告知剩余数量，避免用户误以为只有一条。
   const queueNote = pendingCount > 1 ? `还有 ${pendingCount - 1} 个待授权，将依次询问` : null;
 
+  // 顺序对齐截图：① 拒绝 ② 始终允许 ③ 允许（默认高亮第一项 = 拒绝，Enter 也走拒绝，
+  // 危险操作不会因为顺手回车被放行）。「始终允许」只在策略询问里出现。
+  const denyOption = { label: LABEL_DENY, description: HINT_DENY };
+  const allowOption = { label: allowLabel, description: turnScoped ? HINT_TURN : HINT_ONCE };
+  const options = turnScoped
+    ? [denyOption, { label: LABEL_ALWAYS, description: HINT_ALWAYS }, allowOption]
+    : [denyOption, allowOption];
+
   const request: AskRequest = {
     id: ask.id,
     sessionId: ask.sessionId,
@@ -288,20 +310,19 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
       {
         id: ask.id,
         question: `工具 ${ask.toolName} 请求授权`,
-        options: [
-          { label: allowLabel, description: turnScoped ? HINT_TURN : HINT_ONCE },
-          { label: "禁止操作", description: "拒绝本次调用；同类操作再次发起仍会询问" },
-        ],
+        options,
         multiSelect: false,
       },
     ],
     expiresAt: deadline,
   };
 
-  /** 编号卡的答案 → approval/respond 的布尔值。只看第一个选项标签。 */
+  /** 编号卡的答案 → 三种动作；空选择 / 未知标签按拒绝处理（fail-closed）。 */
   const onAnswer = (answer: AskAnswer): Promise<void> => {
     const picked = answer.answers[0]?.selected ?? [];
-    return respond(picked.includes(allowLabel));
+    if (turnScoped && picked.includes(LABEL_ALWAYS)) return respond(true, "session");
+    if (picked.includes(allowLabel)) return respond(true);
+    return respond(false);
   };
 
   return (

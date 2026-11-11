@@ -53,7 +53,8 @@
  * **同一条通道、同一个弹条**。
  *   - 「同格」= 矩阵判定出的 `source`（`tools.webFetch` / `commands.dangerous` /
  *     `paths.protected`）。用户点「本回合允许」后，**本回合内同格**的后续询问直接放行
- *     （`hasTurnGrant`，见下方「回合级授权记忆」），下一条用户消息（新回合）重新开始问。
+ *     （`hasGrant`）；点「始终允许」则**本会话内跨回合**都放行（approval-store 的会话级记忆），
+ *     换会话 / agent 销毁 / 进程重启失效，不落盘。
  *   - 点「禁止操作」/ 120s 超时 = `rejected`，**不写任何回合记忆**（拒绝只否掉那一次）。
  *   - 沙箱提权那条（vendor `approveEscalation`）**不走**本层的记忆：vendor 明写
  *     "applies only to this call"，前端按 `scope='once'` 显示「仅本次允许」。
@@ -88,7 +89,7 @@ import {
     getDefaultLogger,
     getSandboxMode,
     getSessionChatMode,
-    hasTurnGrant,
+    hasGrant,
     isBusinessTableTool,
     loadPermissionMatrix,
     registerPolicyAsk,
@@ -474,9 +475,10 @@ function applyVerdict(
     const text = describeVerdict(input, verdict)
 
     if (verdict.decision === 'ask') {
-        // ⭐ 回合级授权记忆：本回合内**同一格**（矩阵 source）已获用户批准 → 直接放行。
-        if (facts.sessionId !== undefined && hasTurnGrant(facts.sessionId, verdict.source)) {
-            log.info('本回合已授权，同格调用直接放行（不重复弹授权条）', {
+        // ⭐ 授权记忆：本回合内**同一格**（矩阵 source）已获批准，或用户点过「始终允许」
+        //    （本会话级记忆）→ 直接放行，不再挂 ask。见 approval-store#hasGrant。
+        if (facts.sessionId !== undefined && hasGrant(facts.sessionId, verdict.source)) {
+            log.info('已授权（本回合 / 本会话始终允许），同格调用直接放行', {
                 where: 'dasep-skill-guard/guards',
                 fields: {
                     name: input.name,

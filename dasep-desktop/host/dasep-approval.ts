@@ -13,7 +13,7 @@
  * base bundle 已装配、policy 默认 ask）→ ApprovalService 以 **瀑布** `approval/request`
  * （agent scope 为 carrier）询问所有 answerer —— 本插件就是这个 answerer：把请求挂进
  * dasep-common 的 `approval-store`（pending 表）→ 前端经 `/api/dasep/approval/pending`
- * 轮询取到 → 输入框盒内首行弹出授权条 → 用户点「允许/禁止」 →
+ * 轮询取到 → 输入框上方编号卡授权条 → 用户点「禁止操作 / 始终允许 / 本回合允许」 →
  * `/api/dasep/approval/respond` → settle → 本插件把 outcome 返回瀑布 →
  * `allowed-once`=放行 / `rejected`=拒绝。
  *

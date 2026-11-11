@@ -883,8 +883,10 @@ export interface DasepClient {
   /**
    * 回应授权问答。`sessionId` = 回应方所属会话（归属校验：不一致后端不消费）。
    * 单会话 UI（输入框授权条 / 工具卡按钮）**必须**带；任务中心的全局汇总入口可省。
+   * `remember='session'` = 点「始终允许」：本会话内跨回合记住该类操作（仅策略询问生效，
+   * 沙箱提权会被后端忽略）。省略 = 只写回合记忆（老行为）。
    */
-  approvalRespond(id: string, allow: boolean, sessionId?: string): Promise<ApprovalRespondResult>
+  approvalRespond(id: string, allow: boolean, sessionId?: string, remember?: 'session'): Promise<ApprovalRespondResult>
   /** 查询业务审核单（跨天落盘；省略 sessionId = 全部待审，任务中心汇总）。 */
   approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
   /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
@@ -1371,10 +1373,17 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalPending}`,
         { args: { ...(sessionId ? { sessionId } : {}) } },
       ),
-    approvalRespond: (id: string, allow: boolean, sessionId?: string) =>
+    approvalRespond: (id: string, allow: boolean, sessionId?: string, remember?: 'session') =>
       caller.call<ApprovalRespondResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalRespond}`,
-        { args: { id, allow, ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }) } },
+        {
+          args: {
+            id,
+            allow,
+            ...(sessionId === undefined || sessionId === '' ? {} : { sessionId }),
+            ...(remember === 'session' ? { remember } : {}),
+          },
+        },
       ),
     approvalTicketList: (sessionId?: string) =>
       caller.call<ApprovalTicketListResult>(

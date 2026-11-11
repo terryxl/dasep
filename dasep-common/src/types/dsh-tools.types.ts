@@ -214,6 +214,12 @@ export interface ApprovalRespondArgs {
      * 省略 = 不做归属校验（任务中心的全局汇总入口用；单会话 UI 必须带）。
      */
     sessionId?: string
+    /**
+     * 记忆档位（2026-11-10 第三个选项「始终允许」）：`'session'` = 本会话内跨回合不再询问
+     * 同类操作。省略 = 只写回合记忆（老行为）。仅对策略询问（scope='turn'）生效，
+     * 沙箱提权（scope='once'）会被后端静默忽略。不落盘、不跨会话、不跨进程重启。
+     */
+    remember?: 'session'
 }
 
 /** approval/respond 结果（不抛：id 不存在时 ok=false）。 */

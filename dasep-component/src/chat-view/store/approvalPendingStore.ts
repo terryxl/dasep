@@ -88,26 +88,34 @@ export function getAskByCallId(callId: string | null): ApprovalAskView | null {
 }
 
 /**
- * 统一发起授权回应（允许/禁止）；rpc 未注入或失败返回 null。
+ * 统一发起授权回应（允许 / 始终允许 / 禁止）；rpc 未注入或失败返回 null。
  *
  * @param sessionId 回应方所属会话（归属校验用）。单会话 UI 必须传自己那条 —— 与
  *   `approval-store#respondApproval` 的归属校验配对，防止 A 会话的授权条批掉 B 会话的请求。
  *   这里**不能**从 pending 缓存反查归属：那样「拿别人的 id 反查出别人的会话」等于没校验。
+ * @param remember `'session'` = 授权条第三项「始终允许」：本会话内跨回合记住该矩阵格子。
+ *   工具卡的两个按钮不传（老行为：只写回合记忆）。
  */
 export async function respondApproval(
   id: string,
   allow: boolean,
   sessionId?: string,
+  remember?: 'session',
 ): Promise<{ ok?: boolean; consumed?: boolean; error?: string; reason?: string } | null> {
   if (!rpcRef) return null;
   respondedIds.add(id);
-  log.info(allow ? "卡片内点击「允许」" : "卡片内点击「禁止操作」", {
-    op: allow ? "grant" : "reject",
-    where: "store/approvalPendingStore#respondApproval",
-    fields: { id, allow, sessionId: sessionId ?? "" },
-  });
+  log.info(
+    allow
+      ? remember === "session" ? "卡片内点击「始终允许」" : "卡片内点击「允许」"
+      : "卡片内点击「禁止操作」",
+    {
+      op: remember === "session" ? "grant-session" : allow ? "grant" : "reject",
+      where: "store/approvalPendingStore#respondApproval",
+      fields: { id, allow, sessionId: sessionId ?? "", remember: remember ?? "turn" },
+    },
+  );
   try {
-    const res = await rpcRef.approvalRespond(id, allow, sessionId);
+    const res = await rpcRef.approvalRespond(id, allow, sessionId, remember);
     // ⚠️ 2026-10-16 卡片路径 consumed 静默修复：consumed=false / ok=false 表示该 ask 已超时、
     // 已回应或从未存在 —— 后端未 settle（模型仍在等授权）。ToolCard 的 onApprove 曾直接丢弃
     // 返回值，「点了没反应」完全无感。现在把「失效提示」下沉进统一出口：卡片与兜底条两条

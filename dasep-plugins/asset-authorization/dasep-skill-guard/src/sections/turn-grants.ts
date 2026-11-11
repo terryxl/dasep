@@ -3,15 +3,19 @@
  *
  * ## 为什么需要单独一段
  *
- * `guards.ts` 在每次 `tools/pre-execute` 读 `hasTurnGrant(sessionId, source)` 决定「这一格本回合
- * 是否已获批准」。但**回合什么时候结束**，只有 agent 循环自己知道 —— 于是这一段订阅
+ * `guards.ts` 在每次 `tools/pre-execute` 读 `hasGrant(sessionId, source)` 决定「这一格本回合
+ * / 本会话是否已获批准」。但**回合什么时候结束**，只有 agent 循环自己知道 —— 于是这一段订阅
  * `agent/pre-step`，用它的载荷把「当前回合号」写进 `approval-store`：
  *
  *   agent/pre-step({ agent, turn, step })  →  noteTurn(agent.id, turn)
- *                                              └─ turn 变化 ⇒ 清空该会话已授权格子集合
+ *                                              └─ turn 变化 ⇒ 清空该会话**回合级**格子集合
  *
  * 于是语义就是用户要的那条：**一次授权覆盖本回合内同格（同一工具组 / 命令类 / 保护路径）的
  * 后续询问；用户下一条消息（新回合）重新开始询问。**
+ *
+ * ⚠️ 2026-11-10 起多了一档「始终允许」（会话级记忆）：`noteTurn` **不清**它，
+ * `agent/disposed` → `clearTurnMarks` 才清。所以本文件也负责「本会话」的生命周期边界，
+ * 不要把 `noteTurn` 改成清空全部授权表 —— 那会让第三个选项退化成「本回合允许」。
  *
  * ## 为什么用 `agent/pre-step`
  *

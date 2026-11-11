@@ -34,6 +34,13 @@
  * 的已授权集合（`turn-grants.ts` 订阅）。因此「授权一次」只覆盖**当前回合**，用户下一条消息
  * （新回合）重新开始询问。
  *
+ * ## 会话级「始终允许」（2026-11-10 起）
+ *
+ * 前端第三个选项传 `remember='session'` → 除回合记忆外再写一份 `sessionGrants`，**跨回合有效
+ * 但不出本会话**：`noteTurn` 不清它，`agent/disposed` → `clearTurnMarks` 一并清，进程重启即失。
+ * skill-guard 询问前读统一入口 `hasGrant`（回合 ∪ 会话）直接放行，不再走 ask 通道。
+ * 沙箱提权（'once'）没有矩阵格子，不提供也不接受该记忆（fail-safe）。
+ *
  * ## 与 sandbox-mode-store 同款
  *
  * 「同进程单例」：answerer 插件（DSH 进程）写 pending，dasep-tools 控制器（DSH 进程）
@@ -43,6 +50,14 @@
 
 /** 授权作用域：`turn`=本回合内同格不再询问；`once`=仅本次生效。 */
 export type ApprovalScope = 'turn' | 'once'
+
+/**
+ * 回应的「记忆档位」（`approval/respond` 可选参数；2026-11-10 第三个选项「始终允许」）。
+ * 目前只有 `'session'`：本会话内**跨回合**记住该格子，直到 agent 销毁 / 进程重启。
+ * 省略 = 只写回合记忆（老行为）。⚠️ 仅对 `scope='turn'` + 有 `grantKey` 的策略询问生效；
+ * 沙箱提权（'once'）无论传什么都不记 —— vendor 明写 "applies only to this call"。
+ */
+export type ApprovalRemember = 'session'
 
 /** 一次授权问答的展示信息（前端授权条用）。 */
 export interface ApprovalAskView {
@@ -181,14 +196,44 @@ function grantTurn(sessionId: string, grantKey: string): void {
     state.granted.add(grantKey)
 }
 
-/** 清空某会话的回合记忆（agent 销毁 / 会话关闭时调，避免无界增长）。 */
-export function clearTurnMarks(sessionId: string): void {
-    turns.delete(sessionId)
+/* ── 会话级授权记忆（「始终允许」）──────────────────────────────────────────────
+ * 键同为 (sessionId, 矩阵 source)，但**不随回合号变化失效**：`noteTurn` 只清 `turns`。
+ * 生命周期 = agent 存活期（`agent/disposed` → `clearTurnMarks` 一并清）+ 本进程内存，
+ * 不落盘、不跨会话、不跨重启 —— 「始终」严格限定在**当前会话**，不会静默放宽长期策略。
+ * --------------------------------------------------------------------------- */
+
+const sessionGrants = new Map<string, Set<string>>()
+
+/** 记一次「本会话内该格子始终允许」（respond allow + remember='session' 时写）。 */
+function grantSession(sessionId: string, grantKey: string): void {
+    const set = sessionGrants.get(sessionId)
+    if (set === undefined) sessionGrants.set(sessionId, new Set([grantKey]))
+    else set.add(grantKey)
 }
 
-/** 清空全部回合记忆（测试用）。 */
+/** 本会话内该格子是否已被「始终允许」（调试 / 测试读面）。 */
+export function hasSessionGrant(sessionId: string, grantKey: string): boolean {
+    return sessionGrants.get(sessionId)?.has(grantKey) === true
+}
+
+/**
+ * skill-guard 询问前的**统一读面**：回合记忆 ∪ 会话记忆。
+ * 命中任一档即放行，不再挂 ask（而不是先弹卡再由前端自动点允许）。
+ */
+export function hasGrant(sessionId: string, grantKey: string): boolean {
+    return hasTurnGrant(sessionId, grantKey) || hasSessionGrant(sessionId, grantKey)
+}
+
+/** 清空某会话的回合 + 会话记忆（agent 销毁 / 会话关闭时调，避免无界增长）。 */
+export function clearTurnMarks(sessionId: string): void {
+    turns.delete(sessionId)
+    sessionGrants.delete(sessionId)
+}
+
+/** 清空全部回合 + 会话记忆（测试用）。 */
 export function resetTurnGrants(): void {
     turns.clear()
+    sessionGrants.clear()
 }
 
 /* ── 策略询问登记表（callId → 格子）──────────────────────────────────────────────
@@ -321,9 +366,16 @@ export type ApprovalRespondOutcome = { ok: true } | { ok: false; reason: 'not-fo
  * @param sessionId 回应方所属会话（可选）。给了就必须与该 ask 的会话一致 —— 多会话/多员工
  *   并发时，A 会话的授权条不能批掉 B 会话的请求（此前 `respondApproval(id)` 只认 id，
  *   谁拿到 id 都能批）。省略 = 不做归属校验（任务中心的全局汇总入口）。
+ * @param remember `'session'` = 前端点「始终允许」：除回合记忆外再写一份会话级记忆。
+ *   仅 `scope='turn'` 的策略询问可记；`scope='once'`（沙箱提权）静默忽略，绝不许诺做不到的事。
  * @returns ok=true 已消费；`not-found` = 已超时/已回应/从未存在；`session-mismatch` = 归属不符。
  */
-export function respondApproval(id: string, allow: boolean, sessionId?: string): ApprovalRespondOutcome {
+export function respondApproval(
+    id: string,
+    allow: boolean,
+    sessionId?: string,
+    remember?: ApprovalRemember,
+): ApprovalRespondOutcome {
     const entry = pending.get(id)
     if (entry === undefined) return { ok: false, reason: 'not-found' }
     if (sessionId !== undefined && sessionId !== '' && entry.view.sessionId !== sessionId) return { ok: false, reason: 'session-mismatch' }
@@ -331,6 +383,7 @@ export function respondApproval(id: string, allow: boolean, sessionId?: string):
     clearTimeout(entry.timer)
     if (allow && entry.view.scope === 'turn' && entry.view.grantKey !== undefined) {
         grantTurn(entry.view.sessionId, entry.view.grantKey)
+        if (remember === 'session') grantSession(entry.view.sessionId, entry.view.grantKey)
     }
     entry.settle(allow ? 'allowed-once' : 'rejected')
     return { ok: true }
