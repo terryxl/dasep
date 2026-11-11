@@ -51,6 +51,21 @@ export const COMPACTION_MANAGED_IDS = Object.freeze([
   'tool-result-pruner',
 ])
 
+/**
+ * buildCompactionOverrideRows 生成的 4 行说明注释（单一真源）。
+ *
+ * 2026-11-11：dev-all 的 readUnmanagedRows 会把「顶格 - 行之后的注释」吸附进上一个块
+ * 并原样写回，buildCordisPatch 末尾又追加一次本注释 ⇒ 每跑一次 ensure-dsh-env 净增一份
+ * （实测 415 字节/份，profile patch 被污染成 64K / 110 份重复注释）。dev-all 用这份常量
+ * 精确剔除历史残留；改注释只改这里，两边不会漂移。
+ */
+export const COMPACTION_OVERRIDE_COMMENT_LINES = Object.freeze([
+  '# ── 压缩三件套：顶层装配（2026-11-06 方案 B）──',
+  '# 官方 web-app overlay 把这三条顶层 disabled:true（本意搬进 preset），但 dasep preset',
+  '# 从未激活 → 压缩从未跑过。这里用 id-targeted 覆盖就地改 base 条目（不是 insert，避免重复 id）。',
+  '# config 全部来自「设置 · 通用 · 长会话」；改设置后重跑 dev-all + 重启 DSH 才生效。',
+])
+
 const clamp = (v, fallback, min, max) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback
 
@@ -91,10 +106,7 @@ export function buildCompactionOverrideRows(settings = COMPACTION_DEFAULTS) {
     ? `    retainTokens: ${s.retainTokens}`
     : `    retainRatio: ${s.retainRatio}`
   return [
-    '# ── 压缩三件套：顶层装配（2026-11-06 方案 B）──',
-    '# 官方 web-app overlay 把这三条顶层 disabled:true（本意搬进 preset），但 dasep preset',
-    '# 从未激活 → 压缩从未跑过。这里用 id-targeted 覆盖就地改 base 条目（不是 insert，避免重复 id）。',
-    '# config 全部来自「设置 · 通用 · 长会话」；改设置后重跑 dev-all + 重启 DSH 才生效。',
+    ...COMPACTION_OVERRIDE_COMMENT_LINES,
     '- id: compaction-basic',
     '  disabled: false',
     '  config:',

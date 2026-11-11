@@ -19,6 +19,9 @@ export { default as ConfirmDialog } from './components/ConfirmDialog.tsx'
 // UI 与数据源分离：QuestionOverlay 只认 AskRequest，真链路（DSH ask_user_question →
 // host answerer → RPC 轮询）与本地 requestAsk() 都在 store/userQuestionStore.ts。
 export { default as QuestionOverlay } from './components/QuestionOverlay.tsx'
+// 通用接入层：三处页面只声明 scopes，轮询 / 挑选 / 提交 / 跳过都收归这里（不再各写一份样板）。
+export { default as UserQuestionLayer } from './components/UserQuestionLayer.tsx'
+export type { UserQuestionLayerProps } from './components/UserQuestionLayer.tsx'
 export type {
   AskOption, AskQuestion, AskAnswerItem, AskAnswer, AskRequest, AskRespondResult,
   QuestionOverlayProps,
@@ -212,6 +215,9 @@ export { useMessageSelection } from './chat-view/components/chat/message-selecti
 export type { SelectionMode } from './chat-view/components/chat/message-selection/useMessageSelection.ts'
 export { default as MessageSelectionBar } from './chat-view/components/chat/message-selection/MessageSelectionBar.tsx'
 export { default as PermissionAskBar } from './chat-view/components/chat/PermissionAskBar.tsx'
+// 通用接入层：数字员工单聊 / 群聊只传 scopes（+ 管家代批开关），不各写一份轮询与 rpc 注入。
+export { default as ApprovalAskLayer } from './components/ApprovalAskLayer.tsx'
+export type { ApprovalAskLayerProps } from './components/ApprovalAskLayer.tsx'
 export { useModelChainEnabled } from './chat-view/store/modelChainStore.ts'
 export { refreshSessionList } from './chat-view/store/sessionListStore.ts'
 export { setApprovalRpc } from './chat-view/store/approvalPendingStore.ts'

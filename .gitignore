@@ -17,7 +17,6 @@ dasep-storage/dist/
 **/src/**/*.d.ts.map
 
 # vendor deepseek‑harness
-vendor/*
 vendor/deepseek-harness/
 
 # saas业务后端

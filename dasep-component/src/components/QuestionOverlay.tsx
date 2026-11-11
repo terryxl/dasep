@@ -28,11 +28,14 @@
  *
  * ## 交互
  *
- * - 单选：点一行选中，行尾 → / Enter / 底部「确认」提交；`clickToSubmit` 时点行直接提交；
- * - 多选：点一行切换选中，需点「确认」；
- * - 自由输入：底部「✎ 其他补充…」按需展开 textarea（Enter 提交、Shift+Enter 换行）；
+ * - 单选（默认「即时回复」）：点一行 = 直接把该选项回给模型；最后一题之前点行 =
+ *   记住本题答案并自动翻到下一题；行尾 → 同义。不再有底部「确认」按钮；
+ * - 多选：点一行切换勾选，点行尾 → 提交本题（多选无法「点一下就定」）；
+ * - 自由输入：底部「✎ 其他补充…」展开 textarea，Enter 直接发送、Shift+Enter 换行；
+ *   IME 组字期间的 Enter 只选字、不提交；输入框内的按键不会触发卡片快捷键；
  * - 多题：右上 ‹ › 翻页，逐题收答案，最后一题才提交；
- * - 键盘：↑/↓ 移动高亮、数字 1~9 直选、Enter 确认、Esc 跳过（仅传了 onSkip 时）；
+ * - 键盘：↑/↓ 移动高亮、数字 1~9 直选、Enter 提交当前高亮/输入、Esc 跳过（仅传了 onSkip 时）；
+ * - `clickToSubmit={false}` 可回退到旧的「选中 + 底部确认」两段式（默认 true）；
  * - 出现时把焦点移到弹层根节点，避免键盘仍落在被盖住的 textarea 上。
  */
 import {
@@ -118,7 +121,11 @@ export interface QuestionOverlayProps {
     footerNote?: ReactNode
     /** overlay = 绝对定位覆盖输入区；inline = 普通文档流卡片。默认 overlay。 */
     placement?: 'overlay' | 'inline'
-    /** 单选题点行直接提交（审批条：选项是「允许 / 拒绝」动作，不该再点一次确认）。 */
+    /**
+     * 即时回复（默认 true）：单选题点行直接回给模型、自定义输入回车直接发送、
+     * 隐藏底部「确认」按钮。越权审批传 true 是因为「允许 / 拒绝」本身就是动作。
+     * 显式传 false 回退到旧的「点行选中 → 底部确认」两段式。
+     */
     clickToSubmit?: boolean
     /** 抬高层级：同一输入区可能同时有问询与审批两个弹层时用。 */
     elevated?: boolean
@@ -142,7 +149,7 @@ export default function QuestionOverlay({
     pager = true,
     footerNote,
     placement = 'overlay',
-    clickToSubmit = false,
+    clickToSubmit = true,
     elevated = false,
 }: QuestionOverlayProps) {
     const [qIndex, setQIndex] = useState(0)
@@ -237,20 +244,53 @@ export default function QuestionOverlay({
         Promise.resolve(onSkip()).finally(() => setBusy(false))
     }, [locked, onSkip])
 
+    /**
+     * 点选项行主体。即时回复是默认形态：最后一题直接回给模型，前面各题先记答案再翻页。
+     * 多选仍只切换勾选（一次点击不足以定下多个答案），提交走行尾 →；
+     * 显式 `clickToSubmit={false}` 时回到旧的「只选中，等底部确认」。
+     */
     const pickOption = useCallback((label: string) => {
         if (question === undefined || locked) return
-        // 审批卡：选项就是动作，点行直接放行/拒绝。
-        if (clickToSubmit && !multi) {
+        if (!clickToSubmit || multi) {
+            toggle(label)
+            return
+        }
+        if (isLast) {
             submit({ id: question.id, labels: [label] })
             return
         }
-        // 询问卡：点行只选中（可改选、可反悔），提交交给行尾 → / Enter / 底部确认。
-        // 早期版本这里直接 next() 会一点击就把答案回给模型，误点无法撤回。
-        toggle(label)
-    }, [question, locked, clickToSubmit, multi, submit, toggle])
+        // 多题：把本题答案写进 state 再翻页，最后一题提交时 buildAnswer 统一回收。
+        setSelected((prev) => ({ ...prev, [question.id]: [label] }))
+        next()
+    }, [question, locked, clickToSubmit, multi, isLast, submit, toggle, next])
+
+    /** 行尾 →：把本行收作本题答案并推进；最后一题即提交。多选靠它结束勾选。 */
+    const goOption = useCallback((label: string, on: boolean) => {
+        if (question === undefined || locked) return
+        const labels = multi
+            ? (on ? currentSelected : [...currentSelected, label])
+            : [label]
+        if (isLast) {
+            submit({ id: question.id, labels })
+            return
+        }
+        if (!clickToSubmit) {
+            toggle(label)
+            next()
+            return
+        }
+        setSelected((prev) => ({ ...prev, [question.id]: labels }))
+        next()
+    }, [question, locked, multi, currentSelected, isLast, submit, clickToSubmit, toggle, next])
 
     const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
         if (locked) return
+        // textarea / input 里的按键属于「打字」，不能触发卡片的数字直选、Enter 提交等快捷键。
+        // 否则在「其他补充…」里敲个 1 就会把第 1 个选项直接回给模型。
+        const target = e.target as HTMLElement | null
+        if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement || target?.isContentEditable === true) return
+        // IME 组字（中文拼音选字）时的 Enter 只该选字，不该提交。
+        if (e.nativeEvent.isComposing) return
         if (e.key === 'Escape') {
             if (onSkip === undefined) return
             e.preventDefault()
@@ -279,7 +319,15 @@ export default function QuestionOverlay({
         }
         if (e.key === 'Enter') {
             e.preventDefault()
-            if (!isLast) { next(); return }
+            if (!isLast) {
+                // 未选中时把高亮项记为本题答案，避免翻页后该题空答。
+                if (currentSelected.length === 0 && currentCustom.trim() === '' && options.length > 0 && question !== undefined) {
+                    const label = options[Math.min(active, options.length - 1)]!.label
+                    setSelected((prev) => ({ ...prev, [question.id]: [label] }))
+                }
+                next()
+                return
+            }
             // 最后一题：显式带上本轮选中的项再提交。不能先 toggle() 再 submit() ——
             // setState 异步，buildAnswer 会读到旧值、把空答案回给模型。
             const labels = currentSelected.length > 0
@@ -299,8 +347,8 @@ export default function QuestionOverlay({
     const safeActive = options.length === 0 ? 0 : Math.min(active, options.length - 1)
     const hasSelection = currentSelected.length > 0 || currentCustom.trim() !== ''
     const showFooter = multi || questions.length > 1 || footerNote !== undefined || (!clickToSubmit && hasSelection)
-    // 「点行即提交」的形态（越权审批）不该再摆一个「确认」：选项是动作而非待确认的草稿，
-    // 多一个按钮只会让人以为还要再点一次，甚至提交出空答案。
+    // 即时回复形态（默认）不摆「确认」：点行 / 回车已经把答案发出去了，多一个按钮
+    // 只会让人以为还要再点一次，甚至提交出空答案。仅旧两段式（clickToSubmit=false）保留。
     const showFooterActions = !clickToSubmit && (multi || questions.length > 1 || hasSelection)
     const rootClass = [
         placement === 'inline' ? styles.inline : styles.overlay,
@@ -401,20 +449,9 @@ export default function QuestionOverlay({
                                         <button
                                             type="button"
                                             className={styles.optionGo}
-                                            aria-label={`选择「${label}」并继续`}
-                                            title="选择并继续"
-                                            onClick={() => {
-                                                if (clickToSubmit && !multi) {
-                                                    submit({ id: question.id, labels: [opt.label] })
-                                                    return
-                                                }
-                                                // 显式带上本行 label：不依赖 toggle 的 setState 已落地。
-                                                const labels = multi
-                                                    ? (on ? currentSelected : [...currentSelected, opt.label])
-                                                    : [opt.label]
-                                                if (isLast) submit({ id: question.id, labels })
-                                                else { toggle(opt.label); next() }
-                                            }}
+                                            aria-label={multi ? `提交「${label}」等勾选项` : `选择「${label}」并继续`}
+                                            title={multi ? '提交勾选项' : '选择并继续'}
+                                            onClick={() => goOption(opt.label, on)}
                                         >
                                             →
                                         </button>
@@ -431,20 +468,22 @@ export default function QuestionOverlay({
                                     ref={customRef}
                                     className={styles.customInput}
                                     value={currentCustom}
-                                    placeholder="输入自定义内容…（Enter 提交，Shift+Enter 换行）"
+                                    placeholder="输入自定义内容…（Enter 直接发送，Shift+Enter 换行）"
                                     rows={1}
                                     onChange={(e) => setCustom((prev) => ({ ...prev, [question.id]: e.target.value }))}
                                     onKeyDown={(e) => {
-                                        // textarea 自己吃掉 Enter：提交答案而不是被根节点当成「选中高亮项」。
-                                        if (e.key === 'Enter' && !e.shiftKey) {
+                                        // 输入框里的按键一律不冒泡：根节点的数字直选 / Enter 提交
+                                        // 会把「打字」误判成「选了某个选项」。
+                                        e.stopPropagation()
+                                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                                             e.preventDefault()
-                                            e.stopPropagation()
-                                            if (clickToSubmit && !multi) submit({ id: question.id, labels: [] })
-                                            else next()
+                                            // 最后一题 = 直接发送（答案含本次输入的 custom）；
+                                            // 前面各题 = 收下本题输入并翻到下一题。
+                                            // 空输入且无任何勾选时不发空答案，避免误按 Enter 把问题答掉。
+                                            if (!isLast || currentCustom.trim() !== '' || currentSelected.length > 0) next()
                                         }
                                         if (e.key === 'Escape') {
                                             e.preventDefault()
-                                            e.stopPropagation()
                                             if (onSkip !== undefined) skip()
                                         }
                                     }}
@@ -463,6 +502,7 @@ export default function QuestionOverlay({
                     <div className={styles.footer}>
                         <div className={styles.footerNote}>
                             {footerNote}
+                            {clickToSubmit && multi && <span className={styles.keyHint}>勾选后点行尾 → 提交</span>}
                             {onSkip !== undefined && <span className={styles.keyHint}>Esc 跳过</span>}
                         </div>
                         {showFooterActions && (

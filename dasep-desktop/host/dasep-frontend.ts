@@ -205,8 +205,13 @@ export function apply(ctx: unknown, config: Config): void {
     const url = dasepConnection.authenticatedUrl(`http://127.0.0.1:${String(dasepWebServer.port)}`)
     console.log(`dasep-frontend: ${url}`)
   }
+  // 立即打印首页 URL：token 全进程有效，无需等 loader 完全 settle。
+  // DSH 在 Windows 上因 resolver 的 realpathSync 极慢（pnpm 巨量包 + tsx 即时转译），
+  // 若等 boot 全就绪再 announce，要十几分钟甚至看似卡死，dev-all / 代理迟迟拿不到 token。
+  // 白名单：输出仍走 stdout、保持 `dasep-frontend: <url>` 形态（见文件顶部硬约束）。
+  announce()
   const dasepLoader = c.get('loader') as { await(): Promise<unknown> } | undefined
   const settled = dasepLoader?.await()
-  if (settled === undefined) announce()
-  else void settled.then(announce)
+  // loader 之后若 settle 再补打一次（幂等，兼容 dev-all 旧捕获逻辑）。
+  if (settled !== undefined) void settled.then(announce)
 }

@@ -275,8 +275,9 @@ export async function normalize(input: NormalizeInput): Promise<{
       const key = `${method}:${canonicalTemplate(template)}`
       const first = seen.get(key)
       if (first) {
-        const target = (paths as Record<string, Record<string, unknown>>)[first][rawMethod]
-        const source = item[rawMethod]
+        // 索引签名返回 unknown，显式收窄成对象再做属性读写（否则 TS18046）。
+        const target = (paths as Record<string, Record<string, unknown>>)[first][rawMethod] as Record<string, unknown>
+        const source = item[rawMethod] as Record<string, unknown>
         const a = Number((target['x-sample-count'] as number) ?? 1)
         const b = Number((source['x-sample-count'] as number) ?? 1)
         target['x-sample-count'] = a + b

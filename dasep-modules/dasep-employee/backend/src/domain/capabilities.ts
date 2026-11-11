@@ -83,18 +83,24 @@ export function normalizeCapabilityAllowlist(
 }
 
 /**
- * 新建员工时的默认能力白名单（2026-11-03 用户口径）。
+ * 新建员工时的默认能力白名单（2026-11-03 用户口径，2026-11-11 补交互项）。
  *
- * 8 个工具 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_fetch）。
+ * 基础项 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_fetch）。
+ * 交互项 = ask_user_question（员工中途向用户提问；权限矩阵 interactive 组三档 allow）。
  * web_search 于 2026-11-04 P0 下线：DSH 侧未注册（需 DeepSeek 官方 key），留着只会是无效白名单项。
  *
- * ⚠️ 与前端 `frontend/workspaces/employees/EmployeeWizard.tsx#DEFAULT_CAPABILITIES` **必须逐字一致**：
+ * 前端新建向导经 `@domain/capabilities` **直接引用本常量**（2026-11-11 起不再各存一份）：
  * 那边是「新建向导默认勾选」，这边是「装配降级兜底」（员工库读不到那一轮按这份默认收窄）。
- * 两边漂移 = 降级时员工拿到的工具与它平时的不同（多给是越权、少给是失能）。
+ * 共用真源 = 降级时员工拿到的工具与平时完全一致，不存在漂移（多给是越权、少给是失能）。
+ * ⚠️ 运行时基础交互工具（ask_user_question / present）另由 dasep-common 的
+ * `keepBaseInteractionTools` 常驻豁免，二者不冲突：这里是「默认勾什么」，那里是「一定给什么」。
  */
 export const DEFAULT_EMPLOYEE_CAPABILITIES: readonly string[] = [
     'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
     'web_fetch',
+    // 2026-11-11：员工中途向用户提问（权限矩阵 interactive 组，三档 allow）。
+    // 白名单制下不列进来 ⇒ employeeDenyTools 会把工具摘掉，员工问不出来。
+    'ask_user_question',
 ]
 
 /**

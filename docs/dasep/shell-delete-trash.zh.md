@@ -1,7 +1,58 @@
 # Shell 删除改道回收站
 
-> 状态：已落地（2026-10-19）｜实现：`scripts/patch-shell-trash.mjs` + `scripts/dasep-trash-preamble.ps1`
-> 生效：`pnpm dev:all` 启动时对 vendor 编译产物打补丁，**重启 DSH 后生效**
+> 状态：已落地（2026-10-19），**2026-11-11 架构重做**｜实现：`scripts/patch-shell-trash.mjs`
+> + `scripts/dasep-trash-preamble.ps1` / `.sh` + 注入到 DSH 主进程的 host worker
+> 生效：`pnpm dev:all` 启动时对 vendor 产物打补丁，**重启 DSH 后生效**
+
+> ⚠️ 下文 §2 / §6 里「在受限 shell 进程里直接调 VB `SendToRecycleBin`」的描述**已作废**，
+> 保留作历史背景。当前实现以 §0 为准。
+
+## 0. 当前架构（2026-11-11）：host worker 代送回收站
+
+### 为什么不能再在被 confine 的 shell 进程里调回收站 API
+
+- `workspace-write` / `read-only` 档下 shell 子进程持有 **WRITE_RESTRICTED 令牌**，对
+  `<卷>:\$RECYCLE.Bin\<SID>` 没有写权限 ⇒ `SHFileOperation` 的 `FOF_ALLOWUNDO` 失败后
+  **退化成永久删除**（文件没了、回收站无 `$I` 记录）。2026-11-11 上午用户实测复现：
+  `Remove-Item -LiteralPath "E:\dasepWorkSpace\111.txt" -Force` 三次授权后文件真删。
+- `read-only` 档 PowerShell 强制 **ConstrainedLanguage**（见 `sandbox-windows-acl` README 限制节），
+  `Add-Type` / 非核心 .NET 静态调用被禁，旧 preamble 连 VB 类型都拿不到。
+- 10-19 的「真实闭环」验证是直接 `spawnSync('powershell.exe', argv)`，**没走 confine**，
+  所以从没覆盖到用户实际路径 —— 这就是「改过、验过、实际不生效」的原因。
+
+### 新链路
+
+```
+受限 shell 进程                          DSH 主进程（完整权限 / FullLanguage）
+Remove-Item / rm → 解析+校验路径 → $env:TEMP/dasep-trash-queue/<id>.request
+                 ← 轮询 <id>.done  ←  host worker: VB DeleteFile(..., SendToRecycleBin)
+                    fail-closed       回写 'ok' / 'err:...'
+```
+
+- 注入点：`patch-shell-trash.mjs` 给 4 个 vendor 目标各注入 **①shell preamble ②host worker IIFE**。
+- worker 跑在 DSH 主进程模块顶层，200ms 轮询；扫 `os.tmpdir()` 根 + 一层子目录，
+  覆盖 confine 时 runner 改过的私有 TEMP。
+- 启动时 `purge()` 清空残留请求、>30s 的旧请求直接丢弃 —— 防止 DSH 重启后重放，
+  误删后来重建的同名文件（排障时真踩过）。
+- 成败判据 = **原路径是否还在**（E: 卷 VB 会「回收成功却抛异常」，不能看退出码/异常）。
+- `$I` 记录的是用户原路径，回收站里「原位置」正确。
+- 任何失败一律报错且文件保留，**绝不回落真删**。
+- Windows Git Bash 的 `rm` / `rmdir` / `del` / `unlink` 走同一队列；Linux/macOS 仍走
+  `gio trash` / `osascript`（那边没有 confine 问题）。
+- 自证日志：preamble 写 `<queue>/preamble.log`，worker 转发到
+  `~/.dasep/logs/trash-ps.log`。**不依赖 `DASEP_TRASH_TRACE`** —— `spawnSpec` 只给 3 个
+  环境变量，旧探针开关根本传不进子进程，日志永远为空，曾误导排障方向。
+
+### 验证
+
+`node --test tests/shell-trash-patch.test.ts` 6/6；`artifacts/trash-e2e.mjs`（PS 侧）与
+`artifacts/trash-e2e-bash.mjs`（Git Bash 侧）实测：文件消失 + `E:\$RECYCLE.Bin` 出现
+对应 `$I` 记录、stderr 干净。
+
+### 生效
+
+**必须重启 DSH**：worker 在模块加载时装进 DSH 主进程，复用 18818 上的旧实例完全无效
+（`dev-all.js` 会打 ⚠️ 提示并给出 pid）。
 
 ## 1. 为什么不能只配权限矩阵
 

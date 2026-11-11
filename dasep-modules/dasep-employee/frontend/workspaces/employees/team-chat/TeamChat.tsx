@@ -36,14 +36,14 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, QuestionOverlay, useUserQuestions, pickUserQuestion, submitUserQuestion, skipUserQuestion, type ChainEntry } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
-import { employeeDisplayName, extractUnavailableOriginal, UNAVAILABLE_RECEIPT_MARK } from '../shared'
+import { employeeDisplayName, extractUnavailableOriginal, UNAVAILABLE_RECEIPT_MARK, useLeadProxyEnabled } from '../shared'
 import { COPY_METADATA_TIP, writeClipboard } from '../lib/messageMetadata'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
@@ -332,11 +332,10 @@ export function TeamChat(props: TeamChatProps) {
     const chat = useTeamChat(teamId, sender, transport)
     // 模型任务中途询问确认：群聊没有稳定的 DSH sessionId，用 teamId + 运行中员工的
     // sessionId 一起做归属匹配；'global' 兜底显示无归属问询（本地 requestAsk 也走这里）。
-    const askRequests = useUserQuestions()
-    const pendingAsk = useMemo(
-        () => pickUserQuestion(askRequests, [teamId, ...chat.running.map((r) => r.sessionId), 'global']),
-        [askRequests, teamId, chat.running],
-    )
+    // 接入逻辑（轮询 / 挑选 / 提交 / 跳过）由共用 UserQuestionLayer 负责，本页只给 scopes。
+    // 权限授权弹层：本群运行中员工的授权请求都在这块输入区弹；管家代批开关决定
+    // 「代批成功后弹层自动消失」还是「一直挂着等真人」（后端按同一份配置决定能否代批）。
+    const leadProxyEnabled = useLeadProxyEnabled()
     /** 链路加载器：props.loadChain 优先，回落 transport.chain（TeamPanel 走 transport 注入）。 */
     const chainLoader = useMemo(() => loadChain ?? transport.chain ?? undefined, [loadChain, transport])
 
@@ -1461,13 +1460,15 @@ export function TeamChat(props: TeamChatProps) {
                 quote={quoteItems}
                 // 输入 @ 弹数字员工层（本群聊成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
-                overlay={pendingAsk === null ? undefined : (
-                    <QuestionOverlay
-                        request={pendingAsk}
-                        onAnswer={(answer) => submitUserQuestion(pendingAsk.id, answer)}
-                        onSkip={() => skipUserQuestion(pendingAsk.id)}
-                    />
-                )}
+                overlay={
+                    <>
+                        <UserQuestionLayer scopes={[teamId, ...chat.running.map((r) => r.sessionId), 'global']} />
+                        <ApprovalAskLayer
+                            scopes={chat.running.map((r) => r.sessionId)}
+                            proxyEnabled={leadProxyEnabled}
+                        />
+                    </>
+                }
             />
             )}
             </div>

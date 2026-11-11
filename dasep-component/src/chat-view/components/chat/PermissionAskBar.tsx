@@ -110,14 +110,34 @@ interface PermissionAskBarProps {
    * 替换、没有定位容器时用）。
    */
   placement?: 'overlay' | 'inline';
+  /**
+   * 多会话归属（数字员工群聊用）：只显示 sessionId 命中这里的 ask。
+   * 传了它就不走 `sessionId` 单会话快路径 —— 轮询拉全部 pending 后前端按集合过滤，
+   * 因为群聊里一条 ask 可能来自任意一个员工会话，而 `approval/pending` 只认单个 sessionId。
+   * 主聊天 / 单聊不传（保持后端按会话过滤）。
+   */
+  scopes?: readonly (string | null | undefined)[];
+  /**
+   * 「允许管家代批」设置（群聊专用）：开启时弹层补一句「管家代批后本条自动关闭」。
+   * 代批由后端 `approval_decide` 完成 —— 它 settle 掉 pending，本组件下一拍轮询到
+   * 列表为空即自动消失，不需要前端模拟点击或手动隐藏；关闭时弹层一直等真人点。
+   */
+  proxyEnabled?: boolean;
 }
 
-export default function PermissionAskBar({ rpc, sessionId, working = true, placement = 'overlay' }: PermissionAskBarProps) {
+export default function PermissionAskBar({ rpc, sessionId, working = true, placement = 'overlay', scopes, proxyEnabled = false }: PermissionAskBarProps) {
   // 轮询到的 pending 列表（本地副本；同时写入共享 store 供卡片/其它消费方读取）。
   const [list, setList] = useState<readonly ApprovalAskView[]>([]);
+  // 群聊传 scopes（多会话），主聊天 / 单聊不传（单会话走后端过滤）。
+  // ⚠️ scopes 常是行内字面量，必须归一成稳定字符串再进 effect 依赖，否则每渲染都重启轮询。
+  const multiScope = scopes !== undefined;
+  const scopeKey = multiScope
+    ? scopes.filter((s): s is string => typeof s === 'string' && s !== '').join('\u0000')
+    : '';
   // ⚠️ 2026-10-16 用户诉求：授权提示统一放在「输入框上方紧挨着的条」——显示本会话**全部**
   // ask（含 callId 的），ToolCard 不再内嵌审批按钮（避免双显与「消息区中间出条」）。
-  const fallback = list.filter((a) => a.sessionId === sessionId);
+  // 多会话模式下 list 已按 scopes 过滤过，不再二次按单一 sessionId 过滤。
+  const fallback = multiScope ? list : list.filter((a) => a.sessionId === sessionId);
   const ask = fallback[0] ?? null;
   const pendingCount = fallback.length;
   // 回应挂起中：期间不轮询拉新、不重复弹（连点防抖）。
@@ -136,13 +156,15 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
   }, []);
 
   useEffect(() => {
-    if (!sessionId) {
+    if (!sessionId && !multiScope) {
       // 会话切走：清空本地兜底列表（共享 store 保留 —— ToolCard 按 callId 锚定的存量 ask
       // 不随条卸载消失；若此处也 setPendingAsks([])，选择模式/切走会连带清掉卡片审批按钮，
       // 见 2026-10-16 清单 A 洞 3）。
       setList([]);
       return;
     }
+    // 多会话模式：把稳定 key 还原成集合，effect 不直接依赖行内数组引用。
+    const allowed = multiScope ? new Set(scopeKey === '' ? [] : scopeKey.split('\u0000')) : null;
     let alive = true;
     let stopped = false;
     let timer: number | undefined;
@@ -151,8 +173,11 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
     const poll = async () => {
       if (!alive || answeringRef.current) return;
       try {
-        const fetched = await rpc.approvalPending(sessionId);
+        // 单会话：后端按 sessionId 过滤；多会话：拉全部后前端按 scopes 过滤
+        // （群聊里 ask 来自任意一个员工会话，后端只认单个 sessionId）。
+        const raw = await rpc.approvalPending(multiScope ? undefined : (sessionId ?? undefined));
         if (!alive) return;
+        const fetched = allowed === null ? raw : raw.filter((a) => allowed.has(a.sessionId));
         // C / 超时反馈：识别「从 pending 消失」的 ask —— 未被本进程回应过、且已超时，
         // 说明是后端 120s 超时 settle（按禁止处理）→ 用户无感等待后会静默失败，必须 toast。
         // 已回应消失（本条/卡片点过）由 respondedIds 排除，不误报。
@@ -177,14 +202,19 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
         prevIdsRef.current = curIds;
         // 写入共享 store（按会话分组合并）：供 ToolCard 按 callId 锚定渲染审批按钮
         // （C / 审批锚回工具卡；多会话并发时只更新本会话分组，见 store 注释）。
-        setPendingAsks(sessionId, fetched);
+        if (allowed === null) {
+          setPendingAsks(sessionId ?? '', fetched);
+        } else {
+          // 按 ask 自己的会话分组合并：只更新本页 scopes 命中的分组，其它会话的 ask 不被挤掉。
+          for (const sid of allowed) setPendingAsks(sid, fetched.filter((a) => a.sessionId === sid));
+        }
         setList(fetched);
         // 节奏依据：有待审 ⇒ 下一拍快拍（用户决定要跟手）。
         hasPending = fetched.length > 0;
         // 锚定到对应工具卡：新 ask 带 callId 时，复用任务中心同款 focus 机制（toolFocusStore）
         // 把对应 ToolCard 滚动进视口并高亮，方便用户对照目标操作；callId 缺失的旧来源 /
         // 沙箱提权（仅凭 toolName 无法精确锚定）跳过，仅靠文字提示区分。同 id 轮询不重复触发。
-        const first = fetched.find((a) => a.sessionId === sessionId) ?? null;
+        const first = allowed === null ? (fetched.find((a) => a.sessionId === sessionId) ?? null) : (fetched[0] ?? null);
         if (first !== null && first.callId && loggedAskIdRef.current !== first.id) {
           loggedAskIdRef.current = first.id;
           log.info("弹出授权条（兜底）", {
@@ -223,7 +253,7 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
       stopped = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [rpc, sessionId, working]);
+  }, [rpc, sessionId, working, multiScope, scopeKey]);
 
   /** remember='session' 即第三个选项「始终允许」；省略 = 只写回合记忆。 */
   const respond = async (allow: boolean, remember?: 'session') => {
@@ -247,7 +277,10 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
       // 各自 toast，避免同一次点击双弹。只保留日志与乐观移除。
       // 带本方 sessionId 做归属校验（2026-10-29）：后端 session-mismatch 时**不消费**，
       // 那条 ask 仍归它自己的会话 —— 防多会话并发下「A 的条批掉 B 的请求」。
-      const res = await respondApproval(target.id, allow, sessionId ?? undefined, remember);
+      // 单会话带页面 sessionId 做归属校验（防 A 条批掉 B 的请求）；多会话（群聊）里 ask
+      // 属于某个员工会话，必须带它自己的 sessionId，否则后端判 session-mismatch 不消费。
+      const respondScope = multiScope ? target.sessionId : (sessionId ?? undefined);
+      const res = await respondApproval(target.id, allow, respondScope, remember);
       log.info("授权回应已提交（兜底条）", {
         op: "respond-done",
         where: "components/chat/PermissionAskBar.tsx#respond",
@@ -341,6 +374,8 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
           <span>{remain > 0 ? `剩余 ${remain}s 未回应将自动禁止` : "即将超时（将自动禁止）"}</span>
           {ask.escalation && <span className={chat.permissionAskEscalationHint}>⚠️ 临时完全访问，仅本次</span>}
           {queueNote !== null && <span>{queueNote}</span>}
+          {/* 管家代批成功后 pending 被 settle，下一拍轮询列表为空 → 本弹层自动消失。 */}
+          {proxyEnabled && <span>管家可代批，通过后本条自动关闭</span>}
         </>
       }
     />

@@ -21,6 +21,7 @@
  */
 import { useMemo, useState } from 'react'
 import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
+import { DEFAULT_EMPLOYEE_CAPABILITIES } from '@domain/capabilities'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { useGroupedModelOptions } from './shared'
@@ -82,16 +83,17 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
 ] as const
 
 /**
- * 新建数字员工时的**默认能力白名单**（2026-11-03 用户口径）：
+ * 新建数字员工时的**默认能力白名单**（2026-11-03 用户口径，2026-11-11 补交互项）：
  *   · 文件操作：read / read_image / grep / glob / write / edit / str_replace_editor
  *   · 网页：web_fetch（抓取网页）
+ *   · 交互：ask_user_question（员工中途向用户提问）
  * 编辑既有员工时按库里原值预填，不被这条默认改写；空名单 = 一个本地工具都不给
  * （fail-closed，见项目 MEMORY「员工权限只来自员工配置」）。
+ *
+ * 真源在后端 `@domain/capabilities#DEFAULT_EMPLOYEE_CAPABILITIES` —— 装配降级兜底与
+ * 向导默认勾选共用同一份常量，不再靠「两边逐字一致」的人工同步（漂移 = 降级时越权/失能）。
  */
-const DEFAULT_CAPABILITIES: string[] = [
-  'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
-  'web_fetch',
-]
+const DEFAULT_CAPABILITIES: string[] = [...DEFAULT_EMPLOYEE_CAPABILITIES]
 
 /**
  * 旧数据兼容：历史 model 值可能不是 `<provider>:<modelId>` 格式（如只存了裸 provider

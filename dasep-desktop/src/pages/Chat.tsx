@@ -54,11 +54,7 @@ import {
   useQuoteAskRequest,
   locateRequestOf,
   requestReflectLocate,
-  QuestionOverlay,
-  useUserQuestions,
-  pickUserQuestion,
-  submitUserQuestion,
-  skipUserQuestion,
+  UserQuestionLayer,
   setUserQuestionRpc,
   ConfirmDialog,
   toast,
@@ -540,12 +536,7 @@ export default function Chat({
   // 模型链路开关，控制是否显示链路tab
   const chainEnabled = useModelChainEnabled();
   // ── 模型任务中途询问确认（DSH ask_user_question → host answerer → RPC 轮询）──
-  // 弹层整块覆盖 composerWrap；scopes 里带 'global' 兜底显示无会话归属的问询。
-  const askRequests = useUserQuestions();
-  const pendingAsk = useMemo(
-    () => pickUserQuestion(askRequests, [session.sessionId ?? "", "global"]),
-    [askRequests, session.sessionId],
-  );
+  // 接入层收归 dasep-component#UserQuestionLayer，本页只声明 scopes；无挂起时组件自己返回 null。
 
   // ── 模型返回链路关键节点埋点 ───────────────────────────────────────────────
   // 只记「状态跃迁」，不追每帧流式输出；与 useChatSession.ts 内部日志互补：那边记事件帧，
@@ -1505,14 +1496,10 @@ export default function Chat({
             // `@`文件路径引用，添加本地路径引用
             onAddFileRef={(ref) => attachments.addPathRef(ref.path, ref.name)}
           />
-          {/* 询问确认弹层：absolute 覆盖整个输入区（composerWrap 是定位基准） */}
-          {pendingAsk !== null && (
-            <QuestionOverlay
-              request={pendingAsk}
-              onAnswer={(answer) => submitUserQuestion(pendingAsk.id, answer)}
-              onSkip={() => skipUserQuestion(pendingAsk.id)}
-            />
-          )}
+          {/* 询问确认弹层：absolute 覆盖整个输入区（composerWrap 是定位基准）。
+              轮询 / 挑选 / 提交 / 跳过均由共用接入层 UserQuestionLayer 负责，
+              'global' 兜底显示无会话归属的问询。 */}
+          <UserQuestionLayer scopes={[session.sessionId ?? "", "global"]} />
           {/* 越权申请审批：同款编号卡、同层覆盖输入区。
               两者同时挂起时审批（fail-closed、120s 超时）优先级更高，层级由 elevated 抬高。 */}
           <PermissionAskBar rpc={rpc} sessionId={session.sessionId} working={session.working} />

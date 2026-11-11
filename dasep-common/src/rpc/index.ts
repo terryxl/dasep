@@ -112,6 +112,28 @@ const READONLY_LAST_SEGMENTS: ReadonlySet<string> = new Set([
   'projections',
 ])
 
+/**
+ * 「后端服务尚未激活」的等待重放（2026-11-11）。
+ *
+ * DSH 的 typert gateway 在某个 Host 服务仍处于 PENDING / LOADING 时，会在**派发到业务方法之前**
+ * 直接拒绝请求，错误形如 `active Service "sessionController" is unavailable`。此时业务方法
+ * 根本没执行 ⇒ 重放是安全的（含写方法），不会重复建会话 / 重复提问。
+ *
+ * 触发场景：DSH 冷启动里 `WorkspaceRegistry` 这类带异步 `Service.init` 的服务要几十秒甚至
+ * 数分钟才 ACTIVE，依赖它的 `SessionController` / `WorkspaceController` / `dasep-workspaces`
+ * 在那之前全是 PENDING；而桌面壳的就绪判据只认「端口监听 + 新 token」，窗口会先于服务打开，
+ * 首屏 `Promise.all([modelCatalog, describeSettings, ...])` 一次性全部失败且不重试 ⇒
+ * 表现为「壳能起来、后端所有接口都访问不了」。
+ *
+ * 只对这一类错误等待重放，其它业务错误立即抛出；总等待约 4 分钟，超时后抛最后一次原始错误
+ * （保留 code / details）。这是前端侧的时序兜底，不替代后端服务真正激活。
+ */
+const SERVICE_UNAVAILABLE_RE = /active Service ".*?" is unavailable/
+const SERVICE_UNAVAILABLE_RETRY_DELAYS_MS = [
+  400, 800, 1_500, 2_500, 4_000, 6_000, 8_000,
+  ...Array.from({ length: 22 }, () => 10_000),
+]
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms)
@@ -126,59 +148,74 @@ export function createDshRpc(
   doFetch?: (input: string | URL, init: RequestInit) => Promise<Response>,
 ): DshRpcCaller {
   const send = doFetch ?? ((input, init) => globalThis.fetch(input, init))
+
+  /** 单次完整调用（含传输层 / 401 重试）；失败时抛原始错误交由外层判定是否等待重放。 */
+  const once = async <T>(endpoint: string, payload: unknown): Promise<T> => {
+    // 与官方 createWebConnectionRpc 相同的路由拼装：route = `/api/<endpoint>` 去掉前导斜杠 → 相对同源路径。
+    const rpcId = newUuid()
+    const message: ClientRequest = { type: 'client-request', rpcId, method: endpoint, payload }
+    const route = `/api/${endpoint}`.slice(1)
+    const init: RequestInit = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(message),
+    }
+    // 传输层自动重试（只读方法）：连接失败 / 502/503/504 按退避序列重放。
+    // 请求体是同一个 JSON 字符串，重放直接复用；只读方法无副作用，重放安全。
+    const readonly = READONLY_LAST_SEGMENTS.has(endpoint.slice(endpoint.lastIndexOf('/') + 1))
+    const maxRetries = readonly ? TRANSPORT_RETRY_DELAYS_MS.length : 0
+    let response: Response | null = null
+    let transportError: unknown = null
+    for (let attempt = 0; ; attempt++) {
+      transportError = null
+      response = null
+      try {
+        response = await send(route, init)
+      } catch (error) {
+        transportError = error
+      }
+      const retriable =
+        transportError !== null ||
+        (response !== null && TRANSPORT_RETRY_STATUSES.has(response.status))
+      if (!retriable || attempt >= maxRetries) break
+      await delay(TRANSPORT_RETRY_DELAYS_MS[attempt])
+    }
+    if (response === null) throw transportError
+    if (response.status === 401) {
+      // 401 发生在鉴权层（业务逻辑尚未执行、无副作用），重放安全；只重试一次。
+      await delay(UNAUTHORIZED_RETRY_DELAY_MS)
+      response = await send(route, init)
+    }
+    if (!response.ok) {
+      throw new Error(`dsh: transport failure for ${endpoint}: HTTP ${String(response.status)}`)
+    }
+    const full = parseResponse(await response.json())
+    if (full.rpcId !== rpcId) {
+      throw new Error(`dsh: rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
+    }
+    if (!full.result.ok) {
+      const error: DshRpcError = new Error(
+        `dsh rpc ${endpoint}: ${full.result.error.message}`,
+      ) as DshRpcError
+      error.code = full.result.error.code
+      error.details = full.result.error.details
+      throw error
+    }
+    return full.result.value as T
+  }
+
   return {
     async call<T>(endpoint: string, payload: unknown = { args: {} }): Promise<T> {
-      // 与官方 createWebConnectionRpc 相同的路由拼装：route = `/api/<endpoint>` 去掉前导斜杠 → 相对同源路径。
-      const rpcId = newUuid()
-      const message: ClientRequest = { type: 'client-request', rpcId, method: endpoint, payload }
-      const route = `/api/${endpoint}`.slice(1)
-      const init: RequestInit = {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(message),
-      }
-      // 传输层自动重试（只读方法）：连接失败 / 502/503/504 按退避序列重放。
-      // 请求体是同一个 JSON 字符串，重放直接复用；只读方法无副作用，重放安全。
-      const readonly = READONLY_LAST_SEGMENTS.has(endpoint.slice(endpoint.lastIndexOf('/') + 1))
-      const maxRetries = readonly ? TRANSPORT_RETRY_DELAYS_MS.length : 0
-      let response: Response | null = null
-      let transportError: unknown = null
-      for (let attempt = 0; ; attempt++) {
-        transportError = null
-        response = null
+      for (let round = 0; ; round++) {
         try {
-          response = await send(route, init)
+          return await once<T>(endpoint, payload)
         } catch (error) {
-          transportError = error
+          const message = error instanceof Error ? error.message : ''
+          if (!SERVICE_UNAVAILABLE_RE.test(message)) throw error
+          if (round >= SERVICE_UNAVAILABLE_RETRY_DELAYS_MS.length) throw error
+          await delay(SERVICE_UNAVAILABLE_RETRY_DELAYS_MS[round])
         }
-        const retriable =
-          transportError !== null ||
-          (response !== null && TRANSPORT_RETRY_STATUSES.has(response.status))
-        if (!retriable || attempt >= maxRetries) break
-        await delay(TRANSPORT_RETRY_DELAYS_MS[attempt])
       }
-      if (response === null) throw transportError
-      if (response.status === 401) {
-        // 401 发生在鉴权层（业务逻辑尚未执行、无副作用），重放安全；只重试一次。
-        await delay(UNAUTHORIZED_RETRY_DELAY_MS)
-        response = await send(route, init)
-      }
-      if (!response.ok) {
-        throw new Error(`dsh: transport failure for ${endpoint}: HTTP ${String(response.status)}`)
-      }
-      const full = parseResponse(await response.json())
-      if (full.rpcId !== rpcId) {
-        throw new Error(`dsh: rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
-      }
-      if (!full.result.ok) {
-        const error: DshRpcError = new Error(
-          `dsh rpc ${endpoint}: ${full.result.error.message}`,
-        ) as DshRpcError
-        error.code = full.result.error.code
-        error.details = full.result.error.details
-        throw error
-      }
-      return full.result.value as T
     },
   }
 }

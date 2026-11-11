@@ -1,18 +1,29 @@
-# dasep: route Remove-Item (and its aliases rm / del / erase / rd / rmdir) to the Recycle Bin.
+# dasep: route every Remove-Item (aliases rm / del / erase / rd / rmdir / ri) to the Recycle Bin.
 #
-# Injected into every pwsh -Command invocation by scripts/patch-shell-trash.mjs, i.e. before
-# ENCODING_PREAMBLE. Redefining the function shadows the cmdlet for the whole session, and
-# PowerShell resolves the aliases to the function too (alias > function > cmdlet).
+# Injected into every shell invocation by scripts/patch-shell-trash.mjs.
 #
-# Deliberate properties:
-#   * NEVER falls back to a permanent delete. If the Recycle Bin move fails, the item stays put
-#     and the caller gets an error - the whole point is that deletion is recoverable.
-#   * UNC paths / network drives are refused: SHFileOperation cannot put them in the Recycle Bin
-#     and would delete them outright.
-#   * Wildcards are expanded by the function itself (-LiteralPath is passed through untouched).
-#   * -WhatIf / -Confirm keep working (SupportsShouldProcess).
-#   * Kept to Windows PowerShell 5.1 syntax: dasep falls back to powershell.exe when pwsh 7 is
-#     not installed, and that fallback must not break.
+# 2026-11-11 架构调整（重要，别改回去）：
+#   旧版在**被沙箱限制的 PowerShell 进程里**直接调
+#   [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(..., SendToRecycleBin)。
+#   实测：workspace-write / read-only 档下该进程持有 WRITE_RESTRICTED 令牌，
+#   对 E:\$RECYCLE.Bin\<SID> 没有写权限 ⇒ SHFileOperation 的 FOF_ALLOWUNDO 失败后
+#   **退化成永久删除**（文件没了、回收站没有 $I 记录）。10-19 的「真实闭环」验证是
+#   直接 spawn 完整权限 powershell.exe，没走 confine，所以一直没暴露这个洞。
+#   read-only 档更狠：PowerShell 强制 ConstrainedLanguage，Add-Type / 非核心 .NET
+#   静态调用直接被禁，旧 preamble 连类型都拿不到。
+#
+#   现在：本函数只做「解析路径 + 校验 + 投递请求」，真正的送回收站动作由
+#   **DSH 主进程**（完整权限、FullLanguage）里的 dasep-trash-worker 代做：
+#       $env:TEMP/dasep-trash-queue/<id>.request  →  worker 读原路径、调 VB 回收站 API
+#       $env:TEMP/dasep-trash-queue/<id>.done     →  'ok' / 'err:...'
+#   confine 时 runner 会把 $env:TEMP 指到私有 temp 子目录，worker 会扫描 tmpdir 下
+#   一层子目录找到它；非 confine 时队列就在 tmpdir 根下。两侧都覆盖。
+#
+#   **fail-closed**：worker 没起来 / 超时 / 返回 err ⇒ 报错，文件原样保留，绝不真删。
+#   本文件里出现的任何删除动作都不许回落成 Remove-Item 原生 cmdlet。
+#
+# 只用 cmdlet 与核心语言结构（ConstrainedLanguage 下也成立），不依赖 Add-Type / COM /
+# 非核心 .NET 静态调用。兼容 Windows PowerShell 5.1 与 pwsh 7。
 function Remove-Item {
 	[CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
 	param(
@@ -26,18 +37,10 @@ function Remove-Item {
 		[string[]] $Include,
 		[string[]] $Exclude
 	)
-	begin {
-		# Fresh `powershell.exe -NoProfile -NonInteractive` does NOT auto-load Microsoft.VisualBasic
-		# (verified 2026-10-19 by spawning the patched argv as a real child process); load it lazily.
-		if (-not ('Microsoft.VisualBasic.FileIO.FileSystem' -as [type])) {
-			Add-Type -AssemblyName 'Microsoft.VisualBasic'
-		}
-		$dasepPaths = New-Object System.Collections.ArrayList
-		$dasepLits = New-Object System.Collections.ArrayList
-	}
+	begin { $dasepJobs = @() }
 	process {
-		foreach ($dasepX in @($Path)) { if ($null -ne $dasepX) { [void]$dasepPaths.Add($dasepX) } }
-		foreach ($dasepX in @($LiteralPath)) { if ($null -ne $dasepX) { [void]$dasepLits.Add($dasepX) } }
+		foreach ($dasepX in @($Path)) { if ($null -ne $dasepX) { $dasepJobs += ,@([string]$dasepX, $false) } }
+		foreach ($dasepX in @($LiteralPath)) { if ($null -ne $dasepX) { $dasepJobs += ,@([string]$dasepX, $true) } }
 	}
 	end {
 		if ($Include -or $Exclude) {
@@ -45,76 +48,51 @@ function Remove-Item {
 			return
 		}
 
-		$dasepWork = New-Object System.Collections.ArrayList
-		foreach ($dasepX in $dasepPaths) { [void]$dasepWork.Add(@($dasepX, $false)) }
-		foreach ($dasepX in $dasepLits) { [void]$dasepWork.Add(@($dasepX, $true)) }
-
-		# -Filter only ever applies to a container; expand it here so the container itself is never the target.
+		# -Filter 只作用于容器；在这里展开，容器本身永不作为删除目标。
 		if ($Filter) {
-			$dasepFiltered = New-Object System.Collections.ArrayList
-			foreach ($dasepE in $dasepWork) {
+			$dasepFiltered = @()
+			foreach ($dasepE in $dasepJobs) {
 				$dasepT = [string]$dasepE[0]
-				if (-not (Test-Path -LiteralPath $dasepT -PathType Container)) {
-					[void]$dasepFiltered.Add($dasepE)
-					continue
-				}
+				if (-not (Test-Path -LiteralPath $dasepT -PathType Container)) { $dasepFiltered += ,$dasepE; continue }
 				$dasepKids = @(Get-ChildItem -LiteralPath $dasepT -Filter $Filter -Force -Recurse:$Recurse -ErrorAction SilentlyContinue)
-				if ($dasepKids.Count -eq 0) {
-					Write-Error "dasep trash: no items matching '$Filter' under '$dasepT'."
-					continue
-				}
-				foreach ($dasepK in $dasepKids) { [void]$dasepFiltered.Add(@($dasepK.FullName, $true)) }
+				if ($dasepKids.Count -eq 0) { Write-Error "dasep trash: no items matching '$Filter' under '$dasepT'."; continue }
+				foreach ($dasepK in $dasepKids) { $dasepFiltered += ,@($dasepK.FullName, $true) }
 			}
-			$dasepWork = $dasepFiltered
+			$dasepJobs = $dasepFiltered
 		}
 
-		foreach ($dasepE in $dasepWork) {
-			$dasepRaw = $dasepE[0]
+		$dasepQueue = Join-Path $env:TEMP 'dasep-trash-queue'
+		try {
+			if (-not (Test-Path -LiteralPath $dasepQueue)) { New-Item -ItemType Directory -Path $dasepQueue -Force | Out-Null }
+		} catch {
+			Write-Error "dasep trash: cannot create queue directory '$dasepQueue'; nothing was deleted. $_"
+			return
+		}
+
+		foreach ($dasepE in $dasepJobs) {
+			$dasepRaw = [string]$dasepE[0]
 			$dasepLiteral = [bool]$dasepE[1]
 			$dasepTargets = @()
 
-			if ($dasepRaw -is [System.IO.FileSystemInfo]) {
-				$dasepTargets = @($dasepRaw.FullName)
+			if ((-not $dasepLiteral) -and ($dasepRaw -match '[*?\[]')) {
+				$dasepTargets = @(Resolve-Path -Path $dasepRaw -ErrorAction SilentlyContinue | ForEach-Object { $_.ProviderPath })
+				if ($dasepTargets.Count -eq 0) { Write-Error "Cannot find path '$dasepRaw' because it does not exist."; continue }
 			}
-			else {
-				$dasepText = [string]$dasepRaw
-				if ((-not $dasepLiteral) -and ($dasepText -match '[*?\[]')) {
-					$dasepTargets = @(Resolve-Path -Path $dasepText -ErrorAction SilentlyContinue | ForEach-Object { $_.ProviderPath })
-					if ($dasepTargets.Count -eq 0) {
-						Write-Error "Cannot find path '$dasepText' because it does not exist."
-						continue
-					}
-				}
-				else {
-					$dasepTargets = @($dasepText)
-				}
-			}
+			else { $dasepTargets = @($dasepRaw) }
 
 			foreach ($dasepT in $dasepTargets) {
-				$dasepFull = [string]$dasepT
-				if (-not [System.IO.Path]::IsPathRooted($dasepFull)) {
-					$dasepFull = Join-Path -Path (Get-Location).ProviderPath -ChildPath $dasepFull
-				}
-				$dasepFull = [System.IO.Path]::GetFullPath($dasepFull)
+				$dasepResolved = @(Resolve-Path -LiteralPath $dasepT -ErrorAction SilentlyContinue)
+				if ($dasepResolved.Count -eq 0) { Write-Error "Cannot find path '$dasepT' because it does not exist."; continue }
+				$dasepFull = [string]$dasepResolved[0].ProviderPath
 
-				$dasepRoot = [System.IO.Path]::GetPathRoot($dasepFull)
-				$dasepNetwork = $false
-				if ($dasepRoot.Length -ge 2 -and $dasepRoot.Substring(0, 2) -eq '\\') {
-					$dasepNetwork = $true
-				}
-				else {
-					try {
-						if ([System.IO.DriveInfo]::new($dasepRoot).DriveType -eq [System.IO.DriveType]::Network) { $dasepNetwork = $true }
-					}
-					catch {}
-				}
-				if ($dasepNetwork) {
-					Write-Error "dasep trash: '$dasepFull' is on a network location. The Recycle Bin cannot hold it, and permanently deleting it is not allowed - nothing was deleted."
+				# UNC / 网络盘：SHFileOperation 会永久删除，直接拒绝。
+				if ($dasepFull -match '^\\\\') {
+					Write-Error "dasep trash: '$dasepFull' is on a network location; the Recycle Bin cannot hold it - nothing was deleted."
 					continue
 				}
-
-				if (-not (Test-Path -LiteralPath $dasepFull)) {
-					Write-Error "Cannot find path '$dasepFull' because it does not exist."
+				$dasepDrive = Get-PSDrive -Name ($dasepFull.Substring(0, 1)) -PSProvider FileSystem -ErrorAction SilentlyContinue
+				if ($null -ne $dasepDrive -and $dasepDrive.DisplayRoot) {
+					Write-Error "dasep trash: '$dasepFull' is on a mapped network drive; nothing was deleted."
 					continue
 				}
 
@@ -122,70 +100,49 @@ function Remove-Item {
 				if ($dasepIsDir -and (-not $Recurse)) {
 					$dasepChild = @(Get-ChildItem -LiteralPath $dasepFull -Force -ErrorAction SilentlyContinue)
 					if ($dasepChild.Count -gt 0) {
-						Write-Error "The item at '$dasepFull' has children and the Recurse parameter was not specified. If you continue, all children will be removed with the item."
+						Write-Error "The item at '$dasepFull' has children and the Recurse parameter was not specified."
 						continue
 					}
 				}
-
 				if (-not $PSCmdlet.ShouldProcess($dasepFull, 'Move to Recycle Bin')) { continue }
 
+				$dasepId = "$PID-$(Get-Random)"
+				$dasepReq = Join-Path $dasepQueue "$dasepId.request"
+				$dasepDone = Join-Path $dasepQueue "$dasepId.done"
 				try {
-					if ($dasepIsDir) {
-						[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($dasepFull, 'OnlyErrorDialogs', 'SendToRecycleBin')
-					}
-					else {
-						[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($dasepFull, 'OnlyErrorDialogs', 'SendToRecycleBin')
-					}
-					Write-Verbose "dasep trash: moved '$dasepFull' to the Recycle Bin"
+					Set-Content -LiteralPath $dasepReq -Value $dasepFull -Encoding UTF8 -ErrorAction Stop
+				} catch {
+					Write-Error "dasep trash: cannot submit delete request for '$dasepFull'; nothing was deleted. $_"
+					continue
 				}
-				catch {
-					# 2026-10-19 实测：`FileSystem::DeleteFile/DeleteDirectory` 在部分卷（本机 E:）
-					# 会**回收成功却仍抛 `无法找到指定文件`**（C: 卷不抛）。所以异常不能当作成败判据 ——
-					# 以「原路径是否还在」为准，再回查该卷回收站的 `$I` 记录确认确实进了站。
-					if (Test-Path -LiteralPath $dasepFull) {
-						Write-Error ("dasep trash: failed to move '$dasepFull' to the Recycle Bin; nothing was deleted. " + $_.Exception.Message)
-						continue
-					}
-					$dasepBin = Join-Path -Path ([System.IO.Path]::GetPathRoot($dasepFull)) -ChildPath '$Recycle.Bin'
-					$dasepFound = $false
-					if (Test-Path -LiteralPath $dasepBin) {
-						$dasepNeedle = $dasepFull.ToLowerInvariant()
-						$dasepSince = (Get-Date).AddSeconds(-120)
-						foreach ($dasepInfo in @(Get-ChildItem -LiteralPath $dasepBin -Recurse -Force -File -Filter '$I*' -ErrorAction SilentlyContinue)) {
-							if ($dasepInfo.LastWriteTime -lt $dasepSince) { continue }
-							try {
-								$dasepBytes = [System.IO.File]::ReadAllBytes($dasepInfo.FullName)
-								if ($dasepBytes.Length -le 28) { continue }
-								$dasepText = [System.Text.Encoding]::Unicode.GetString($dasepBytes, 28, $dasepBytes.Length - 28)
-								if ($dasepText.ToLowerInvariant().Contains($dasepNeedle)) { $dasepFound = $true; break }
-							}
-							catch {}
-						}
-					}
-					if ($dasepFound) {
-						Write-Verbose "dasep trash: moved '$dasepFull' to the Recycle Bin (the API reported an error after the move; verified by the Recycle Bin record)"
-					}
-					else {
-						Write-Error ("dasep trash: '$dasepFull' is gone but no matching Recycle Bin record was found - treat it as NOT recoverable. Raw error: " + $_.Exception.Message)
-					}
+
+				$dasepAnswered = $false
+				for ($dasepI = 0; $dasepI -lt 120; $dasepI++) {
+					if (Test-Path -LiteralPath $dasepDone) { $dasepAnswered = $true; break }
+					Start-Sleep -Milliseconds 50
 				}
+				if (-not $dasepAnswered) {
+					Write-Error "dasep trash: host worker did not respond for '$dasepFull'; nothing was deleted (fail-closed)."
+					continue
+				}
+				$dasepResult = (Get-Content -LiteralPath $dasepDone -Raw -ErrorAction SilentlyContinue)
+				if ($null -eq $dasepResult) { $dasepResult = '' }
+				$dasepResult = $dasepResult.Trim()
+				if ($dasepResult -ne 'ok') {
+					Write-Error "dasep trash: could not move '$dasepFull' to the Recycle Bin: $dasepResult"
+					continue
+				}
+				Write-Verbose "dasep trash: '$dasepFull' moved to the Recycle Bin by host worker"
 			}
 		}
 	}
 }
 
-# ── 诊断探针（2026-10-19，排障用，验证后可删）─────────────────────────────────
-# 证明「这段 preamble 文本真的在被 spawn 出来的 pwsh 里执行了」。
-# 现象回放：磁盘上的 vendor lib 已注入本 preamble、DSH 进程晚于补丁启动，但用户实测
-# 删除仍直删且无任何报错 —— 唯一解释是「执行的 -Command 里没有这段文本」。
-# 双端探针：JS 侧（patch-shell-trash.mjs 注入 argv() 的 trash-argv.log）+ 本 PS 侧
-# （trash-ps.log）。DASEP_TRASH_TRACE=1 时各追加一行；两者齐有且删除仍直删 ⇒ 问题在
-# preamble 内部（VB/回收站）；JS 有 PS 无 ⇒ -Command 文本没进 pwsh；JS 无 ⇒ argv() 没走补丁。
-if ($env:DASEP_TRASH_TRACE -eq '1') {
-	try {
-		[System.IO.File]::AppendAllText(
-			"$env:USERPROFILE\.dasep\logs\trash-ps.log",
-			"$(Get-Date -Format o) preamble-executed pid=$PID$([Environment]::NewLine)"
-		)
-	} catch {}
-}
+# 无条件自证日志：不依赖 DASEP_TRASH_TRACE（spawnSpec 只给 3 个环境变量，探针开关
+# 传不进子进程 ⇒ 旧版日志永远为空，害得排障时误判「preamble 没执行」）。
+# 写到 TEMP 队列目录而不是 ~/.dasep —— 受限令牌对后者没有写权限。
+# host worker 会把它转发到 ~/.dasep/logs/trash-ps.log。
+try {
+	$dasepProbeLog = Join-Path (Join-Path $env:TEMP 'dasep-trash-queue') 'preamble.log'
+	Add-Content -LiteralPath $dasepProbeLog -Value "$(Get-Date -Format o) preamble pid=$PID lang=$($ExecutionContext.SessionState.LanguageMode)" -Encoding UTF8 -ErrorAction SilentlyContinue
+} catch {}

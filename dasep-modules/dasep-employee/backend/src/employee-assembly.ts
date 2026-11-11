@@ -58,7 +58,7 @@
  */
 
 import { employeeDenyTools, effectiveEmployeeTools, narrowestSandboxMode, normalizeCapabilityAllowlist, SKILL_TOOL_NAME, buildEmployeePromptSections, DEFAULT_EMPLOYEE_CAPABILITIES, type EmployeePromptSkill } from './domain/index.ts'
-import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode, logCatch, parseAssistantMessageEvent, mergeModelRequests, type MessageModelRequest } from '@dasep-ai/common'
+import { getDefaultLogger, getSandboxMode, loadPermissionMatrix, setSandboxMode, logCatch, parseAssistantMessageEvent, mergeModelRequests, keepBaseInteractionTools, type MessageModelRequest } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 // P1-1：群聊聊天室入库上限参数化（现读配置，与模块后端 index.ts 装配同款）。
@@ -761,7 +761,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     if (tools === undefined || typeof tools.schemas !== 'function') return []
     const names = tools.schemas(agent).map((s) => s.name)
     // P2/S30：deny 结果上做减法保住协作工具（keepCollabTools，契约真源在 dasep-employee 模块）。
-    return keepCollabTools(employeeDenyTools(names, effectiveAllow(cap))).filter((n) => n !== RUN_CODE_NAME)
+    // 2026-11-11：再保住基础交互工具（ask_user_question / present，契约真源在 dasep-common）。
+    // 这两条是「跟人对话」的通道，与本地操作权限正交 —— 不豁免则存量员工（白名单里没勾）
+    // 在单聊 / 群聊 / 任务会话里拿不到提问工具，前端问询面板永远弹不出来。
+    return keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))).filter((n) => n !== RUN_CODE_NAME)
   }
 
   /**
@@ -1118,8 +1121,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             const lookup = await lookupEmployeeCapability(sessionId)
             const cap = lookup.kind === 'employee' ? lookup.cap : undefined
             // ② wire tools 过滤（P2/S30 三分支）：
-            //    员工会话 → 白名单裁剪但协作工具常驻（employeeDenyTools 第三参豁免）；
-            //    降级（查库失败且无缓存）→ 收窄到「新建员工默认 8 个工具」∪ 协作工具；
+            //    员工会话 → 白名单裁剪，但协作工具 + 基础交互工具常驻（deny 结果上做减法）；
+            //    降级（查库失败且无缓存）→ 收窄到「新建员工默认能力」∪ 上述两类常驻工具；
             //    非员工会话 → 协作工具是员工专属面，从 wire 摘除（幻觉调用由 execute 内身份校验兜底）。
             if (Array.isArray(result.tools)) {
               if (cap !== undefined) {
@@ -1128,7 +1131,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                   .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
                 // P2/S30：deny 结果减法保协作工具（能力裁剪与协作必需面在调用侧合成）。
                 // 能力集 = 本地白名单 ∪ 已选技能的工具 ∪ `skill` 入口（技能按员工配置才给）。
-                const deny = new Set(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap))))
+                // 2026-11-11：基础交互工具（问询 / 展示）同样常驻，见 denyFor 的说明。
+                const deny = new Set(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))))
                 // P4/S33：team_form 是 Lead 专属 —— 非 Lead 员工会话从 wire 摘除
                 // （execute 内还有一层身份校验兜底，两层都不依赖对方）。
                 if (cap.employee.kind !== 'lead') {
@@ -1146,7 +1150,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 const names = (result.tools as { name?: unknown }[])
                   .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
                   .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
-                const deny = new Set(keepCollabTools(employeeDenyTools(names, DEFAULT_EMPLOYEE_CAPABILITIES)))
+                const deny = new Set(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, DEFAULT_EMPLOYEE_CAPABILITIES))))
                 for (const n of EMPLOYEE_LEAD_TOOL_IDS) deny.add(n)
                 if (deny.size > 0) {
                   result.tools = (result.tools as { name?: unknown }[]).filter(

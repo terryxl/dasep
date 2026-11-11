@@ -8,9 +8,10 @@
  * （纯逻辑，契约层）；本文件只负责取数 + React 状态 + 按 provider 分组。
  */
 import { useEffect, useState } from 'react'
-import { buildConfiguredLlmOptions } from '@domain/index'
+import { buildConfiguredLlmOptions, parseEmployeeModuleSettings } from '@domain/index'
 import { type ConfiguredLlmOption, type EmployeeDetail, type ModelCatalogGroupsWire, type SettingsDescribeWire, type TeamDetail } from '@domain/index'
 import { createDshRpc } from '@dasep-ai/common'
+import { createRpcClient } from '@dasep-ai/component'
 import type { useEmployeeRpc } from './services/employee.rpc'
 
 /** 员工 RPC 调用器类型（拆分组件统一用它标注 props，避免各自重复推导）。 */
@@ -263,4 +264,31 @@ export function useGroupedModelOptions(): ModelOptionGroup[] {
     else byProvider.set(option.provider, [option])
   }
   return [...byProvider].map(([provider, list]) => ({ provider, options: list }))
+}
+
+/**
+ * 「允许管家代批」开关（设置 · 数字员工 · 容错与审批）。
+ *
+ * 真源 = config.yml 顶层 `employeeModule.fault.leadProxyEnabled`，与后端
+ * `employee-approvals.ts#decide` 读的是同一份配置。前端**只**拿它给群聊授权弹层加提示，
+ * 不在这里复制「哪些能代批」的策略判定（那是后端 policyOf 的职责，复制必漂移）。
+ *
+ * 读失败回落 false（fail-closed）：按「一律等真人」展示，不误导用户以为管家会接手。
+ * 设置改完后重新进入群聊即生效；页面常驻时由后端的代批结果（pending 消失）驱动弹层关闭。
+ */
+export function useLeadProxyEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false)
+  useEffect(() => {
+    let alive = true
+    const client = createRpcClient()
+    void client.getDesktopConfig()
+      .then((cfg) => {
+        if (!alive) return
+        const parsed = parseEmployeeModuleSettings((cfg as Record<string, unknown>).employeeModule)
+        setEnabled(parsed.fault.leadProxyEnabled === true)
+      })
+      .catch(() => { if (alive) setEnabled(false) })
+    return () => { alive = false }
+  }, [])
+  return enabled
 }

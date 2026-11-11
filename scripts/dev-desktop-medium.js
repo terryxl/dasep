@@ -18,7 +18,8 @@
  *
  * 用法：由 `scripts/dev-all.js` 调用；也可单独 `node scripts/dev-desktop-medium.js`。
  */
-import { spawn } from 'node:child_process'
+import { execSync, spawn } from 'node:child_process'
+import net from 'node:net'
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +31,8 @@ const TAURI_DIR = join(DESKTOP_DIR, 'src-tauri')
 const TARGET_DEBUG = join(TAURI_DIR, 'target', 'debug')
 const MEDIUM_DIR = join(DESKTOP_DIR, '.devbuild')
 const BINARIES = ['dasep-desktop.exe', 'dasep-open-helper.exe']
+/** Vite 端口：与 tauri.conf.json 的 devUrl / vite.config.ts 的 strictPort 保持一致。 */
+const VITE_PORT = 1420
 
 /** cargo 不在 PATH 时的兜底路径（本机实测位置）。 */
 const CARGO_BIN_DIR = 'C:\\Program Files\\Rust stable MSVC 1.99\\bin'
@@ -130,24 +133,130 @@ function run(command, args, options) {
   })
 }
 
+/**
+ * 某个端口上是否有进程在监听。
+ *
+ * ⚠️ 不能用 `netstat -ano` 解析：本机实测 Vite 只绑定 `[::1]:1420`（IPv6 回环），
+ * netstat 的启动输出里**根本不出现这一行**（Get-NetTCPConnection 才看得到），
+ * 于是「端口被占用」被判成「空闲」，Vite 二次启动报 EADDRINUSE。改为真连一次。
+ */
+function isListening(port) {
+  const tryHost = (host) =>
+    new Promise((resolve) => {
+      const socket = net.connect({ host, port })
+      const done = (value) => {
+        socket.removeAllListeners()
+        socket.destroy()
+        resolve(value)
+      }
+      socket.setTimeout(800)
+      socket.once('connect', () => done(true))
+      socket.once('timeout', () => done(false))
+      socket.once('error', () => done(false))
+    })
+  return (async () => (await tryHost('127.0.0.1')) || (await tryHost('::1')))()
+}
+
+/** 取监听该端口的 pid（走 Get-NetTCPConnection，netstat 看不到 IPv6 回环监听）。 */
+function findPidOnPort(port) {
+  const psCommand =
+    `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue ` +
+    '| Select-Object -First 1 -ExpandProperty OwningProcess'
+  try {
+    const out = execSync(
+      `powershell -NoProfile -NonInteractive -Command "${psCommand}"`,
+      { encoding: 'utf8', windowsHide: true },
+    ).trim()
+    const pid = Number(out.split(/\s+/).pop())
+    return Number.isFinite(pid) && pid > 0 ? pid : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 保证 1420 空闲再起 Vite。
+ *
+ * 为什么必须有这一步：Vite 配了 strictPort，1420 被上一轮残留的 Vite 占着时会直接
+ * `EADDRINUSE → [ELIFECYCLE] Command failed with exit code 1`，而 dev-all 把这段
+ * 子进程失败当成整体启动失败（用户看到的就是「起不来」，但端口上其实还跑着一个旧前端）。
+ * 这里只清理**占用该端口的进程**，并把结果打出来，避免静默踩坑。
+ */
+async function ensurePortFree(port) {
+  if ((await isListening(port)) === false) return true
+  const pid = findPidOnPort(port)
+  log(`端口 ${port} 已被占用${pid === null ? '' : `（pid=${pid}，多半是上一轮残留的 Vite）`}，先结束它…`)
+  if (pid !== null) {
+    try {
+      execSync(`taskkill /F /PID ${pid} /T`, { stdio: 'ignore', windowsHide: true })
+    } catch (error) {
+      log(`结束 pid=${pid} 失败：${error.message}`)
+    }
+  }
+  for (let i = 0; i < 25; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    if ((await isListening(port)) === false) {
+      log(`端口 ${port} 已释放`)
+      return true
+    }
+  }
+  log(`端口 ${port} 仍被占用，Vite 无法启动`)
+  return false
+}
+
+/** 等 Vite 真正开始监听（超过时限说明它已经挂了，不该继续起壳）。 */
+async function waitPortListening(port, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await isListening(port)) return true
+    await new Promise((resolve) => setTimeout(resolve, 300))
+  }
+  return false
+}
+
 async function main() {
   // 1) Vite（前端 HMR）—— tauri dev 原本会代跑 beforeDevCommand，这里自己起。
+  //    先确认 1420 空闲：strictPort 下被残留 Vite 占住会 EADDRINUSE → 整链「起不来」。
+  if ((await ensurePortFree(VITE_PORT)) === false) {
+    process.exit(1)
+  }
   log('启动 Vite（pnpm dev:web）…')
   const vite = spawn('pnpm', ['--dir', DESKTOP_DIR, 'dev:web'], { stdio: 'inherit', shell: true })
-
-  let app = null
-  let shuttingDown = false
-  const stopAll = () => {
-    if (shuttingDown) return
-    shuttingDown = true
-    if (app !== null && app.exitCode === null) {
-      try {
-        app.kill()
-      } catch {}
-    }
+  // Vite 起不来就没有前端可加载，继续起壳只会得到一个白/空窗口，直接判失败。
+  if ((await waitPortListening(VITE_PORT)) === false) {
+    log(`Vite 未能在 ${VITE_PORT} 上监听（多半是启动报错，见上方输出），不启动桌面壳`)
     try {
       vite.kill()
     } catch {}
+    process.exit(1)
+  }
+
+  let app = null
+  let shuttingDown = false
+  /**
+   * 结束一个子进程及其整棵进程树。
+   *
+   * ⚠️ 不能只用 `.kill()`：Vite 是以 `shell: true` 起的（`pnpm` → cmd → node vite.js），
+   * `.kill()` 只杀掉 cmd 包装层，孙进程 `vite.js` 继续活着并占着 1420 —— 下次启动就
+   * always「端口已被占用」+「旧 exe 被锁 EPERM」。所以统一走 `taskkill /T`。
+   */
+  const killTree = (child) => {
+    if (child === null || child.exitCode !== null || child.pid === undefined) return
+    if (process.platform === 'win32') {
+      try {
+        execSync(`taskkill /F /T /PID ${child.pid}`, { stdio: 'ignore', windowsHide: true })
+      } catch {}
+      return
+    }
+    try {
+      child.kill()
+    } catch {}
+  }
+  const stopAll = () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    killTree(app)
+    killTree(vite)
   }
   process.on('SIGINT', () => {
     stopAll()

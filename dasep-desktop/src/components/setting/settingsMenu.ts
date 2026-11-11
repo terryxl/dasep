@@ -40,7 +40,7 @@ export const settingsMenu: SettingMenuItem[] = [
     // /openapi 从菜单消失、6 个工具不注册、本页也不显示。
     command: "openapi-forge",
     label: "契约生成",
-    subtitle: "openapi-forge · 采集参数与安全开关",
+    subtitle: "openapi-forge · 采集参数与安全开关，根据Swigger、业务系统等生成MCP OpenAPI文档",
     icon: "bolt",
   },
   { id: "preference", name: "setting-preference", label: "我的偏好", subtitle: "我的偏好配置（JSON 编辑）", icon: "user" },

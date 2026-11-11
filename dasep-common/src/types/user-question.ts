@@ -14,7 +14,7 @@
  * 与 `approval-store` 是两套东西：那个只回 `allowed-once | rejected`（授权），
  * 这个回的是结构化选项答案（多选 / 自定义文本 / 跳过），别混用。
  *
- * ⚠️ 本文件只有类型与常量（零 runtime 依赖），前端一律 `import type`，不要值导入
+ * ⚠️ 本文件只有类型、常量与纯函数（零 runtime 依赖），前端一律 `import type`，不要值导入
  * `@dasep-ai/common`（其 dist 含 node 内置模块，会把 Vite 打包带崩）。
  */
 
@@ -93,3 +93,32 @@ export const USER_QUESTION_TIMEOUT_MS = 5 * 60_000
 
 /** 无 UI 会话（数字员工后台任务）给 30 分钟，人需要时间发现。 */
 export const USER_QUESTION_HEADLESS_TIMEOUT_MS = 30 * 60_000
+
+/**
+ * 「基础交互工具」——所有会话（主聊天 / 数字员工单聊·群聊·任务会话）都应常驻的工具名。
+ *
+ * ## 为什么不受员工 `capabilityAllowlist` 裁剪
+ *
+ * 员工能力白名单管的是**本地操作权限**（读/写/命令/网络，fail-closed 见
+ * `dasep-employee/backend/src/domain/capabilities.ts`）；提问与结果展示是「跟人对话」的
+ * 通道，不是本地副作用。不给 = 员工在单聊 / 群聊里永远无法向用户确认选择，面板也就永远
+ * 不会弹。二者是正交的两条轴，故与 `keepCollabTools` 同款，在调用侧对 deny 集合做减法。
+ *
+ * ## 真源口径
+ *
+ * 名字以这份契约为准：profile 顶层 insert（`tool-ask-user` / `present`）、壳的
+ * `LIGHT_TOOL_IDS` 交互组、员工装配的 keep 减法、能力下拉里的交互项，都按同一组名字。
+ * ⚠️ 前端禁止**值导入** `@dasep-ai/common`（其 dist 含 node 内置模块，会把 Vite 打包带崩），
+ * 故 UI 侧清单仍本地列名字；后端 / 装配侧一律从这里取，不另写字符串。
+ */
+export const BASE_INTERACTION_TOOL_IDS = ['ask_user_question', 'present'] as const
+
+const BASE_INTERACTION_TOOL_SET: ReadonlySet<string> = new Set<string>(BASE_INTERACTION_TOOL_IDS)
+
+/**
+ * deny 减法助手：从 `employeeDenyTools` 的结果里保住基础交互工具。
+ * 纯函数、零依赖，供员工装配（以及任何后续做能力裁剪的调用方）共用。
+ */
+export function keepBaseInteractionTools(deny: readonly string[]): string[] {
+    return deny.filter((n) => !BASE_INTERACTION_TOOL_SET.has(n))
+}

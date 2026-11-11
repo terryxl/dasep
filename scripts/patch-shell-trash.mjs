@@ -39,6 +39,114 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MARKER = '/* dasep: shell delete -> recycle bin (see scripts/patch-shell-trash.mjs) */'
 
 /**
+ * 2026-11-11 架构调整：把「送回收站」从受限 shell 进程搬到 DSH 主进程。
+ *
+ * 旧版 preamble 在被 confine 的 PowerShell 里直接调 VB 的 SendToRecycleBin。但
+ * workspace-write / read-only 档下该进程持有 WRITE_RESTRICTED 令牌，对
+ * `<卷>:\$RECYCLE.Bin\<SID>` 没有写权限 ⇒ FOF_ALLOWUNDO 失败后**退化成永久删除**。
+ * read-only 档还强制 ConstrainedLanguage，Add-Type / 非核心 .NET 静态调用直接被禁。
+ * 10-19 的「真实闭环」验证是直接 spawn 完整权限 powershell.exe，没走 confine，
+ * 所以这个洞一直没暴露 —— 用户实测「删了但回收站里没有」。
+ *
+ * 现在 preamble 只解析路径并把请求写到 `$env:TEMP/dasep-trash-queue/<id>.request`，
+ * 由下面这段注入到 **DSH 主进程**（完整权限、FullLanguage）的 worker 代送回收站，
+ * 完成后写 `<id>.done`。preamble 轮询 .done，超时/失败即报错且文件保留（fail-closed）。
+ * confine 时 runner 把 TEMP 指到私有 temp 子目录，worker 用「启动时全量发现一次 + 之后只
+ * 探测新增子目录」找到它（v3；旧版每 200ms 全盘扫描，会把 DSH 事件循环堵死，见 WORKER_BODY）。
+ */
+const WORKER_BEGIN = '/* dasep-trash-worker v3 (see scripts/patch-shell-trash.mjs) */'
+const WORKER_END = '/* end dasep-trash-worker */'
+const WORKER_BODY = [
+  '(() => {',
+  '  if (globalThis.__dasepTrashWorkerStarted) return;',
+  '  globalThis.__dasepTrashWorkerStarted = true;',
+  '  const fs = process.getBuiltinModule("node:fs");',
+  '  const path = process.getBuiltinModule("node:path");',
+  '  const os = process.getBuiltinModule("node:os");',
+  '  const cp = process.getBuiltinModule("node:child_process");',
+  '  const tmp = os.tmpdir();',
+  '  const QUEUE = "dasep-trash-queue";',
+  '  const logDir = path.join(os.homedir(), ".dasep", "logs");',
+  '  const globalQueue = path.join(tmp, QUEUE);',
+  '  // v3 (2026-11-11): 旧版 queueDirs() 把 tmp 下每一个一级子目录都拼成候选队列，',
+  '  // tick 每 200ms 对全部候选同步 readdirSync。本机 4395 个子目录 -> 单拍约 1.9s，',
+  '  // CPU profile 96% 落在 readdir native => 事件循环被独占，cordis Service.init /',
+  '  // gateway 派发拿不到调度（sessionController unavailable / RPC 全挂 / 每实例满载一核）。',
+  '  // existsSync、statSync 逐个探测同样是 1.9s —— 换 API 没用，必须减少探测对象。',
+  '  // 现在：启动时全量发现一次（一次性成本），之后每 2s 只探测「新出现」的子目录；',
+  '  // tick 只遍历确实存在的队列目录（通常就全局那 1 个）。confine 私有 temp 每次 shell',
+  '  // 会话新建，<=2s 被发现，远小于 preamble 的 6s 等待上限。',
+  '  const known = new Set();',
+  '  const seen = new Set();',
+  '  let discoveredAt = 0;',
+  '  const probe = (dir) => { try { if (fs.existsSync(dir)) known.add(dir); } catch {} };',
+  '  const discover = () => {',
+  '    discoveredAt = Date.now();',
+  '    probe(globalQueue);',
+  '    let entries = [];',
+  '    try { entries = fs.readdirSync(tmp, { withFileTypes: true }); } catch { return; }',
+  '    for (const e of entries) {',
+  '      if (!e.isDirectory() || seen.has(e.name)) continue;',
+  '      seen.add(e.name);',
+  '      probe(path.join(tmp, e.name, QUEUE));',
+  '    }',
+  '    for (const d of known) { try { if (!fs.existsSync(d)) known.delete(d); } catch { known.delete(d); } }',
+  '  };',
+  '  const q = (s) => "\x27" + String(s).replace(/\x27/g, "\x27\x27") + "\x27";',
+  '  const ps = (p) => "$ErrorActionPreference=\x27Stop\x27; Add-Type -AssemblyName \x27Microsoft.VisualBasic\x27; $dasepP=" + q(p) + "; if (Test-Path -LiteralPath $dasepP -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($dasepP,\x27OnlyErrorDialogs\x27,\x27SendToRecycleBin\x27) } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($dasepP,\x27OnlyErrorDialogs\x27,\x27SendToRecycleBin\x27) }";',
+  '  const settle = (dir, id, text) => { try { fs.writeFileSync(path.join(dir, id + ".done"), text, "utf8"); } catch {} };',
+  '  const tick = () => {',
+  '    const now = Date.now();',
+  '    if (now - discoveredAt >= 2000) discover();',
+  '    for (const dir of known) {',
+  '      let names = [];',
+  '      try { names = fs.readdirSync(dir); } catch { continue; }',
+  '      for (const n of names) {',
+  '        const full = path.join(dir, n);',
+  '        if (n.endsWith(".request")) {',
+  '          const id = n.slice(0, -8);',
+  '          if (fs.existsSync(path.join(dir, id + ".lock")) || fs.existsSync(path.join(dir, id + ".done"))) continue;',
+  '          try { if (now - fs.statSync(full).mtimeMs > 30000) { fs.rmSync(full, { force: true }); continue; } } catch { continue; }',
+  '          let target = "";',
+  '          try { target = fs.readFileSync(full, "utf8").replace(/^\uFEFF/, "").trim(); } catch { continue; }',
+  '          if (target === "") { settle(dir, id, "err:empty path"); continue; }',
+  '          try { fs.writeFileSync(path.join(dir, id + ".lock"), "1"); } catch { continue; }',
+  '          const child = cp.spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", ps(target)], { windowsHide: true, stdio: "ignore" });',
+  '          child.on("error", (e) => settle(dir, id, "err:spawn " + e.message));',
+  '          child.on("close", () => settle(dir, id, fs.existsSync(target) ? "err:Recycle Bin move failed; item still in place" : "ok"));',
+  '        }',
+  '        try {',
+  '          if (now - fs.statSync(full).mtimeMs > 10000 && (n.endsWith(".done") || n.endsWith(".lock") || n.endsWith(".request"))) fs.rmSync(full, { force: true });',
+  '        } catch {}',
+  '      }',
+  '      const probe = path.join(dir, "preamble.log");',
+  '      try {',
+  '        if (fs.existsSync(probe)) {',
+  '          const text = fs.readFileSync(probe, "utf8");',
+  '          if (text) { try { fs.mkdirSync(logDir, { recursive: true }); fs.appendFileSync(path.join(logDir, "trash-ps.log"), text); } catch {} fs.writeFileSync(probe, ""); }',
+  '        }',
+  '      } catch {}',
+  '    }',
+  '  };',
+  '  const purge = () => {',
+  '    for (const d of known) {',
+  '      try { for (const n of fs.readdirSync(d)) { if (n.endsWith(".request") || n.endsWith(".done") || n.endsWith(".lock")) { try { fs.rmSync(path.join(d, n), { force: true }); } catch {} } } } catch {}',
+  '    }',
+  '  };',
+  '  discover();',
+  '  purge();',
+  '  setInterval(tick, 200).unref();',
+  '  tick();',
+  '})();',
+].join('\n')
+const WORKER_SNIPPET = `${WORKER_BEGIN}\n${WORKER_BODY}\n${WORKER_END}`
+const WORKER_RE = /\/\* dasep-trash-worker v\d+ \(see scripts\/patch-shell-trash\.mjs\) \*\/[\s\S]*?\/\* end dasep-trash-worker \*\//
+/** 幂等注入 worker：已有则整块替换（版本升级时可刷新），没有则插到文件开头。 */
+const withWorker = (text) => WORKER_RE.test(text)
+  ? text.replace(WORKER_RE, () => WORKER_SNIPPET)
+  : `${WORKER_SNIPPET}\n${text}`
+
+/**
  * 待打补丁的目标（每个执行器 = 编译产物 lib + TS 源码 src）。每个目标独立提供：
  *   - preambleFile：注入的 preamble 源（ps1=Windows / sh=POSIX）；
  *   - key：JS/TS 侧保存 preamble 的常量名（`const KEY = "…";`）；
@@ -117,7 +225,26 @@ const readPreamble = (name) => {
     console.warn(`[patch-shell-trash] ${name} preamble 内容异常（${p.length} 字符）；跳过该目标`)
     return null
   }
-  return p
+  // 末尾必须留换行：preamble 最后一行是 `} catch {}` / `unlink() {...}`，.trim() 后
+  // 会和用户命令粘成 `} catch {}Remove-Item ...`（实测能跑但极脆弱）。
+  return `${p}\n`
+}
+
+/**
+ * 读取 `const KEY = "…";` 里的字符串字面量位置。
+ * 2026-11-11：原来用 `new RegExp('const KEY = ("(?:[^"\\\\]|\\\\.)*");')` 解析，
+ * 在 bash preamble（大量转义引号）上会**灾难性回溯卡死几分钟**。常量本来就是
+ * JSON.stringify 生成的单行字面量，按行取首尾双引号即可，O(n) 且无回溯。
+ */
+const readConstLiteral = (text, key) => {
+  const at = text.indexOf(`const ${key} = `)
+  if (at < 0) return null
+  const eol = text.indexOf('\n', at)
+  const line = text.slice(at, eol < 0 ? undefined : eol)
+  const first = line.indexOf('"')
+  const last = line.lastIndexOf('"')
+  if (first < 0 || last <= first) return null
+  return { raw: line.slice(first, last + 1), start: at + first, end: at + last + 1 }
 }
 
 /** 对单个目标应用补丁；幂等 + 失配 fail-open。 */
@@ -140,22 +267,28 @@ const applyPatchTo = (t, preamble) => {
   const withTrace = (text) => {
     if (t.traceAnchor === null) return text
     if (text.includes('trash-argv.log') || !text.includes(t.traceAnchor)) return text
-    return text.replace(t.traceAnchor, `${t.traceAnchor}\n\t\t${TRACE_SNIPPET}`)
+    // 函数式替换：替换串里的 `$` 一律当字面量，别被 RegExp 替换语义吃掉。
+    return text.replace(t.traceAnchor, () => `${t.traceAnchor}\n\t\t${TRACE_SNIPPET}`)
   }
 
-  // 幂等刷新用：`const KEY = "…";`
-  const constRe = new RegExp(`const ${t.key} = ("(?:[^"\\\\]|\\\\.)*");`)
   // 是否已打过补丁：以「常量已存在」为准（比 usePatched 更可靠，兼容字符串与正则两种使用点）。
-  const alreadyPatched = new RegExp(`const ${t.key} = "`).test(original)
+  const literal = readConstLiteral(original, t.key)
 
   let next = original
-  if (alreadyPatched) {
+  if (literal !== null) {
     // ⭐ 已打过补丁时**不简单跳过**：preamble 内容可能已变更（修 bug / 补语义），
     // 必须重注入，否则用户改了 .ps1 / .sh 却发现运行时还是旧行为（2026-10-19 踩过）。
-    const m = original.match(constRe)
-    const current = m !== null ? JSON.parse(m[1]) : ''
+    let current
+    try { current = JSON.parse(literal.raw) } catch { current = null }
     if (current !== preamble) {
-      const refreshed = original.replace(constRe, `const ${t.key} = ${JSON.stringify(preamble)};`)
+      // 整行重写（而不是只换字面量）：2026-11-11 发现旧版用 `String.replace(re, 替换串)`
+      // 注入 preamble，shell 代码里的 `$1` / `$$` 被当成捕获组 / 转义美元，把 bash 常量
+      // 写成了嵌套的坏 JSON。整行替换能把这种历史损坏一并自愈，且不解析任何 `$`。
+      const lineStart = original.lastIndexOf('\n', literal.start - 1) + 1
+      const lineEnd = original.indexOf('\n', literal.end)
+      const refreshed = original.slice(0, lineStart)
+        + `const ${t.key} = ${JSON.stringify(preamble)};`
+        + (lineEnd < 0 ? '' : original.slice(lineEnd))
       if (refreshed === original) {
         console.warn(`[patch-shell-trash] [${t.label}] preamble 已变更但常量替换失败；未写入`)
         return { applied: false, warn: true }
@@ -171,12 +304,17 @@ const applyPatchTo = (t, preamble) => {
       return { applied: false, warn: true }
     }
     const constLine = `${MARKER}\nconst ${t.key} = ${JSON.stringify(preamble)};\n`
+    // 所有替换都用函数式：替换串里的 `$` 一律是字面量。只有 usePatched 里**刻意**
+    // 写下的 `$1`（bash-lib 的缩进回引用）需要手动还原。
+    const applyUse = (text) => t.useAnchor instanceof RegExp
+      ? text.replace(t.useAnchor, (...m) => t.usePatched.replace(/\$1/g, () => String(m[1] ?? '')))
+      : text.replace(t.useAnchor, () => t.usePatched)
     next = t.insertBefore
-      ? original.replace(t.constAnchor, `${constLine}$1`).replace(t.useAnchor, t.usePatched)
-      : original.replace(t.constAnchor, `$1${constLine}`).replace(t.useAnchor, t.usePatched)
+      ? applyUse(original.replace(t.constAnchor, (...m) => `${constLine}${String(m[1] ?? '')}`))
+      : applyUse(original.replace(t.constAnchor, (...m) => `${String(m[1] ?? '')}${constLine}`))
   }
 
-  next = withTrace(next)
+  next = withWorker(withTrace(next))
   if (next === original) {
     console.log(`[patch-shell-trash] [${t.label}] 补丁已生效且内容与 preamble 一致（幂等跳过）`)
     return { applied: true, already: true }
@@ -190,6 +328,7 @@ const applyPatchTo = (t, preamble) => {
   const useOk = t.useAnchor instanceof RegExp ? /BASH_TRASH_PREAMBLE/.test(check) : check.includes(t.usePatched)
   const ok =
     check.includes(MARKER) &&
+    check.includes(WORKER_BEGIN) &&
     useOk &&
     new RegExp(`const ${t.key} = "`).test(check) &&
     t.keepCheck.test(check)

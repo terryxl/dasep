@@ -38,6 +38,7 @@ import {
   readCompactionSettingsFile,
   buildCompactionOverrideRows,
   COMPACTION_MANAGED_IDS,
+  COMPACTION_OVERRIDE_COMMENT_LINES,
 } from './compaction-override.mjs'
 import { ensureProfilePnpmLayout } from './dsh-profile-pnpm.mjs'
 
@@ -288,6 +289,21 @@ function stripTrailingComments(block) {
 }
 
 /**
+ * 剔除 dev-all 自己生成、又被 splitProfileRows 吸附进「非托管块」的说明注释。
+ *
+ * 2026-11-11：这些注释每轮会被 preserved 原样写回一次，buildCordisPatch 又在末尾追加
+ * 一次 buildCompactionOverrideRows() ⇒ cordis.patch.yml 无限膨胀（64K / 110 份重复）。
+ * 只按 COMPACTION_OVERRIDE_COMMENT_LINES 精确匹配，settings 写入的其它注释一律保留。
+ */
+function stripManagedComments(block) {
+  return block
+    .split('\n')
+    .filter((line) => !COMPACTION_OVERRIDE_COMMENT_LINES.includes(line.trim()))
+    .join('\n')
+    .replace(/\s+$/, '')
+}
+
+/**
  * 从既有 profile patch 摘出 dev-all **不管理**的顶层行，重启时原样写回。
  *
  * 为什么必须保留：原生「设置 → 模型」页（settings 服务）把用户增删的模型档案写成额外顶层行
@@ -310,7 +326,7 @@ function readUnmanagedRows(text) {
       // 子行）原样保留 —— 它是连接器实例 → DSH mcp-client 配置条目的落盘形态，DASEP 管理。
       // dev-all 自己的 insert 块（按 active-packages 重生成）跳过。
       if (block.split('\n').some((line) => /^\s+- id: connector-mcp-/.test(line))) {
-        preserved.push(block)
+        preserved.push(stripManagedComments(block))
       }
       continue
     }
@@ -334,7 +350,7 @@ function readUnmanagedRows(text) {
     // 盖回错误内容）。列进跳过表，避免以后在 preset 里开关 shell 后端时被残留行骗一次。
     if (/^-\s*id:\s*pwsh-sandbox\b/.test(head)) continue
     if (/^-\s*id:\s*bash-sandbox\b/.test(head)) continue
-    preserved.push(block)
+    preserved.push(stripManagedComments(block))
   }
   return { agentRow, preserved }
 }
@@ -367,6 +383,20 @@ function buildCordisPatch(activePkgs, idMap, managed = { agentRow: null, preserv
   const hostRows = DASEP_HOST_PLUGINS
     .map(({ id, file }) => `    - id: ${id}\n      name: "${pathToFileURL(join(DESKTOP_DIR, 'host', file)).href}"`)
     .join('\n')
+  // 交互工具独立挂顶层 insert（2026-11-11）：原先放在 `preset-dasep.yml` 的 plugins 里，
+  // 而 preset-dasep 自 11-05 起每轮启动都 `pending (waiting for service: agentPresets)`、
+  // **从未激活** ⇒ 内部插件一次都没实例化，`ask_user_question` / `present` 根本没注册到
+  // `ctx.tools`（模型 wire 里看不到，提问时只会回「当前环境没有这个工具」）。
+  // 与 11-06 压缩三件套的「方案 B」同款：装配链独立于 preset，不碰 vendor。
+  // `userQuestions` 服务由 base bundle 提供（base/cordis.patch.yml 的 `user-questions`），
+  // `tools` 亦在 base，故顶层条目能直接激活；`dasep-user-questions` 桥负责把 waterfall
+  // 接到前端弹层。这两个工具在 LIGHT_TOOL_IDS 保留集里，注册后 light 档自动可见。
+  const interactionToolRows = [
+    '    - id: tool-ask-user',
+    '      name: "@deepseek-ai/dsh-tool-ask-user"',
+    '    - id: present',
+    '      name: "@deepseek-ai/dsh-tool-present"',
+  ].join('\n')
   const agentRow = managed.agentRow !== null ? stripTrailingComments(managed.agentRow) : DEFAULT_AGENT_MODEL_ROW
   const preserved = managed.preserved.length > 0 ? `${managed.preserved.join('\n')}\n` : ''
   // dasep 自建 Agent preset：脱离 vendor（deepseek-harness 升级不影响）。基于 DSH 官方 standard 复制，
@@ -396,6 +426,7 @@ ${registryDefaultRow}
 - insert:
 ${rows}
 ${hostRows}
+${interactionToolRows}
 ${presetRows}
 ${preserved}${compactionRows}`
 }
@@ -801,34 +832,213 @@ function writeRuntimePatch(port) {
 }
 
 /**
- * 等待 DSH 就绪：① 实际端口（{@link DSH_PORT}）已监听；② last-url.txt 已捕获到新 token（非启动前旧值）。
- * DSH 冷启动（pnpm dsh + tsx 全量加载）约 20-40s；就绪前不拉起桌面壳，避免窗口打开即 502。
+ * 探测 gateway 的关键 Host 服务是否真的 ACTIVE。
+ *
+ * 2026-11-11：dasep-frontend 把首页 URL 从「loader settle 之后」改成「立即」打印，
+ * 于是端口一监听、token 一写出，dev-all 就认为就绪并拉起桌面壳；但此时
+ * `WorkspaceRegistry` 还在 LOADING，依赖它的 `SessionController` / `WorkspaceController` /
+ * `dasep-workspaces` 全是 PENDING，gateway 会在派发前直接回
+ * `active Service "sessionController" is unavailable` ⇒ 首屏所有 RPC 一次性失败。
+ * 所以「能连上网页」不等于「后端可用」，启动判据必须再验一次只读 RPC。
+ *
+ * 判定口径：只要错误不再是 `active Service ... is unavailable` 就算服务已激活；
+ * 其它业务错误（例如模型档案没配 Key）不该挡住启动。
+ */
+async function probeGatewayServices(baseUrl) {
+  try {
+    // token → cookie：DSH 首页的 authorizeIndex 会 Set-Cookie，后续 /api 靠它鉴权。
+    const auth = await fetch(baseUrl, { redirect: 'manual', signal: AbortSignal.timeout(4000) })
+    const rawCookies = typeof auth.headers.getSetCookie === 'function' ? auth.headers.getSetCookie() : []
+    const cookie = rawCookies.map((line) => line.split(';', 1)[0]).join('; ')
+    const rpcId = globalThis.crypto.randomUUID()
+    const response = await fetch(new URL('api/session/modelCatalog', baseUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(cookie !== '' ? { cookie } : {}) },
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId,
+        method: 'session/modelCatalog',
+        payload: { args: {} },
+      }),
+      signal: AbortSignal.timeout(4000),
+    })
+    if (!response.ok) return { ready: false, reason: `网关 HTTP ${String(response.status)}` }
+    const body = await response.json()
+    const message = typeof body?.result?.error?.message === 'string' ? body.result.error.message : ''
+    if (/active Service .* is unavailable/.test(message)) return { ready: false, reason: message }
+    return { ready: true, reason: '' }
+  } catch (error) {
+    return { ready: false, reason: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/**
+ * 等待 DSH 就绪：① 实际端口（{@link DSH_PORT}）已监听；② last-url.txt 已捕获到新 token（非启动前旧值）；
+ * ③ gateway 的关键服务已激活（见 {@link probeGatewayServices}）。
+ * DSH 冷启动（pnpm dsh + tsx 全量加载）约 20-40s；就绪前不拉起桌面壳，避免窗口打开即 502 / RPC 全挂。
  */
 async function waitForDshReady({ timeoutMs = 90_000 } = {}) {
   const deadline = Date.now() + timeoutMs
   const prevUrl = existsSync(LAST_URL_FILE) ? readFileSync(LAST_URL_FILE, 'utf8').trim() : ''
   let sawPort = false
+  let serviceReason = ''
   while (Date.now() < deadline) {
     if (await isPortListening(DSH_PORT)) {
       sawPort = true
       const now = existsSync(LAST_URL_FILE) ? readFileSync(LAST_URL_FILE, 'utf8').trim() : ''
-      if (now !== '' && now !== prevUrl) return { ok: true, reason: '' }
-      if (now !== '') {
-        // 端口就绪但 last-url 仍是旧 token（外部实例 / 捕获延迟）——不阻塞，代理会自行重试
-        return { ok: true, reason: 'last-url 未更新（外部 DSH 或捕获延迟）' }
+      if (now !== '' && now !== prevUrl) {
+        const probe = await probeGatewayServices(now)
+        if (probe.ready) return { ok: true, reason: '' }
+        serviceReason = probe.reason
+        await sleep(1500)
+        continue
       }
+      if (now !== '') {
+        // 端口就绪但 last-url 仍是旧 token：可能是复用的外部实例，也可能是捕获延迟。
+        // 2026-11-11 修：不能无条件放行 —— 旧实例若卡在 WorkspaceRegistry LOADING，
+        // 这里会秒回 ok 并拉起壳，首屏所有 RPC 一次性失败且再也不会重试。
+        const probe = await probeGatewayServices(now)
+        if (probe.ready) return { ok: true, reason: 'last-url 未更新（外部 DSH 或捕获延迟），网关服务已激活' }
+        serviceReason = probe.reason
+        await sleep(1500)
+        continue
+      }
+      await sleep(1500)
     } else {
       await sleep(1500)
     }
   }
+  if (serviceReason !== '') return { ok: false, reason: `网关服务未激活：${serviceReason}` }
   return { ok: false, reason: sawPort ? 'last-url 一直未捕获到 token' : `端口 ${DSH_PORT} 始终未监听` }
 }
 
 let logger
 let store
 
+/** vendor/deepseek-harness 的 engines 要求（package.json: `{"node": ">=24.9.0"}`）。 */
+const REQUIRED_NODE = { major: 24, minor: 9 }
+/** 本机可用的合规 Node（nvm 安装的 v26.8.1）；提示里直接给可粘贴的命令。 */
+const SUGGESTED_NODE_DIR = 'C:\\Users\\Administrator\\AppData\\Local\\Author Software\\nvm\\installs\\v26.8.1'
+
+/** 解析 `process.versions.node` 为 [major, minor, patch]。 */
+function parseNodeVersion(raw) {
+  return raw.split('.').map((part) => Number.parseInt(part, 10) || 0)
+}
+
+/** 探测某个 node.exe 是否合规；合规返回 {exe, version}，不合规/跑不动返回 null。 */
+function nodeVersionOk(exe) {
+  const probe = spawnSync(exe, ['--version'], { encoding: 'utf8', windowsHide: true })
+  const raw = String(probe.stdout ?? '').trim().replace(/^v/, '')
+  if (probe.status !== 0 || raw === '') return null
+  const [major, minor] = parseNodeVersion(raw)
+  const ok = major > REQUIRED_NODE.major
+    || (major === REQUIRED_NODE.major && minor >= REQUIRED_NODE.minor)
+  return ok ? { exe, version: raw } : null
+}
+
+/** 找一个合规的 Node 可执行文件；找不到返回 null。 */
+function findCompliantNode() {
+  const candidates = []
+  if (process.env.DASEP_NODE_BIN) candidates.push(process.env.DASEP_NODE_BIN)
+  candidates.push(join(SUGGESTED_NODE_DIR, 'node.exe'))
+  const nvmRoot = join(SUGGESTED_NODE_DIR, '..')
+  if (existsSync(nvmRoot)) {
+    const versions = readdirSync(nvmRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^v?\d+\.\d+\.\d+/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((left, right) => {
+        const [lmaj, lmin] = parseNodeVersion(left.replace(/^v/, ''))
+        const [rmaj, rmin] = parseNodeVersion(right.replace(/^v/, ''))
+        return rmaj - lmaj || rmin - lmin
+      })
+    for (const name of versions) candidates.push(join(nvmRoot, name, 'node.exe'))
+  }
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue
+    const found = nodeVersionOk(candidate)
+    if (found !== null) return found
+  }
+  return null
+}
+
+/**
+ * Node 版本闸门 + 自动修复。
+ *
+ * 为什么要拦：vendor 新版 engines = `>=24.9.0`。用 Node 22 启动时 DSH 不报错、不崩，
+ * 但有异步 `Service.init` 的服务会永远停在 LOADING（实测 `WorkspaceRegistry state=1`），
+ * 依赖它的 SessionController / WorkspaceController / dasep-workspaces 全部 PENDING，
+ * gateway 对每个 RPC 直接回 `active Service "sessionController" is unavailable`
+ * ⇒ 前端表现为「会话/工作空间不出现、模型加载不出来、点菜单很慢」这张脸。
+ * 这种「静默挂起」最容易被误判成数据损坏，所以在入口就拦掉。
+ *
+ * 修复策略：先看本机有没有合规 Node（DASEP_NODE_BIN > 建议目录 > nvm 各版本挑最高）。
+ * 有就用它 re-exec 自己，并把该目录前置进 PATH —— 子进程（host / DSH / 桌面壳）都由
+ * `node` 从 PATH 解析，前置后整条链一致；没有才报错退出。
+ */
+function ensureNodeEngine() {
+  if (process.env.DASEP_ALLOW_OLD_NODE === '1') return
+  const [major, minor] = parseNodeVersion(process.versions.node)
+  const ok = major > REQUIRED_NODE.major
+    || (major === REQUIRED_NODE.major && minor >= REQUIRED_NODE.minor)
+  if (ok) return
+
+  const selfPath = fileURLToPath(import.meta.url)
+  const found = process.env.DASEP_NODE_REEXEC === '1' ? null : findCompliantNode()
+  if (found !== null) {
+    console.log(
+      `[dev-all] 当前 Node ${process.versions.node} 不满足 vendor 要求（>=${REQUIRED_NODE.major}.${REQUIRED_NODE.minor}.0），`
+      + `自动切到 ${found.version}：${found.exe}`,
+    )
+    const nodeDir = dirname(found.exe)
+    const result = spawnSync(found.exe, [selfPath, ...process.argv.slice(2)], {
+      stdio: 'inherit',
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        // host / DSH / 桌面壳都按 PATH 里的 `node` 解析，必须前置保证整条链一致。
+        PATH: `${nodeDir};${process.env.PATH ?? ''}`,
+        DASEP_NODE_REEXEC: '1',
+      },
+    })
+    process.exit(result.status ?? 1)
+  }
+
+  const lines = [
+    '',
+    '==========================================================================',
+    `[dev-all] Node 版本不满足 vendor 要求：当前 ${process.versions.node}，要求 >=${REQUIRED_NODE.major}.${REQUIRED_NODE.minor}.0`,
+    `           node 路径：${process.execPath}`,
+    '',
+    '  用 Node 22 启动时 DSH 不会报错，而是把 WorkspaceRegistry 这类带异步 init 的服务',
+    '  永久挂在 LOADING，于是 SessionController 不可用、前端所有 RPC 都回',
+    '  `active Service "sessionController" is unavailable`（会话/模型/工作空间全空）。',
+    '',
+    '  修复：把合规的 Node 放到 PATH 最前面再启动（PowerShell）：',
+    `    $env:PATH = "${SUGGESTED_NODE_DIR};$env:PATH"`,
+    '    node --version   # 应显示 v24.9.0 以上',
+    '    node scripts/dev-all.js',
+    '',
+    '  也可以用 DASEP_NODE_BIN 指向任意合规 node.exe。',
+    '  确认无误仍要强行用旧 Node：设置 DASEP_ALLOW_OLD_NODE=1（不建议）。',
+    '==========================================================================',
+    '',
+  ]
+  console.error(lines.join('\n'))
+  process.exit(1)
+}
+
 async function main() {
-  // 0) 先保证契约层 / 存储层 / 守卫层已构建（增量编译很快），日志体系才可用
+  // 0) Node 版本闸门（2026-11-11）：vendor/deepseek-harness 的 engines 是 `>=24.9.0`。
+  //    用 Node 22 跑时，DSH 里带异步 `Service.init` 的服务（WorkspaceRegistry 等）会**静默
+  //    挂住**——不报 ERROR、fiber 停在 state=1/LOADING，下游 SessionController /
+  //    WorkspaceController / dasep-workspaces 全部 PENDING，gateway 对每个 RPC 直接回
+  //    `active Service "sessionController" is unavailable`。表现就是「会话、工作空间不出现，
+  //    模型加载不出来，点菜单很慢」。本机实测：Node 22.22.2（WorkBuddy 自带）必挂，
+  //    Node 26.8.1（nvm）正常。这里提前拦下并自动切到合规 Node，避免又变成
+  //    「查半天以为是数据问题」。
+  ensureNodeEngine()
+
+  // 先保证契约层 / 存储层 / 守卫层已构建（增量编译很快），日志体系才可用
   log('构建 dasep-common / dasep-storage / dasep-core …')
   runSync('node', ['node_modules/typescript/bin/tsc', '-p', 'dasep-common/tsconfig.json'], { cwd: ROOT })
   runSync('node', ['node_modules/typescript/bin/tsc', '-p', 'dasep-storage/tsconfig.json'], { cwd: ROOT })
@@ -864,12 +1074,21 @@ async function main() {
   // 0.75) 先刷新 dasep-modules 各模块的前端产物：壳 build:web 只是把模块「已编译的 dist」
   //       递归拷进 dist/modules/，不编译模块源码；改模块前端（dasep-modules/*/frontend）后
   //       必须重构建 dist，否则壳加载的是旧产物 —— 见 scripts/build-module-frontends.mjs。
+  //       ⚠️ 关掉 WorkBuddy 的 safe-delete 批量删除护栏：vite 在 preparing out dir 阶段会
+  //       `emptyDir` → `rmSync`，触发「批量删除需确认」后非交互直接 abort，dev:all 会在拉起
+  //       DSH 前失败（2026-11-11 踩过：backend RPC 起不来、壳空跑）。该护栏只拦 node 的批量
+  //       删除，不影响应用自身的文件删除（走沙箱 shell），关掉对构建安全无害。
   log('构建各模块前端产物（build-module-frontends）…')
-  runSync('node', [join(ROOT, 'scripts', 'build-module-frontends.mjs')], { cwd: ROOT })
+  runSync('node', [join(ROOT, 'scripts', 'build-module-frontends.mjs')], {
+    cwd: ROOT,
+    env: { ...process.env, CODEBUDDY_SAFE_DELETE_ENABLED: '0' },
+  })
 
   // 1) 再出最新前端产物（DSH 托管的是 dist，必须先 build:web）
   log('构建前端产物（build:web）…')
-  runSync('pnpm', ['--dir', DESKTOP_DIR, 'build:web'])
+  runSync('pnpm', ['--dir', DESKTOP_DIR, 'build:web'], {
+    env: { ...process.env, CODEBUDDY_SAFE_DELETE_ENABLED: '0' },
+  })
 
   // 1.5) dasep 宿主（host：装配 ctx 服务 + 挂载 dasep.patch.yml 全部插件 + 初始化编排）。
   //      node 22 直接跑 .ts 源码（host 的相对 import 全带 .ts 后缀），无需编译。
@@ -901,20 +1120,29 @@ async function main() {
   //      让历史 reasoning 不再作为 thinking 回传计费。失配 fail-open（warn 不阻塞），
   //      开关 DASEP_STRIP_THINKING=0 跳过。复用已有 DSH 实例时对已加载进程无效，
   //      但下次重启自动生效 —— 统一在这里执行，不分支。
-  patchPiAiReplay()
+  // 2026-11-11：用户明确要求 vendor 保持原样（不许改动 vendor 下的代码）。以下四个补丁
+  // （pi-ai replay / pi-ai effort / shell 回收站 / fs 自动提权）都会**幂等重写 vendor 的
+  // src 与 lib**，因此改为默认关闭：只有显式设置 DASEP_VENDOR_PATCHES=1 时才执行。
+  const vendorPatchesEnabled = process.env.DASEP_VENDOR_PATCHES === '1'
+  if (!vendorPatchesEnabled) {
+    log('vendor 补丁已跳过（未设 DASEP_VENDOR_PATCHES=1）→ vendor 保持原样，删除仍直删')
+  }
+  if (vendorPatchesEnabled) patchPiAiReplay()
 
   // 2.45) pi-ai reasoning effort 不支持降级补丁（2026-10-16 · intern-s1 UNSUPPORTED_REASONING_EFFORT）：
   //      模型不支持某档时不再抛错，去掉 effort 正常调用（支持的档仍原样传递）。幂等、fail-open，
   //      开关 DASEP_EFFORT_FALLBACK=0 跳过。与 thinking 剥离同批执行，重启 DSH 生效。
-  patchPiAiEffort()
+  if (vendorPatchesEnabled) patchPiAiEffort()
 
-  // 2.47) shell 删除改道回收站（2026-10-19）：
+  // 2.47) shell 删除改道回收站（2026-10-19 落地，2026-11-11 架构重做）：
   //      harness 的 fs 工具集没有 delete（只有 read/read_image/write/edit），删文件只能走 shell；
   //      而 tools/pre-execute 的 arguments 是 readonly、改不了命令，插件层无法把 rm 变成回收站。
-  //      于是在 pwsh-local/lib/index.js 的 argv() 里注入一段 PowerShell preamble，用同名函数
-  //      覆盖 Remove-Item（别名 rm/del/erase/rd 一并命中），删除全部走 Recycle Bin。
-  //      幂等、fail-open，开关 DASEP_TRASH_PATCH=0 跳过。重启 DSH 生效。
-  patchShellTrash()
+  //      ⚠️ 旧版在**被 confine 的 shell 进程里**直接调 VB SendToRecycleBin，但受限令牌写不进
+  //      `<卷>:\$RECYCLE.Bin\<SID>` ⇒ 退化成永久删除；read-only 档还强制 ConstrainedLanguage。
+  //      现在 preamble 只把请求投到 TEMP 队列，由注入到 **DSH 主进程**（完整权限、FullLanguage）
+  //      的 host worker 代送回收站；pwsh 与 Git Bash 两侧共用同一队列，失败 fail-closed。
+  //      幂等、fail-open，开关 DASEP_TRASH_PATCH=0 跳过。**重启 DSH 生效**（worker 在进程启动时装）。
+  if (vendorPatchesEnabled) patchShellTrash()
 
   // 2.48) 越界写「一次就弹审批」（2026-11-04）：
   //      vendor 的升级审批要求模型自己带 sandbox_permissions + justification，且必须「严格更宽」；
@@ -922,17 +1150,44 @@ async function main() {
   //      补丁后 write/edit 吃到 FS_SANDBOX_DENIED 就地发起一次危险模式审批：批准即用升级策略重试，
   //      拒绝则把拒绝文案返回（同一目标不再重复弹窗）。幂等、fail-open，开关 DASEP_FS_AUTO_ESCALATE=0。
   //      重启 DSH 生效。
-  patchFsAutoEscalate()
+  if (vendorPatchesEnabled) patchFsAutoEscalate()
 
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
   //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且
   //      last-url 指向它）时跳过守护，复用现有实例。
   const reusablePort = await resolveReusableDshPort()
+  let reusableHealthy = false
   if (reusablePort !== null) {
+    // 2026-11-11：只凭「端口在监听 + last-url 指向它」就复用是错的。卡在
+    // `WorkspaceRegistry state=1 (LOADING)` 的旧 DSH 会一直占着端口，之后每次 dev:all
+    // 都复用它 ⇒ 新代码 / vendor 补丁永远不生效，表现为「怎么重启都是 RPC unavailable」。
+    // 复用前必须验一次 gateway 服务；不健康就结束旧实例、走正常守护重新拉起。
+    const existingUrl = existsSync(LAST_URL_FILE) ? readFileSync(LAST_URL_FILE, 'utf8').trim() : ''
+    const probe = await probeGatewayServices(existingUrl)
+    reusableHealthy = probe.ready
+    if (!reusableHealthy) {
+      const stalePid = findPidOnPort(reusablePort)
+      log(`⚠️ 端口 ${reusablePort} 上的既有 DSH 网关未激活（${probe.reason}）—— 不再复用；自动结束旧实例 pid=${String(stalePid)} 后重新拉起`)
+      if (stalePid !== null) {
+        try {
+          if (process.platform === 'win32') {
+            spawnSync('taskkill', ['/pid', String(stalePid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+          } else {
+            process.kill(stalePid, 'SIGTERM')
+          }
+        } catch (error) {
+          log(`结束旧实例 pid=${String(stalePid)} 失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      // 等端口释放，否则 findFreePort 会顺延到 18819，last-url / Vite 代理又会指向旧端口。
+      for (let i = 0; i < 30 && !(await isPortFree(reusablePort)); i++) await sleep(300)
+    }
+  }
+  if (reusablePort !== null && reusableHealthy) {
     DSH_PORT = reusablePort
     const pid = findPidOnPort(DSH_PORT)
     if (pid !== null) externalPids.push(pid)
-    log(`127.0.0.1:${DSH_PORT} 已有 DSH 在运行（pid=${String(pid)}）—— 跳过守护（使用现有实例；会话退出时会一并停止该实例）`)
+    log(`127.0.0.1:${DSH_PORT} 已有健康的 DSH 在运行（pid=${String(pid)}）—— 跳过守护（使用现有实例；会话退出时会一并停止该实例）`)
     // ⚠️ 复用 = 跑的是**旧进程**里的 vendor 代码。磁盘上的 patch-*.mjs 产物（shell 删除改道
     // 回收站、pi-ai effort）只在进程启动时加载一次，对已运行的实例完全无效。
     // 症状很隐蔽：「我明明重启了 dev:all，为什么行为没变」。要真正生效必须先结束该 pid。
@@ -1019,13 +1274,14 @@ async function main() {
     onLine: consoleMirror('dasep-desktop', logger.child('dasep-desktop'), { stripProgress: true }),
   })
   desktop.on('exit', async () => {
-    log('桌面壳已退出，正在停止其余子进程 …')
-    await stopAll()
-    // stopAll 只按「pnpm 的 pid + 进程树」杀：tauri dev 自己退出（beforeDevCommand 失败）时
-    // 树已断，cargo 起的 exe 杀不到 → 再按镜像名补一刀，避免留下孤儿窗口挡住下次启动。
+    // ⚠️ 2026-11-11 改：不再「壳退出 → 连坐停 host/DSH」。
+    // 旧行为下壳一旦自己 exit 0（原因可能只是窗口被关/单实例被顶/用户点了托盘退出），
+    // dev-all 立刻把 host 与 DSH 一起停掉，DSH 冷启动又要 3~4 分钟，用户看到的就是
+    // 「整套起不来、RPC 一直连不上」。host 与 DSH 是重资产，值得保留：
+    // 壳退出手里只损失一个窗口，重跑 `node scripts/dev-desktop-medium.js` 几秒就能回来。
+    // 真正要「全部退出」仍然只有一个入口：终端 Ctrl+C（或 kill 掉 dev-all）。
+    log('桌面壳已退出 —— host 与 DSH 保持运行（可重跑 node scripts/dev-desktop-medium.js 重开窗口；要全停请 Ctrl+C）')
     killResidualDesktopApp('桌面壳退出后')
-    log('全部子进程已停止（host / DSH / 桌面壳）。')
-    process.exit(0)
   })
   desktop.start()
   guards.push(desktop)

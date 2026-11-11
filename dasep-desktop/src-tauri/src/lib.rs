@@ -324,7 +324,23 @@ pub fn run() {
     // 故用 catch_unwind 兜住，输出干净的自救指引 + **真实 panic 文案**。
     // 只跑一次事件循环（同进程二次 run 事件循环本身不可靠，故不重试重跑）。
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_app().run(context)
+        let app = build_app().build(context)?;
+        // 诊断：程序「静默退出（exit 0）」时**没有**任何日志，用户只能看到窗口消失、
+        // dev-all 跟着把 host/DSH 全停。这里把窗口销毁 / 退出请求 / 事件循环结束都落一行日志，
+        // 下次再闪退就能直接从 stderr 看出是哪一路触发的（托盘「退出」= ExitRequested code=Some(0)）。
+        app.run(|_app, event| match &event {
+            tauri::RunEvent::ExitRequested { code, .. } => {
+                eprintln!("[boot] ExitRequested code={code:?}（有人请求退出）");
+            }
+            tauri::RunEvent::Exit => eprintln!("[boot] 事件循环结束 → 进程退出"),
+            tauri::RunEvent::WindowEvent { label, event, .. } => {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    eprintln!("[boot] 窗口 {label} Destroyed（被销毁；最后一个窗口销毁会导致事件循环退出）");
+                }
+            }
+            _ => {}
+        });
+        Ok::<(), tauri::Error>(())
     }));
 
     match outcome {
