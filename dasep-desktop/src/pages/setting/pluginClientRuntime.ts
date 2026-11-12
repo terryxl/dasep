@@ -336,6 +336,33 @@ function createClientContext(
         locale: lang,
         ctx,
       };
+      /**
+       * 组件 props 由注册时的 `options.inject` 决定（2026-09-… 修正为 2026-11-12）：
+       * 官方 slots API 里 section 的 `inject: () => ({ t, settingsScope, … })` 就是
+       * **喂给组件的那份 props**，插件里的 `t` 是它自己 `ctx.locale.bind(自己的命名空间)`
+       * 出来的绑定函数。我们此前忽略了 inject、只塞了一个按 `options.locale` 绑定的 t，
+       * 而插件一般不传 options.locale → 绑到空命名空间 → 字典查不到 → 界面上整片显示
+       * `row.title` / `shell.brand` 这类**原始 key**（截图就是这种）。
+       * 这里先取 inject 的返回值并合并（inject 里的 t 优先），再兜底到本地实现。
+       */
+      let injected: Record<string, unknown> = {};
+      const rawInject = (options as { inject?: unknown }).inject;
+      try {
+        if (typeof rawInject === "function") {
+          const value = (rawInject as () => unknown)();
+          if (value !== null && typeof value === "object") injected = value as Record<string, unknown>;
+        } else if (rawInject !== null && typeof rawInject === "object") {
+          injected = rawInject as Record<string, unknown>;
+        }
+      } catch (error) {
+        warn(`${bundle.name} settings.section inject 失败`, error);
+      }
+      const injectT = injected["t"];
+      if (typeof injectT === "function") props["t"] = injectT;
+      for (const [key, value] of Object.entries(injected)) {
+        if (key === "t") continue;
+        props[key] = value;
+      }
       index = sections.push({
         key: `${bundle.name}::${sectionId}`,
         pluginName: bundle.name,

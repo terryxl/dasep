@@ -322,6 +322,14 @@ const MessageRow = memo(function MessageRow({
   const metaTip = metaCopied === 'ok' ? '已复制元数据' : metaCopied === 'fail' ? '复制失败' : COPY_METADATA_TIP
 
   /**
+   * 这条消息是否值得引用（2026-11-12）：只有**有正文**的 AI 消息才给「引用回复」按钮。
+   * 空终态（模型把预算花在思考上、正文零字 → 显示「这轮没有生成正文…」说明）没有可引用的
+   * 内容，引用它只会在输入盒上沿生成一条空引用条。判据取去空白后的原文，不取 parse 后的 body
+   * （只有引用块没有正文的极端情况仍算有内容）。
+   */
+  const quotable = msg.text.trim() !== ''
+
+  /**
    * 员工回复的 hover 按钮行（组首头行 / 组内后续共用一份，避免两处文案漂移）：
    * 复制 / 引用回复 / **复制元数据** / 删除 —— 四颗都带 data-tip（气泡样式见 chat-messages.module.scss）。
    * 多选模式下整体不渲染（checkbox 接管交互）。
@@ -331,15 +339,21 @@ const MessageRow = memo(function MessageRow({
       <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制正文'} aria-label="复制" onClick={copy}>
         {ICONS['copy']}
       </button>
-      <button
-        type="button"
-        className={styles.aiAct}
-        data-tip="引用回复"
-        aria-label="引用回复"
-        onClick={() => onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })}
-      >
-        {ICONS['reply']}
-      </button>
+      {/* 引用回复（2026-11-12）：**没有正文**的消息不渲染这颗按钮。
+          典型就是「这轮没有生成正文（模型提前结束了这一轮）…」那条空终态（msg.text 为空，
+          正文位置被空回复说明占着）—— 引用它只会得到一条空引用条（用户截图：输入盒上沿
+          一条什么都没有的框 + ✕），既无意义也误导。有正文（含仅含附件以外的文本）才给按钮。 */}
+      {quotable && (
+        <button
+          type="button"
+          className={styles.aiAct}
+          data-tip="引用回复"
+          aria-label="引用回复"
+          onClick={() => onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'ai', text: msg.text })}
+        >
+          {ICONS['reply']}
+        </button>
+      )}
       <button type="button" className={styles.aiAct} data-tip={metaTip} aria-label="复制元数据" onClick={copyMeta}>
         {ICONS['info']}
       </button>

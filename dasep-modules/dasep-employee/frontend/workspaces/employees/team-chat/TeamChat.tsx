@@ -525,6 +525,11 @@ export function TeamChat(props: TeamChatProps) {
     // 待发送附件（按群聊分桶；与单聊同一暂存 store，切群聊不串窗）
     const attachments = useChatAttachments(`team:${teamId}`)
     /**
+     * 附件横条实测高度（2026-11-12）：公共 `ComposerAttachments` 的 onHeight 上报。
+     * 交给 `ChatComposer` 给上方消息区让位、并把输入盒上两角改直角 → 与引用条同款附着观感。
+     */
+    const [attachRailH, setAttachRailH] = useState(0)
+    /**
      * 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。
      *
      * 2026-11-12：从组件内 `useState` 改成 composerDraft 桶（键与正文 / 附件同一个 `team:<teamId>`）——
@@ -1265,15 +1270,20 @@ export function TeamChat(props: TeamChatProps) {
                                             >
                                                 {ICONS['copy']}
                                             </button>
-                                            <button
-                                                type="button"
-                                                className={msg.aiAct}
-                                                data-tip="引用回复"
-                                                aria-label="引用回复"
-                                                onClick={() => quoteReply(m)}
-                                            >
-                                                {ICONS['reply']}
-                                            </button>
+                                            {/* 引用回复（2026-11-12）：没有正文的消息不渲染这颗按钮 ——
+                                                引用空内容只会得到输入盒上沿一条空引用条。
+                                                判据用 parse 后的正文（剥掉 ask 包装与引用块）。 */}
+                                            {parsed.body.trim() !== '' && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="引用回复"
+                                                    aria-label="引用回复"
+                                                    onClick={() => quoteReply(m)}
+                                                >
+                                                    {ICONS['reply']}
+                                                </button>
+                                            )}
                                             <button
                                                 type="button"
                                                 className={msg.aiAct}
@@ -1487,7 +1497,14 @@ export function TeamChat(props: TeamChatProps) {
                     attachments.addFiles(files)
                     return true
                 }}
-                attachmentsSlot={<ComposerAttachments items={attachments.items} onRemove={attachments.remove} />}
+                attachmentsSlot={
+                    <ComposerAttachments
+                        items={attachments.items}
+                        onRemove={attachments.remove}
+                        onHeight={setAttachRailH}
+                    />
+                }
+                attachRailHeight={attachRailH}
                 quote={quoteItems}
                 // 输入 @ 弹数字员工层（本群聊成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}

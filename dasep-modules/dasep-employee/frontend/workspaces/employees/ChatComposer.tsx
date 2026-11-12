@@ -98,6 +98,15 @@ export interface ChatComposerProps {
    * 在 .chatComposerWrap 内，否则超出圆角盒的部分会被裁掉（壳里也是这个层级关系）。
    */
   attachmentsSlot?: ReactNode
+  /**
+   * 待发送附件横条的实测高度（2026-11-12，来自公共 `ComposerAttachments` 的 onHeight）。
+   *
+   * 横条是**悬浮**的（绝对定位贴在输入盒上沿、不占布局高度），所以要让上方消息区
+   * 给它让出位置，否则横条会压住最后一条消息（截图里就是消息文字被 chip 挡住）。
+   * 这里按实测高度给包裹层补同高的上外边距，壳 Chat 页也是这套做法。
+   * 同时它也是「输入盒上两角改直角」的开关：>0 时横条与输入盒连成一块（同引用条附着观感）。
+   */
+  attachRailHeight?: number
   /** 待发送的引用（附着在输入盒上沿；空数组 / 不传 = 无引用条）。 */
   quote?: ReadonlyArray<ComposerQuoteItem>
   /**
@@ -137,7 +146,7 @@ const MENTION_LIMIT = 60
 export function ChatComposer(props: ChatComposerProps) {
   const {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
-    busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, quote, followups, mentionItems,
+    busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, attachRailHeight, quote, followups, mentionItems,
     onFoldedChange,
     overlay,
   } = props
@@ -274,9 +283,15 @@ export function ChatComposer(props: ChatComposerProps) {
   }, [value])
 
   const activeIndex = candidates.length === 0 ? 0 : Math.min(atIndex, candidates.length - 1)
+  /** 有附件横条：给它让出实测高度，并把输入盒上两角改直角 → 与横条连成一块。 */
+  const attachOn = attachRailHeight !== undefined && attachRailHeight > 0
 
   return (
-    <div className={styles.chatComposerWrap}>
+    <div
+      className={styles.chatComposerWrap}
+      data-attach={attachOn ? 'on' : undefined}
+      style={attachOn ? { marginTop: attachRailHeight } : undefined}
+    >
       {attachmentsSlot}
       {/* @ 提及弹层：贴在输入盒上沿往外弹（在 .chatComposer 之外，避免被圆角/overflow 裁掉） */}
       {at !== null && (

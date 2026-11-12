@@ -310,10 +310,32 @@ function dshApiProxy(): Plugin {
     name: "dasep:dsh-api-proxy",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        // /api/* = DSH RPC 与壳桥；/qqbot/* = 官方 dsh-qqbot 插件挂在 DSH webserver 上的
-        // 扫码绑定路由（插件自带，本壳只是透传）。生产态页面就挂在 18818 上、同源直连；
-        // 仅 dev（页面在 Vite 1420）需要这条代理，否则 /qqbot 会被 Vite SPA 兜底成 index.html。
-        if (!req.url || (!req.url.startsWith("/api/") && !req.url.startsWith("/qqbot/"))) return next();
+        const url = req.url ?? "";
+        // 哪些请求该转给 DSH（2026-11-12 扩成通用规则）
+        //
+        // 背景：插件除了 `/api` 之外，还会在 DSH webserver 上挂**自己的路由**，
+        // 例如 `dsh-workbuddy-xdpool` 的 `/plugins/<pkg>/status`、billion-context 的
+        // `/__bili/…`、官方 qqbot 的 `/qqbot/…`。dev 页面在 Vite 1420、DSH 在 18818，
+        // 只代理 `/api` 时这些路径会被 Vite 的 SPA 兜底成 index.html —— 插件拿到一段
+        // HTML、json 解析失败，于是设置页显示「请求失败」/「未绑定代理」（截图即此）。
+        //
+        // 通用判据（不针对某个插件，也不维护插件清单）：
+        //  1) DSH 的固定命名空间一律转发：/api /plugins /qqbot /__bili /mcp；
+        //  2) 其余路径只要**不是浏览器导航**（Accept 不含 text/html）且**不是 Vite 自己的
+        //     资源**（/@… /src/ /node_modules/ 或带文件扩展名），也转发 —— 插件自定义路由
+        //     路径随便起，都能透到 DSH；而页面导航、源码、静态资源仍留给 Vite。
+        if (url === "" || url === "/") return next();
+        const dshNamespace = /^\/(?:api|plugins|qqbot|__bili|mcp)(?:\/|$)/.test(url);
+        if (!dshNamespace) {
+          if (req.method !== "GET" && req.method !== "POST") return next();
+          const accept = String(req.headers.accept ?? "");
+          if (accept.includes("text/html")) return next();
+          const pathOnly = url.split("?")[0] ?? "";
+          if (/^\/[@]/.test(pathOnly)) return next(); // /@vite/client、/@fs/、/@id/
+          if (/^\/(?:src|node_modules|assets|public|design|data)\//.test(pathOnly)) return next();
+          const lastSegment = pathOnly.slice(pathOnly.lastIndexOf("/") + 1);
+          if (lastSegment.includes(".")) return next(); // 带扩展名 = 资源文件，交给 Vite
+        }
         // 等就绪（并发安全）：所有首屏并发请求都排在同一次交换之后，不会有人空手转发。
         // 失败不立刻 502：ensureReadyWaiting 会带退避继续等（见上），后端起来后这批请求自然成功。
         const origin = await ensureReadyWaiting();

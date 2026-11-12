@@ -259,6 +259,12 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 和壳里一样**发送时才上传**：那时 chatOpen 已经把真实 sessionId 拿回来了。
    */
   const attachments = useChatAttachments(draftKey)
+  /**
+   * 附件横条实测高度（2026-11-12）：由公共 `ComposerAttachments` 的 onHeight 上报。
+   * 横条悬浮在输入盒上沿、不占布局高度，交给 `ChatComposer` 用它给上方消息区让位，
+   * 并把输入盒上两角改直角 —— 与引用条「附着在输入盒上沿」的观感一致。无附件时回到 0。
+   */
+  const [attachRailH, setAttachRailH] = useState(0)
 
   /**
    * 模型调用链开关（设置 · 通用 · 模型调用链；真源 = config.yml 的 `modelChainEnabled`，
@@ -1051,7 +1057,14 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           attachments.addFiles(files)
           return true
         }}
-        attachmentsSlot={<ComposerAttachments items={attachments.items} onRemove={attachments.remove} />}
+        attachmentsSlot={
+          <ComposerAttachments
+            items={attachments.items}
+            onRemove={attachments.remove}
+            onHeight={setAttachRailH}
+          />
+        }
+        attachRailHeight={attachRailH}
         // 引用条：附着在输入盒上沿（与新建任务同款 —— 摘录可点回原消息、✕ 取消引用）
         quote={quotes.map((q) => ({
           key: quoteKeyOf(q),

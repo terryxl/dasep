@@ -19,6 +19,7 @@ export function setupDesktopBehaviors(): void {
   lockSelectionShortcuts();
   blockFunctionKeys();
   routeExternalLinks();
+  routeWindowOpen();
   exposeOpenExternal();
   exposePathBridges();
 }
@@ -129,6 +130,54 @@ function blockFunctionKeys(): void {
     },
     { capture: true },
   );
+}
+
+/**
+ * 接管 `window.open`：壳里一律改走「系统浏览器」那条通道。
+ *
+ * 为什么：Tauri（WebView2）不处理新窗口请求，`window.open(url)` **不报错也不打开**，
+ * 用户侧就是「点了没反应」。而这条调用不只外链锚点会用 —— 第三方插件（如 billion-context
+ * 的「打开 Web UI」按钮）和 MCP-UI 卡片都是直接 `window.open`，锚点拦截那条路管不到它们。
+ *
+ * 这里做的是**壳的通用能力**，不针对某个插件：只要代码用 window.open 开链接，
+ * 在壳里就统一交给 `openExternal`（当前对话消息区内 → 应用内分屏；其余 → 系统浏览器，
+ * 失败退化为「链接已复制」提示）。浏览器 dev 不接管，保持原生行为。
+ */
+/** 防止「window.open → openExternal → 失败退 window.open」自套自（见 routeWindowOpen）。 */
+let routingWindowOpen = false;
+
+function routeWindowOpen(): void {
+  if (!inTauri()) return;
+  const original = window.open.bind(window);
+  /** 原生实现的入参收窄：这里只把「非 http(s)」的情形原样转回去。 */
+  const passThrough = (value: unknown): null => {
+    original(value as string, undefined, undefined);
+    return null;
+  };
+  const patched = ((url?: string | URL) => {
+    if (url === undefined || url === null) return passThrough(url);
+    let abs: string;
+    try {
+      abs = new URL(String(url), location.href).toString();
+    } catch {
+      abs = String(url);
+    }
+    // 只接管 http(s)：blob:/about:blank 这类仍交给原生实现（本壳里基本用不上）。
+    if (!/^https?:/i.test(abs)) return passThrough(url);
+    // 已经在这条流程里（openInSystemBrowser 的退化分支又调了 window.open）→ 不再绕回去。
+    if (routingWindowOpen) return passThrough(url);
+    routingWindowOpen = true;
+    void openExternal(abs).finally(() => {
+      routingWindowOpen = false;
+    });
+    // 新窗口在壳里开不出来：返回 null 与浏览器被弹窗拦截时一致，调用方按「未打开」处理。
+    return null;
+  }) as typeof window.open;
+  try {
+    window.open = patched;
+  } catch (err) {
+    log.error("接管 window.open 失败", { error: err instanceof Error ? err.message : String(err) });
+  }
 }
 
 /** 是否运行在 Tauri 壳里（纯浏览器 dev 时没有这个内部对象）。 */

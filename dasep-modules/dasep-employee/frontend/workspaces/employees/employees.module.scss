@@ -1374,8 +1374,13 @@
   /* 输入框自身下边距（2026-10-30）：.pagePanel/.pageForm 去掉 50px 底部 padding 后，
      由输入盒**单独**留出底部呼吸空间，不再靠整页垫底。 */
   margin: 0 auto 12px;
-  // 横条贴齐输入盒：左右同宽（--chat-pad 归零）/ 底边贴上沿（--composer-pt 归零）
-  --chat-pad: 0px;
+  /* 待发送附件横条（公共 ComposerAttachments 的 .attachRail）对齐输入盒宽度（2026-11-12）。
+     .attachRail 是**绝对定位**为 `left/right: var(--chat-pad)`，其包含块是 .chatComposerWrap
+     的 padding 盒 —— 这里 padding 是 0 12px、输入盒又占满内容区，所以 --chat-pad 必须等于
+     这个 padding（12px），横条左右边缘才与输入盒的左右边框严格重合；
+     旧值 0px 会让横条向两侧各外扩 12px，看起来比输入盒「胖一圈」。
+     底边仍贴输入盒上沿：--composer-pt 归零（.attachRail 的 bottom 走 100% - 该值）。 */
+  --chat-pad: 12px;
   --composer-pt: 0px;
   // 内边距对齐消息区（.scroll 的 12px），输入盒与消息左右边缘严格对齐
   padding: 0px 12px;
@@ -1395,16 +1400,28 @@
   transition: 0.15s;
 }
 
+/* 有附件横条时与输入盒「连体」（2026-11-12，参考引用条的附着观感）：
+   横条（公共 .attachRail）顶角 18px、底边不描边，正好压在输入盒上沿 ——
+   此时输入盒上两角改直角、上边框换成 --line-soft 当分隔线（等同引用条 border-bottom），
+   两块拼成一整块；没有横条时仍是四角全圆的独立输入盒。 */
+.chatComposerWrap[data-attach='on'] .chatComposer {
+  border-top-color: var(--line-soft);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
 /* ── 引用条（2026-10-30，照样新建任务 Chat 页 Composer 的 .quote-bar） ──
    附着在输入盒**上沿**：挂在 .chatComposer 内部当首行，顶部圆角由输入盒的 overflow:hidden 裁切。
-   一条引用 = 整行；多条 = 同一行平分宽度，每格独立跳转 + 独立 ✕。 */
+   一条引用 = 整行；多条 = 同一行平分宽度，每格独立跳转 + 独立 ✕。
+   底色（2026-11-12）：改用 --surface —— 与待发送附件条（公共 .attachRail 的 background: var(--surface)）
+   完全同一个色值，两条附着条上下相邻时不再一深一浅；原来是更暗的 --strip-bg。 */
 .chatQuoteBar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 7px 8px 7px 12px;
   border-bottom: 1px solid var(--line-soft);
-  background: var(--strip-bg);
+  background: var(--surface);
   color: var(--text-2);
   font-size: 12px;
 }
