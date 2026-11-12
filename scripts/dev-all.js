@@ -32,6 +32,7 @@ import { patchPiAiReplay } from './patch-pi-ai-replay.mjs'
 import { patchPiAiEffort } from './patch-pi-ai-effort.mjs'
 import { patchShellTrash } from './patch-shell-trash.mjs'
 import { patchFsAutoEscalate } from './patch-fs-auto-escalate.mjs'
+import { patchShellAutoEscalate } from './patch-shell-auto-escalate.mjs'
 import { ProcessGuard } from '@dasep-ai/core'
 import { load, dump } from 'js-yaml'
 import {
@@ -259,6 +260,39 @@ const DEFAULT_AGENT_MODEL_ROW = `- id: agent-default-model
     provider: deepseek-official
     model: deepseek-v4-pro
     reasoningEffort: high`
+
+/**
+ * 读 profile patch 顶层 `agent-default-model` 块的当前值，作为后台 LLM 调用的默认模型真源。
+ *
+ * 背景（2026-11-12）：`dasep-desktop/host/dasep-office-tools.ts#resolveDefaultModel` 在装配期
+ * 常读不到 `agentDefaultModel` 服务，会落到 `probeDefaultModel(config)` 兜底 —— 该兜底取
+ * `llm-pi-ai.providers` 的第一个（intern-s1 / intern-s2），与用户在「设置模型」里选定的
+ * 全局默认不一致。于是群聊 Router（5s 超时）、长期记忆蒸馏、自动压缩（30s 超时）全打到
+ * 慢模型上，超时后统一报 `模型生成失败（终止原因：aborted）`。
+ * 这里把 profile 顶层那一行作为单一真源注入 DSH 进程 env（office 桥 env 优先级最高），
+ * 不硬编码任何 provider/model：用户改默认模型后重启即自动跟随。
+ *
+ * ⚠️ 本文件是纯 .js（ESM），**不能写 TS 类型注解**：根 package.json 无 `type: module`，
+ * Node 走「CJS 探测失败 → 重解析 ESM」路径时不做类型擦除，`: {…}` 会直接 SyntaxError。
+ * 类型信息只放 JSDoc，兼容所有 Node 版本 / 解析路径。
+ *
+ * @returns {{ provider: string, model: string }} 读不到时两字段为空串，调用方据此跳过注入
+ */
+function readAgentDefaultModel() {
+  try {
+    const text = readFileSync(join(DSH_HOME, 'profiles', 'dasep', 'cordis.patch.yml'), 'utf8')
+    const start = text.search(/^-\s*id:\s*agent-default-model\b/m)
+    if (start < 0) return { provider: '', model: '' }
+    const rest = text.slice(start + 1)
+    const end = rest.search(/^-\s/m)
+    const block = end < 0 ? rest : rest.slice(0, end)
+    const provider = /^\s+provider:\s*(\S+)\s*$/m.exec(block)?.[1] ?? ''
+    const model = /^\s+model:\s*(\S+)\s*$/m.exec(block)?.[1] ?? ''
+    return { provider, model }
+  } catch {
+    return { provider: '', model: '' }
+  }
+}
 
 /**
  * 按顶层序列项（列 0 的 `- `）把 profile patch 文本切成块：缩进的续行归入当前块，首个 `- `
@@ -1157,6 +1191,17 @@ async function main() {
   //      重启 DSH 生效。
   if (vendorPatchesEnabled) patchFsAutoEscalate()
 
+  // 2.49) shell 越界操作「一次就弹审批」（2026-11-12，呼应 2.48）：
+  //      2.48 只覆盖了 tool-fs（write/edit/apply_patch），但删工作区外文件是走 shell（rm /
+  //      Remove-Item）—— 围栏同样抛 FS_SANDBOX_DENIED，而 tool-bash / tool-pwsh 的 execute 只有
+  //      模型显式带 sandbox_permissions + justification 才提权，于是「删别的目录」被硬拒、模型自报
+  //      「位于工作区之外…当前权限不允许」。本补丁把 2.48 已验证的「被拒不弹审批就自动弹一次」行为
+  //      补到 bash/pwsh：结果里 sandbox.denied === true 且当前档是 workspace-write、且本次未显式带
+  //      sandbox_permissions 时，就地发起一次 danger-full-access 审批；批准即用升级策略重试该命令，
+  //      拒绝则按原有失败返回（同一 工具:workdir 不再重复弹窗）。幂等、fail-open，复用 2.48 的
+  //      DASEP_FS_AUTO_ESCALATE=0 总开关（与 fs 共用同一个阀，便于一起关）。重启 DSH 生效。
+  if (vendorPatchesEnabled) patchShellAutoEscalate()
+
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
   //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且
   //      last-url 指向它）时跳过守护，复用现有实例。
@@ -1203,6 +1248,7 @@ async function main() {
       log(`127.0.0.1:${DSH_PORT_PREFERRED} 已被占用，DSH 顺延到空闲端口 127.0.0.1:${DSH_PORT}`)
     }
     const dshPatch = writeRuntimePatch(DSH_PORT)
+    const officeDefaultModel = readAgentDefaultModel()
     log(`启动 DSH 托管进程（127.0.0.1:${DSH_PORT}，崩溃自动重启；overlay=${dshPatch}）…`)
     const dsh = new ProcessGuard({
       name: 'dasep-dsh',
@@ -1213,7 +1259,21 @@ async function main() {
       // 指向运行时拷贝目录 ~/.dasep/config（dev-all 已把仓库 config/ 幂等拷入），不读仓库目录。
       // DASEP_TRASH_TRACE=1：回收站补丁的双端探针开关（trash-argv.log / trash-ps.log），
       // 排障期常开；定位完成后可去掉（patch-shell-trash.mjs / dasep-trash-preamble.ps1 尾部注释）。
-      env: { ...process.env, DSH_HOME, DASEP_CONFIG_DIR: RUNTIME_CONFIG_DIR, DASEP_SKILL_PACK_DIR: join(DESKTOP_DIR, 'assets'), DASEP_TRASH_TRACE: '1' },
+      // DASEP_OFFICE_LLM_*：把「设置模型」的全局默认值显式喂给 office 桥，避免装配期服务未就绪
+      // 时兜底到 providers 第一个（intern-s1）。用户显式设的同名 env 优先。见 readAgentDefaultModel()。
+      env: {
+        ...process.env,
+        DSH_HOME,
+        DASEP_CONFIG_DIR: RUNTIME_CONFIG_DIR,
+        DASEP_SKILL_PACK_DIR: join(DESKTOP_DIR, 'assets'),
+        DASEP_TRASH_TRACE: '1',
+        ...(officeDefaultModel.provider !== '' && officeDefaultModel.model !== ''
+          ? {
+              DASEP_OFFICE_LLM_PROVIDER: process.env.DASEP_OFFICE_LLM_PROVIDER ?? officeDefaultModel.provider,
+              DASEP_OFFICE_LLM_MODEL: process.env.DASEP_OFFICE_LLM_MODEL ?? officeDefaultModel.model,
+            }
+          : {}),
+      },
       restart: { maxRestarts: 8, backoffMs: 1000 },
       logger: logger.child('dasep-dsh'),
       // 捕获 DSH 启动打印的 token URL（形如 `dasep-frontend: http://127.0.0.1:<port>/?token=...`，<port>

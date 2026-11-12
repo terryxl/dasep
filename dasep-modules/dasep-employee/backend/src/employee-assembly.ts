@@ -211,7 +211,13 @@ interface MinimalCtx {
   on?(event: string, listener: (...args: never[]) => unknown, options?: unknown): unknown
   effect?(fn: () => () => void, label?: string): unknown
   inject?(deps: string[], cb: (scoped: unknown) => void): void
-  tools?: { schemas(scope?: unknown): readonly { name: string }[] }
+  tools?: {
+    schemas(scope?: unknown): readonly {
+      name: string
+      description?: unknown
+      parameters?: unknown
+    }[]
+  }
 }
 
 /** agent 作用域上的 tools.restrict（裸函数调用：restrict 内部用 this.ctx 解析作用域）。 */
@@ -1189,14 +1195,32 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                     ...(await retrievalSectionsFor({ employeeId: cap.employeeId, name: cap.employee.name }, teamIds)),
                   ]
                 : []
-              // ③b 诊断口径：配置项（归一后）vs 真正上 wire 的本地工具。
-              //     「配了 5 个只生效 3 个」这类问题只看日志就能定位（归一没匹配上 / 被权限档摘掉）。
-              const wireNames = Array.isArray(result.tools)
-                ? (result.tools as { name?: unknown }[])
-                    .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
-                    .filter((n): n is string => typeof n === 'string' && n !== '')
-                : []
-              const usableLocal = wireNames.filter((n) => !COLLAB_TOOL_SET.has(n) && n !== RUN_CODE_NAME)
+              // ③b 工具目录真源 = 当前 agent **实际可见**的 schemas 快照（pre-step restrict 已生效）。
+              //     ⚠️ 不能读 `result.tools`：vendor `core/system-prompt/src/index.ts:674-694`
+              //     的 assemble waterfall 里传给钩子的 assembly **不含 tools**，tools 是
+              //     `next()` 返回之后才由 SystemPrompt 用 `{ ...transformed, tools }` 附加上去的。
+              //     旧实现读 result.tools 恒为 undefined → 工具目录被喂空清单，提示词写成
+              //     「本会话没有挂任何工具」，模型于是回「当前会话没有可用的交互工具」，
+              //     ask_user_question / present 明明在 wire 上却永远不会被调用（2026-11-12 修复）。
+              //     ② 的 wire 过滤在 result.tools 为 undefined 时同样是 no-op，
+              //     实际裁剪一直靠 pre-step 的 restrict —— 这里用同一份 deny 减法，
+              //     保证「提示里有的工具一定调得到」（含常驻豁免的交互/协作工具）。
+              const visibleSchemas = (() => {
+                const t = c.tools
+                if (t === undefined || typeof t.schemas !== 'function' || agentEarly === undefined) return []
+                const deny = new Set(denyFor(agentEarly, cap))
+                return t.schemas(agentEarly)
+                  .filter((s) => typeof s.name === 'string' && s.name !== '' && s.name !== RUN_CODE_NAME && !deny.has(s.name))
+                  .map((s) => ({
+                    name: s.name,
+                    description: typeof s.description === 'string' ? s.description : '',
+                    ...(s.parameters !== null && typeof s.parameters === 'object'
+                      ? { parameters: s.parameters as Record<string, unknown> }
+                      : {}),
+                  }))
+              })()
+              const wireNames = visibleSchemas.map((s) => s.name)
+              const usableLocal = wireNames.filter((n) => !COLLAB_TOOL_SET.has(n))
               const matrix = loadPermissionMatrix()
               log().info('权限矩阵已加载', { ...WHERE, fields: { employeeId: cap.employeeId } })
               const configured = normalizeCapabilityAllowlist(cap.allowlist, matrix.toolGroups)
@@ -1224,18 +1248,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 },
                 mode: currentMode(sessionId),
                 matrix,
-                tools: Array.isArray(result.tools)
-                  ? (result.tools as { name?: unknown; description?: unknown; parameters?: unknown }[])
-                      .filter((t): t is { name: string; description?: unknown; parameters?: unknown } =>
-                        typeof t === 'object' && t !== null && typeof t.name === 'string' && t.name !== '')
-                      .map((t) => ({
-                        name: t.name,
-                        description: typeof t.description === 'string' ? t.description : '',
-                        ...(t.parameters !== null && typeof t.parameters === 'object'
-                          ? { parameters: t.parameters as Record<string, unknown> }
-                          : {}),
-                      }))
-                  : [],
+                // 2026-11-12：数据源改为 ③b 算出的「真实可见 schemas」，不再读恒为 undefined 的
+                // `result.tools`（vendor 在 waterfall 之后才附加 tools，见 ③b 注释）。
+                tools: visibleSchemas,
                 collabTools: COLLAB_TOOL_SET,
                 skillIds: cap.skills,
                 skillCatalog,

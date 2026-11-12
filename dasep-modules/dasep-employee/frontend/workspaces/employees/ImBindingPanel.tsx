@@ -24,7 +24,7 @@
  * ## 语义（对齐 backend employee/imBindings · imBind · imUnbind）
  * 绑定 = 外部会话键（微信 from_user_id / room_id；QQ openid / channel_id）→ 员工/群聊 UUID。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createDshRpc, type ImBindingWire, type ImChannelId } from '@dasep-ai/common'
 import { openExternalInBrowser } from '../../lib/openExternal'
 import type { useEmployeeRpc, ImChannelStatusWire, ImScanPhaseWire } from './services/employee.rpc'
@@ -95,9 +95,6 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
   const [wxContent, setWxContent] = useState<string | null>(null)
   const [wxHint, setWxHint] = useState<string | null>(null)
   const [wxError, setWxError] = useState<string | null>(null)
-  const qqTimer = useRef<ReturnType<typeof setInterval> | null>(null)
-  /** 码过期后自动换一张的节流时间戳（8s），避免轮询里疯狂重开。 */
-  const lastAutoStart = useRef(0)
 
   // 高级：手动填外部会话标识
   const [advOpen, setAdvOpen] = useState(false)
@@ -177,17 +174,9 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     }
   }, [])
 
-  /**
-   * 拉一次 QQ 扫码相位。
-   *
-   * 相位语义见后端 `im/qq-scan-bind.ts`：
-   * - `waiting` → 记下码（缓存，后续相位不清）；
-   * - `idle` → 码过期（后端不自动续码），这里 8s 节流后重开一张；
-   * - `bound` → 凭据已落盘，回读通道状态（可能还是「连接中」，交给状态行显示）。
-   */
-  const pollScan = useCallback(async (): Promise<void> => {
-    try {
-      const s = await rpc.imScanState()
+  /** 统一落地扫码相位：`waiting` 记码（缓存不清）、`bound` 收码+回读通道状态。所有相位来源都走这里。 */
+  const applyScanState = useCallback(
+    (s: ImScanPhaseWire): void => {
       setQqScan(s)
       if (s.phase === 'waiting') setQqQr({ qrSvg: s.qrSvg, url: s.url })
       if (s.phase === 'bound') {
@@ -195,48 +184,62 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
         setQqQr(null)
         void loadImStatus()
       }
-      if (s.phase === 'idle' && Date.now() - lastAutoStart.current > 8000) {
-        lastAutoStart.current = Date.now()
-        setQqScan(await rpc.imScanStart())
-      }
+    },
+    [loadImStatus],
+  )
+
+  /**
+   * `imScanStart` 后二维码是**异步渲染**的（后端 `onUrl` 回调才把相位落成 waiting），
+   * start 的同步返回值只是 idle。不再用常驻轮询：这里短间隔拉几次相位（约 3s 内），
+   * 拿到非 idle（waiting/failed/bound…）即止，拿不到就返回最后一次状态交给 UI 显示。
+   */
+  const awaitScanReady = useCallback(async (): Promise<ImScanPhaseWire> => {
+    let s = await rpc.imScanState()
+    for (let i = 0; i < 5 && s.phase === 'idle'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      s = await rpc.imScanState()
+    }
+    return s
+  }, [rpc])
+
+  /** 手动「检查扫码状态」：拉一次相位并落地（扫码后确认是否绑定成功用）。 */
+  const checkScanStatus = useCallback(async (): Promise<void> => {
+    try {
+      applyScanState(await rpc.imScanState())
     } catch (err) {
       setQqScan({ phase: 'failed', reason: err instanceof Error ? err.message : String(err) })
     }
-  }, [rpc, loadImStatus])
+  }, [rpc, applyScanState])
 
+  /**
+   * QQ 通道挂载时取一次相位（idle/failed 才重新开码），离开绑定页（组件卸载）
+   * 时停掉后端扫码 SDK 循环——避免「没人看页面也在后台空转 + 打日志」。
+   * 不再使用 setInterval 自动轮询刷新。
+   */
   useEffect(() => {
-    if (channel !== 'qq') {
-      if (qqTimer.current !== null) {
-        clearInterval(qqTimer.current)
-        qqTimer.current = null
-      }
-      return
-    }
+    if (channel !== 'qq') return
     let alive = true
     void (async () => {
       try {
         const s = await rpc.imScanState()
         if (!alive) return
-        setQqScan(s)
+        applyScanState(s)
         // 打开面板时没有在跑的扫码（idle / 上次 failed）→ 立刻要一张新码
         if (s.phase === 'idle' || s.phase === 'failed') {
-          lastAutoStart.current = Date.now()
-          const started = await rpc.imScanStart()
-          if (alive) setQqScan(started)
+          await rpc.imScanStart()
+          const ready = await awaitScanReady()
+          if (alive) applyScanState(ready)
         }
       } catch (err) {
         if (alive) setQqScan({ phase: 'failed', reason: err instanceof Error ? err.message : String(err) })
       }
     })()
-    qqTimer.current = setInterval(() => void pollScan(), 1500)
     return () => {
       alive = false
-      if (qqTimer.current !== null) {
-        clearInterval(qqTimer.current)
-        qqTimer.current = null
-      }
+      // 离开 IM 绑定页 / 切走 QQ 通道 → 停掉后端扫码 SDK 循环
+      void rpc.imScanStop()
     }
-  }, [channel, rpc, pollScan])
+  }, [channel, rpc, applyScanState, awaitScanReady])
 
   // 切到微信且还没有码/错 → 自动拉一张
   useEffect(() => {
@@ -249,9 +252,10 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     setNotice(null)
     try {
       if (channel === 'qq') {
-        lastAutoStart.current = Date.now()
         setQqQr(null)
-        setQqScan(await rpc.imScanStart())
+        setQqScan({ phase: 'idle' })
+        await rpc.imScanStart()
+        applyScanState(await awaitScanReady())
       } else {
         await startWechat()
       }
@@ -270,8 +274,9 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
     try {
       setQqImStatus(await rpc.imScanReset())
       setQqQr(null)
-      lastAutoStart.current = Date.now()
-      setQqScan(await rpc.imScanStart())
+      setQqScan({ phase: 'idle' })
+      await rpc.imScanStart()
+      applyScanState(await awaitScanReady())
       setNotice('已解绑 QQ 机器人，请重新扫码')
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -474,6 +479,17 @@ export function ImBindingPanel(props: ImBindingPanelProps): React.JSX.Element {
           <button type="button" className={styles.btnGhost} disabled={busy} onClick={() => void refreshQr()}>
             {busy ? '处理中…' : '刷新二维码'}
           </button>
+          {channel === 'qq' ? (
+            <button
+              type="button"
+              className={styles.btnGhost}
+              disabled={busy}
+              title="已取消自动轮询：扫码后点此刷新相位（确认是否绑定成功）"
+              onClick={() => void checkScanStatus()}
+            >
+              检查扫码状态
+            </button>
+          ) : null}
           {channel === 'qq' && qqConnected ? (
             <button type="button" className={styles.btnGhost} disabled={busy} onClick={() => void unbindQq()}>
               解绑机器人

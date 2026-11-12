@@ -397,17 +397,19 @@ test('TC-174b 大 roster 时未派发回执不超聊天消息上限', () => {
   assert.doesNotMatch(hint, /「员工100」/)
 })
 
-// 2026-11-09 定版：L0 全未命中时「反馈与派发解耦」的分流矩阵。
-// 非任务类（在不在/收到/好）在非严格模式下助理即时回执后终止，零唤醒；
-// 严格模式下助理回执后仍立即唤醒管家（一切无 @ 消息都交管家参与）。
-test('TC-174c 无 @ 消息分流：寒暄零唤醒 / 严格模式唤醒管家 / 派活走管家主路径', () => {
+// 2026-11-12 定版：L0 全未命中时「反馈与派发解耦」的分流矩阵。
+// **只有纯问候/附和**在非严格模式下助理即时回执后终止（零唤醒）；
+// 其余一切非问候消息（派活 / 提问 / 观点 / 闲聊）一律投喂管家，
+// 避免助理用「没检测到要派的活儿」把话挡在管家之外、群聊模型链被掐断。
+test('TC-174c 无 @ 消息分流：纯问候零唤醒 / 非问候一律交管家', () => {
   assert.equal(looksLikeTask('在不在'), false)
   assert.equal(looksLikeTask('收到，谢谢'), false)
   assert.equal(looksLikeTask('帮我整理一下会议纪要'), true)
 
   const casual = resolveNoMentionDispatch({ isTask: false, isCasual: true, strictMode: false })
   assert.deepEqual(casual, { kind: 'casual', wakeLead: false })
-  assert.match(formatNoMentionReceipt(casual), /不打扰大家/)
+  assert.match(formatNoMentionReceipt(casual), /有事直接说/)
+  assert.doesNotMatch(formatNoMentionReceipt(casual), /不打扰大家/)
 
   const casualStrict = resolveNoMentionDispatch({ isTask: false, isCasual: true, strictMode: true })
   assert.deepEqual(casualStrict, { kind: 'casual', wakeLead: true })
@@ -417,6 +419,10 @@ test('TC-174c 无 @ 消息分流：寒暄零唤醒 / 严格模式唤醒管家 / 
   assert.deepEqual(task, { kind: 'task' })
   assert.match(formatNoMentionReceipt(task), /交给团队管家拆活分派/)
   assert.match(formatNoMentionReceipt(task), /排队接上/)
+
+  // 2026-11-12：unknown（非问候、也非明确派活）必须交管家，不能零唤醒。
+  assert.deepEqual(resolveNoMentionDispatch({ isTask: false, isCasual: false, strictMode: false }), { kind: 'task' })
+  assert.deepEqual(resolveNoMentionDispatch({ isTask: false, isCasual: false, strictMode: true }), { kind: 'task' })
 
   // 严格模式不改变派活类消息的决策（仍走主路径，不额外跑 Router）
   assert.deepEqual(resolveNoMentionDispatch({ isTask: true, isCasual: false, strictMode: true }), { kind: 'task' })

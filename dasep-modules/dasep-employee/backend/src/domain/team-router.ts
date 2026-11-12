@@ -13,10 +13,10 @@
  *     ④ 状态类（进度/还在/忙/好了吗…）：**一律由助理直答**（职责划分，严格模式也不例外）；
  *        带「上面/那个/刚才」的指代式追问由 `isDeicticStatusQuery` + `pickDeicticTask`
  *        定位那条具体任务，不再笼统报「当前谁在跑」
- *     ⑤ L0 全未命中 → 交 `resolveNoMentionDispatch`：
- *        非任务类（寒暄/附和/「在不在」）→ 助理即时回执后终止，非严格模式零唤醒；
- *        像派活 / 严格模式 → 助理即时回执 + 立即投喂管家；
- *        仅管家不可用或投喂失败时才回落到 Router L1 判归属。
+ *     ⑤ L0 全未命中 → 交 `resolveNoMentionDispatch`（2026-11-12 用户口径）：
+ *        **只有纯问候/附和** → 助理即时回执后终止，非严格模式零唤醒；
+ *        其余一切（派活 / 提问 / 观点 / 闲聊等非问候）→ 助理即时回执 + 立即投喂管家；
+ *        严格模式下纯问候也唤醒管家；仅管家不可用或投喂失败时才回落到 Router L1 判归属。
  *
  * ⚠️ **反馈与派发解耦**：助理回执在消息落库瞬间发出，不等任何模型调用；
  *    一次消息只走一条派发链（主路径成功绝不重复跑 Router）。
@@ -235,14 +235,18 @@ export function formatDeicticTaskStatus(task: TaskStatusRef, ownerName: string |
 
 /**
  * 无 @ 消息的派发决策（纯函数，口径可单测）。
- * 调用方把「是不是寒暄」「是不是任务」「严格模式」算好传进来：
  *
- *   · `task`   → 助理即时回执 + 主路径投喂管家（管家忙由 mailbox steer/queue 追加，任务不丢）；
- *   · `casual` → 助理即时回执后终止：非严格模式**零唤醒**（不叫管家、不叫员工、不跑 Router）；
- *                严格模式仍立即唤醒管家（「一切无 @ 消息都交管家参与」，但不牺牲即时反馈）。
+ * 2026-11-12 用户口径：**默认非问候、没有 @ 的消息一律给管家直接处理**。
+ * 旧版把「不像派活也不是寒暄」的 unknown 当成 casual 零唤醒，会让真人一句话
+ * 被助理用「没检测到要派的活儿」挡回去，管家根本没机会接 —— 群聊因此也不会
+ * 跑模型、自然不可能触发 ask_user_question 之类的交互工具。
  *
- * ⚠️ 寒暄判定不在这里做：`isAcknowledgement` 来自 ticket-assessor（不进 domain barrel），
- *    由后端调用方传入 `isCasual`，避免前端 tsc 被 ticket-core 牵连。
+ * 调用方把「是不是纯问候」「是不是任务」「严格模式」算好传进来：
+ *   · `casual`（仅纯问候/附和）→ 非严格模式**零唤醒**；严格模式仍唤醒管家；
+ *   · 其余一律 `task` → 助理即时回执 + 主路径投喂管家（忙时 mailbox steer/queue 追加）。
+ *
+ * ⚠️ `isCasual` 必须是「纯问候」而不是「非任务」：`classifyIntent` 的 unknown
+ *    （提问/观点/闲聊）不是寒暄，交管家判断比在正则层替它把话吞掉更安全。
  */
 export type NoMentionDispatch =
     | { kind: 'task' }
@@ -253,7 +257,8 @@ export function resolveNoMentionDispatch(input: {
     isCasual: boolean
     strictMode: boolean
 }): NoMentionDispatch {
-    if (input.isTask && !input.isCasual) return { kind: 'task' }
+    // 只有「纯问候」才可能零唤醒；非问候一律投喂管家（isTask 仅用于日志/回执措辞）。
+    if (!input.isCasual) return { kind: 'task' }
     return { kind: 'casual', wakeLead: input.strictMode }
 }
 
@@ -262,9 +267,11 @@ export function formatNoMentionReceipt(dispatch: NoMentionDispatch): string {
     if (dispatch.kind === 'task') {
         return '已收到，正在交给团队管家拆活分派；管家正在执行任务时这条会排队接上，不会丢。'
     }
+    // 2026-11-12：删掉「没检测到要派的活儿，就不打扰大家了」——那是规则层的
+    // 主观判断，非问候消息现在一律交管家，助理不该替它宣布「不派活」。
     return dispatch.wakeLead
         ? '已收到，这句话不用派活；已同步给团队管家。'
-        : '已收到，这句没检测到要派的活儿，就不打扰大家了。有事直接说，或 @ 指定员工。'
+        : '已收到，有事直接说，或 @ 指定员工。'
 }
 
 /**

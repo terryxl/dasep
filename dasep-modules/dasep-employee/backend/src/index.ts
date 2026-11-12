@@ -60,7 +60,7 @@ import { getDistillLlm } from './employee-memory-distill.ts'
 // IM 通道（QQ）：手机 QQ ↔ 员工/团队。零第三方依赖（Node 内置 fetch / WebSocket）。
 import { createQqChannel, type QqChannel } from './im/qq-channel.js'
 // 扫码接入（2026-11-01 晚）：模块自带，不依赖官方插件的路由 —— 插件停用也能出码。
-import { initQqScan, qqScanState, resetQqScanState, startQqScan } from './im/qq-scan-bind.js'
+import { initQqScan, qqScanState, resetQqScanState, startQqScan, stopQqScan } from './im/qq-scan-bind.js'
 // 团队聊天室镜像：员工在群里说的话顺带回发到绑定过的 QQ 群（装饰 chatStore，业务侧零改动）。
 import { withTeamImMirror } from './im/team-mirror.js'
 
@@ -201,6 +201,39 @@ function subscribePluginManager(ctx: ModuleRpcContext, onReady: (m: PluginManage
 /** P1(S29) 内置 Lead 模板名（与 config/market/digital-employees.json 的 builtin 条目一致；兜底文案在下方）。 */
 const BUILTIN_LEAD_NAME = '管家'
 
+/**
+ * 内置管家的**初始默认配置**（2026-11-12 用户口径：内置即可用、可写入、权限相关能力配齐）。
+ *
+ * 管家是随软件安装自动装配的系统员工，用户没机会在向导里勾能力，因此默认值必须一次给够：
+ *  - 文件读写沿用普通员工默认（fsRead + fsWrite 两组）；
+ *  - **shell / codeExec 必给**：harness 的 fs 工具集没有 delete，删文件只能走命令行；
+ *    之前只读档 + 无 pwsh ⇒ 越界/危险操作连工具都调不出来，审批条自然弹不出（见当日记忆）；
+ *  - 委派/协作与交互常备：管家要分派任务、向真人提问。
+ * 权限档给 `workspace-write` 而非 `read-only`：read-only 矩阵 `approval:never`/`shell:hide`，
+ * 该档设计上就不弹审批；工作区可写档才会把危险动作交给真人裁决。
+ * ⚠️ 这里只列**真实工具名**（装配按名裁剪），不要写 toolGroups 组名——组名只有 RPC 保存时才展开。
+ */
+const BUILTIN_LEAD_DEFAULT_SANDBOX_MODE = 'workspace-write'
+const BUILTIN_LEAD_DEFAULT_CAPABILITIES: readonly string[] = [
+    // 文件系统 · 读 / 写
+    'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
+    // 命令 / 代码执行（权限相关：删文件、越界写、危险命令都从这里发起，由闸门决定要不要审批）
+    'pwsh', 'bash', 'run_code',
+    // 联网
+    'web_fetch',
+    // 委派与协作
+    'subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents',
+    // 交互
+    'ask_user_question', 'present',
+]
+
+/**
+ * 旧版内置管家默认（11-12 之前）。只用于识别「真人从未改过配置」的老库并做**一次性**升级：
+ * 能力白名单恰好是这 5 项、且权限档仍是 read-only ⇒ 判为旧默认；改过任一项就完全不动，
+ * 避免把用户手工收紧/放宽过的配置覆盖回去。
+ */
+const LEGACY_BUILTIN_LEAD_CAPABILITIES: readonly string[] = ['read', 'write', 'edit', 'web_fetch', 'subagent']
+
 /** P1(S29) 兜底模板（config 缺失/损坏时用，保证全新库首启必有可用 Lead）。 */
 const BUILTIN_LEAD_FALLBACK = {
     role: '系统内置团队管家（Lead）：接收真人意图，判断任务还是讨论；任务是拆解目标、选定最合适的成员指派、跟进进度与风险，及时向真人上报状态',
@@ -228,19 +261,66 @@ function parseTags(raw: string | null | undefined): string[] | undefined {
 }
 
 /**
+ * 把老库里「仍是旧默认」的内置管家升级到 11-12 新默认（能力白名单 + 可写权限档）。
+ *
+ * 为什么需要：ensureBuiltinLead 只在管家缺失时创建，已装用户重启不会重写配置；只改新建分支
+ * 的话老用户永远拿不到新默认。判据刻意保守——能力清单恰好等于旧 5 项且权限档仍是 read-only
+ * 才动，用户手工改过任一项就完全跳过（被停用的也只改配置、不改 status）。
+ * 升级后条件不再成立 ⇒ 天然幂等，不会每次启动重复写库。
+ */
+async function upgradeBuiltinLeadDefaults(
+    db: { query<T>(sql: string, params?: unknown[]): Promise<T[]> },
+    store: NonNullable<typeof employeeStore>,
+    row: { id: string; name: string; sandbox_mode: string | null },
+): Promise<void> {
+    if (row.sandbox_mode !== 'read-only') return
+    const capRows = await db.query<{ tool_name: string }>(
+        'SELECT tool_name FROM dasep_employee_capability WHERE employee_id = ?', [row.id],
+    )
+    const caps = capRows.map((r) => r.tool_name)
+    const isLegacy = caps.length === LEGACY_BUILTIN_LEAD_CAPABILITIES.length
+        && LEGACY_BUILTIN_LEAD_CAPABILITIES.every((c) => caps.includes(c))
+    if (!isLegacy) return
+    try {
+        await store.upsert({
+            id: row.id,
+            name: row.name,
+            capabilityAllowlist: [...BUILTIN_LEAD_DEFAULT_CAPABILITIES],
+            sandboxMode: BUILTIN_LEAD_DEFAULT_SANDBOX_MODE,
+        })
+        log().info('内置管家默认配置已升级（能力白名单 + 可写权限档）', {
+            where: `${WHERE.file}#upgradeBuiltinLeadDefaults()`,
+            fields: { employeeId: row.id, caps: BUILTIN_LEAD_DEFAULT_CAPABILITIES.length, sandboxMode: BUILTIN_LEAD_DEFAULT_SANDBOX_MODE },
+        })
+    } catch (err) {
+        // 名称/昵称查重等偶发冲突不该被外层误报成「内置 Lead 装配失败」，也不阻断启动。
+        log().warn(`内置管家默认配置升级失败（不影响启动，下次重试）：${String(err)}`, {
+            where: `${WHERE.file}#upgradeBuiltinLeadDefaults()`,
+            fields: { employeeId: row.id },
+        })
+    }
+}
+
+/**
  * P1(S29)：确保系统内置 Lead 存在（幂等）。
  *
- * - 查 `is_builtin=1 AND kind='lead'`：存在（含被停用）→ 跳过（停用是真人主动行为，尊重）；
+ * - 查 `is_builtin=1 AND kind='lead'`：存在（含被停用）→ 不重建；仅当配置仍是旧默认时
+ *   做一次能力/权限档升级（11-12），停用状态等真人设置一律尊重；
  * - 缺失 → 从市场模板（name=BUILTIN_LEAD_NAME）取文案；模板缺失用内置兜底文案；
- *   名字被普通员工占用 → 自动加序号（系统协调者 2…）；upsert 写 kind='lead' + isBuiltin=true。
+ *   名字被普通员工占用 → 自动加序号（系统协调者 2…）；upsert 写 kind='lead' + isBuiltin=true，
+ *   并一次性落好「能力白名单 + workspace-write 权限档」，初始安装即开箱可用。
  * - 失败不阻断装配（warn；下次启动重试——「内置 Lead 一定存在」由每次启动兜底）。
  */
 async function ensureBuiltinLead(db: { query<T>(sql: string, params?: unknown[]): Promise<T[]> }, store: NonNullable<typeof employeeStore>): Promise<void> {
     try {
-        const existing = await db.query<{ id: string; name: string }>(
-            "SELECT id, name FROM dasep_employee WHERE is_builtin = 1 AND kind = 'lead' LIMIT 1",
+        const existing = await db.query<{ id: string; name: string; sandbox_mode: string | null }>(
+            "SELECT id, name, sandbox_mode FROM dasep_employee WHERE is_builtin = 1 AND kind = 'lead' LIMIT 1",
         )
-        if (existing.length > 0) return
+        const found = existing[0]
+        if (found !== undefined) {
+            await upgradeBuiltinLeadDefaults(db, store, found)
+            return
+        }
         // 模板文案：优先市场 seed（config/market/digital-employees.json），缺失用兜底。
         const tplRows = await db.query<{ id: string; role: string | null; persona: string | null; capability_tags: string | null }>(
             'SELECT id, role, persona, capability_tags FROM dasep_employee_market WHERE name = ? AND source = ? LIMIT 1',
@@ -263,7 +343,8 @@ async function ensureBuiltinLead(db: { query<T>(sql: string, params?: unknown[])
             role,
             persona,
             model: '',
-            capabilityAllowlist: ['read', 'write', 'edit', 'web_fetch', 'subagent'],
+            capabilityAllowlist: [...BUILTIN_LEAD_DEFAULT_CAPABILITIES],
+            sandboxMode: BUILTIN_LEAD_DEFAULT_SANDBOX_MODE,
             capabilityTags: [...tags],
             kind: 'lead',
             isBuiltin: true,
@@ -740,6 +821,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         qqChannel?.sync()
         resetQqScanState()
         return qqChannel?.status() ?? null
+      },
+      // 离开绑定页 / 切通道时停掉后端扫码 SDK 循环（对应前端 imScanStop；避免后台空转 + 打日志）
+      'employee/imScanStop': async () => {
+        stopQqScan()
+        return qqScanState()
       },
     },
   )

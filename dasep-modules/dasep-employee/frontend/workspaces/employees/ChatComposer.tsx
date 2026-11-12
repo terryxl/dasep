@@ -502,7 +502,10 @@ export function ChatComposer(props: ChatComposerProps) {
                 {ICONS['paperclip']}
               </button>
             )}
-            {busy === true && onStop !== undefined ? (
+            {/* 生成中：输入框为空 → 显示「停止」并走 onStop；一旦用户又输入了内容
+                → 切回「发送」（点击走 onSend，外层决定直发还是入草稿条/队列）。
+                非生成中：始终「发送」。 */}
+            {(busy === true && onStop !== undefined && !(value.trim().length > 0 || folds.items.length > 0)) ? (
               <button
                 type="button"
                 className={styles.chatSendRound}
@@ -516,7 +519,9 @@ export function ChatComposer(props: ChatComposerProps) {
               <button
                 type="button"
                 className={styles.chatSendRound}
-                disabled={!canSend}
+                /* 生成中（busy）放开可点性：无输入→停止可点（能中断），有输入→发送可点
+                   （提交追加/草稿，由外层决定直发还是入队）；非生成中维持 !canSend 置灰。 */
+                disabled={busy === true ? false : !canSend}
                 aria-label="发送"
                 title="发送"
                 onClick={() => {

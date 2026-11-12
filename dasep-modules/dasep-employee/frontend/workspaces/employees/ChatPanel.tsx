@@ -55,6 +55,11 @@ import {
   // 模型任务中途询问确认 / 权限授权弹层（与主程序 Chat / 群聊共用同一套接入层）
   UserQuestionLayer,
   ApprovalAskLayer,
+  // 右侧分屏（与主程序 Chat 页同一份实现：布局 + 横条 + 正文 + 状态 hook）
+  SplitLayout,
+  splitCss,
+  useSplitWorkspace,
+  ChatPaneIconSplit,
 } from '@dasep-ai/component'
 import type { MockUiDefinition, TaskPlanCardTask } from '@dasep-ai/component'
 import { encodeQuotes, getDefaultLogger, logCatch, modelRequestIndexBySeq, type QuoteRef } from '@dasep-ai/common'
@@ -192,6 +197,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   /** 头部名字旁「编辑笔」回调（父级弹重命名对话框）；不传则不渲染笔。 */
   onRenameEmployee?: () => void
 }) {
+  /**
+   * 右侧分屏（打开回复里的网址 / 本地文件）：与主程序 Chat 页共用同一个公共 hook。
+   * 展开态、多 tab、拖拽宽度、全屏、刷新、复制、以及 window 上的
+   * `__dasepOpenInSplit` / `__dasepOpenFileInSplit` 钩子注册都在它里面；
+   * 本面板只负责渲染 `<SplitLayout>` 与头部那个开关按钮。
+   */
+  const split = useSplitWorkspace()
   /** chatOpen 结果（含真实 DSH sessionId）；null = 尚未就绪或打开失败。这是「当前主线」。 */
   const [chatSession, setChatSession] = useState<EmployeeChatOpenResult | null>(null)
   /**
@@ -730,6 +742,11 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   return (
     /* ChatDropZone = 拖拽落区（与壳 Chat 页同款组件，落下的文件直接进待发送横条）。 */
     <ChatDropZone className={styles.chatPanel} onAddFiles={attachments.addFiles}>
+      {/* 右侧分屏（与主程序 Chat 页同一份实现）：
+          左列仍是整块对话面板（头部 / tab / 消息流 / 输入框），右列是分屏横条 + 正文。
+          左列被标成 `data-dasep-chat-messages`（SplitLayout 默认打），
+          因此只有「消息区里的网址 / 文件」会在分屏打开，头部按钮、任务面板等仍走系统程序。 */}
+      <SplitLayout workspace={split}>
       <div className={styles.chatHead}>
         {avatarNode}
         <span className={styles.chatTitle}>
@@ -793,6 +810,19 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             </button>
           </div>
         )}
+        {/* 右侧分屏开关：与主程序对话标题栏那颗同款（展开态高亮）。 */}
+        <div className={styles.ssnWrap}>
+          <button
+            type="button"
+            className={split.open ? `${styles.headGhost} ${splitCss.toggleOn}` : styles.headGhost}
+            title={split.open ? '收起分屏' : '展开分屏（回复里的网址 / 文件在右侧打开）'}
+            aria-label={split.open ? '收起分屏' : '展开分屏'}
+            aria-pressed={split.open}
+            onClick={split.toggle}
+          >
+            <ChatPaneIconSplit />
+          </button>
+        </div>
       </div>
       {/* 自动重构提示（2026-10-31）：后端按「轮次 / 任务数」阈值重开了主线，上下文已交接。
           不提示的话用户会觉得「刚才聊的东西它怎么不记得了」——这是静默优化最容易踩的坑。 */}
@@ -967,6 +997,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           })}
         />
       )}
+      </SplitLayout>
     </ChatDropZone>
   )
 }

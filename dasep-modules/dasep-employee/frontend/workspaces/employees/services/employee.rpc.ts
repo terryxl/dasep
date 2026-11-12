@@ -274,6 +274,8 @@ export const EMPLOYEE_METHODS = {
   imScanState: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imScanState`,
   /** 解绑机器人：清凭据 + 停通道。 */
   imScanReset: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imScanReset`,
+  /** 停掉后端扫码 SDK 循环（离开绑定页 / 切通道时调用，避免后台空转）。 */
+  imScanStop: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/imScanStop`,
 } as const
 
 /** 已安装 skill 清单 wire（对齐 backend InstalledSkillWire）。 */
@@ -1080,6 +1082,8 @@ export function useEmployeeRpc() {
       imScanState: () => rpc.call<ImScanPhaseWire>(EMPLOYEE_METHODS.imScanState, { args: {} }),
       /** 解绑机器人：清凭据 + 停通道，返回通道状态。 */
       imScanReset: () => rpc.call<ImChannelStatusWire | null>(EMPLOYEE_METHODS.imScanReset, { args: {} }),
+      /** 停掉后端扫码循环（离开页面 / 切通道时调用）。 */
+      imScanStop: () => rpc.call<ImScanPhaseWire>(EMPLOYEE_METHODS.imScanStop, { args: {} }),
       // G1（2026-11-01）常驻职责：定时 / 事件触发
       /** 职责列表（不传 employeeId = 全库）。 */
       routineList: (employeeId?: string) =>

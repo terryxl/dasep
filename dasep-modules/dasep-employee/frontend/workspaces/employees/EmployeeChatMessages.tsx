@@ -378,7 +378,9 @@ const MessageRow = memo(function MessageRow({
               ))}
             </div>
           )}
-          {parsed.body !== '' ? <MarkdownText text={parsed.body} linkFiles={false} /> : null}
+          {/* linkFiles 用默认 true：正文里的本地路径要能点开（走右侧分屏，见 SplitLayout）。
+              原先关掉它是「模块页没有分屏」时代的折中，现在面板里已有分屏，应恢复可点。 */}
+          {parsed.body !== '' ? <MarkdownText text={parsed.body} /> : null}
         </div>
         {/* 元信息行：时间在左 + 悬浮显隐的 复制/删除 在右（2026-11-01，与左侧 AI 消息同一套交互）。
             多选模式下按钮隐藏、checkbox 落在气泡下方右侧（对齐主程序 .meSelect）。 */}
@@ -462,7 +464,8 @@ const MessageRow = memo(function MessageRow({
         {/* 正文气泡 */}
         <div className={styles.aiBubble}>
           {msg.text ? (
-            <MarkdownText text={msg.text} linkFiles={false} />
+            // linkFiles 默认 true：本地路径可点 → 右侧分屏打开（见 ChatPanel 的 SplitLayout）
+            <MarkdownText text={msg.text} />
           ) : showEmptyReplyHint ? (
             /* 空回复说明（2026-11-02）：推理模型把输出预算花在思考上、正文零字时，
                此前气泡一直空着像「卡死」。按正常回复样式给出原因 + 出路（重发 / 换模型）。

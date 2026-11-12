@@ -15,6 +15,41 @@
   overflow: hidden;
 }
 
+/* 「对话 / 推理链路」tab 行 + 右侧分屏开关（与主程序对话标题栏同款语义：展开态上主色）。
+   原先 chatTabs 自身 margin: 0 auto 居中；这里用一行 flex 包住 —— tab 仍居中、开关占右侧。 */
+.teamTabRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 0 8px;
+
+  > div {
+    margin: 0 auto;
+  }
+}
+
+/* 分屏开关：小圆角图标钮（展开态高亮由公共模块的 splitCss.toggleOn 提供）。 */
+.splitToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+
+  &:hover {
+    color: var(--text);
+    background: var(--white-07);
+  }
+}
+
 /* 消息滚动区。
    gap 40px / 内边距与单聊 .scroll 同口径（对齐「新建任务」对话窗口的消息间距）。
    ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距 12px，

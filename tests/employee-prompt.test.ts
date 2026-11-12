@@ -105,21 +105,25 @@ test('权限段：三档都写、当前档打标，边界由矩阵实时渲染',
   const sec = buildEmployeePermissionSection('workspace-write', MATRIX)
   assert.equal(sec.name, 'dasep:employee/permissions')
   assert.match(sec.text, /当前会话：工作区可写（workspace-write）/)
-  assert.match(sec.text, /read-only（只读）：/)
-  assert.match(sec.text, /danger-full-access（完全控制）：/)
+  assert.match(sec.text, /read-only（仅可查看）：/)
+  assert.match(sec.text, /danger-full-access（完全权限）：/)
   // workspace-write：工作区内可写、越界交沙箱、危险/联网需人工授权
   assert.match(sec.text, /写\/删：工作区内 允许；工作区外 交给沙箱围栏/)
   assert.match(sec.text, /联网\/安装类 需人工授权/)
-  // 员工无人值守：必须禁止模型自己提权
-  assert.match(sec.text, /不要自己申请提权/)
-  assert.match(sec.text, /请管理员改档/)
+  // 2026-11-12 口径：与主程序一致 —— 不主动教提权姿势，但**禁止**「预判没权限就跳过动作」。
+  // 旧文案「停下来请管理员改档」会让模型连工具都不调，审批条永远弹不出来。
+  assert.match(sec.text, /不要主动申请提权/)
+  assert.match(sec.text, /不要因为预判「没权限」就跳过动作/)
+  assert.match(sec.text, /由系统弹给真人审批/)
+  assert.doesNotMatch(sec.text, /请管理员改档/)
+  assert.doesNotMatch(sec.text, /停下来在回复里说明/)
   // 受保护路径来自矩阵
   assert.match(sec.text, /~\/.dasep\/config\/\*\*/)
 })
 
 test('权限段：换档换文案（只读档拒绝写、完全控制档任意写）', () => {
   const ro = buildEmployeePermissionSection('read-only', MATRIX)
-  assert.match(ro.text, /当前会话：只读（read-only）/)
+  assert.match(ro.text, /当前会话：仅可查看（read-only）/)
   assert.match(ro.text, /写\/删：工作区内 拒绝；工作区外 拒绝/)
   const full = buildEmployeePermissionSection('danger-full-access', MATRIX)
   assert.match(full.text, /写\/删：工作区内 允许；工作区外 允许/)

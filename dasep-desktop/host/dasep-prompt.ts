@@ -97,13 +97,21 @@ function workspaceDirOf(context: unknown): string {
  *  - 工作区路径：由调用方传入 `workspaceDir`（`agent.session.header.cwd`），**本函数内插值**；
  *    不再依赖任何 DSH 提示变量，取不到时回落成中性描述，绝不写死路径。
  *
- * ⚠️ **刻意不给「提权操作姿势」**（2026-10-16 实测）：可写档下模型对工作区内 edit 直接带
- * `sandbox_permissions: "danger-full-access"` + justification —— 诱导源就是旧文案第 2 条
- * 「越界写 → 带该参数 + 一句话理由」的**模板**，模型照抄（justification 还是它自写的）。
- * 因此这里：
- *   - 不出现 `danger-full-access` / `sandbox_permissions` 的参数值与理由格式；
- *   - 把「需要更高权限」的动作收敛到**用户侧**：模型停止并请用户切换档位，
- *     不再由模型自行申请提权（提权审批通道仍在，只是不再被提示词主动教给模型）。
+ * ⚠️ **提权口径（2026-11-12 改动，替代 2026-10-16 版本）**：
+ *
+ * 10-16 那版把「需要更高权限」的动作整段推给用户侧 —— 规则 2 写 `never escalate
+ * privileges yourself`、规则 3 写 `STOP and ask the user to switch permission mode`。
+ * 副作用是：**工作区外删除根本不发起调用**，模型直接回「当前权限为 workspace-write，
+ * 我无法代为执行或自行提权」。审批链路（围栏 `approveEscalation` → `approval/request`
+ * → 前端审批条）因此从没机会触发，与数字员工的既有口径（那边 11 月已改成「照常发起，
+ * 越界由系统弹审批」）也不一致 —— 同一句「删 E:\xxx\111.txt」员工侧弹条、主程序不弹。
+ *
+ * 现在与员工侧对齐，但又保留 10-16 的护栏（当年失控是模型对**工作区内** edit 也照抄
+ * 模板带 `danger-full-access`）：
+ *   - 读、以及工作区/临时目录内的写删：**永不**带 `sandbox_permissions`（带了只会白弹一条）；
+ *   - 越界写删：**不预判、不自行否决**，正常发起；围栏拒绝后，仅当工具结果明确提示
+ *     「带提权参数重试同一次」时，才对**同一次调用**重试一次，且必须带 `justification`；
+ *   - 那次重试就是「系统发起的审批」，由真人点「仅本次允许」，一次授权只对一次调用有效。
  * 文案用英文（与既有格式一致）。
  */
 /**
@@ -155,8 +163,8 @@ function buildRuntimeContextText(sessionId?: string, workspaceDir = ''): string 
     'DASEP Runtime Permissions',
     `Current permission: ${mode}`,
     boundaryLine,
-    '2. The web_fetch tool and workspace-internal file ops are already covered. Do NOT add sandbox_permissions / justification, and never escalate privileges yourself.',
-    '3. The workspace/temp boundary restricts ONLY writes. Reading at any path is always free. If a write truly must go OUTSIDE the workspace/temp directory, STOP and ask the user to switch permission mode.',
+    '2. Never add sandbox_permissions / justification for reads, nor for create/edit/delete inside the workspace/temp boundary — those are already allowed and asking for escalation there only pops a pointless prompt.',
+    '3. An out-of-boundary write/delete is NOT a reason to refuse on your own: issue the call normally and let the runtime decide (the sandbox fence may reject it). If a tool result explicitly tells you to retry the SAME call with an escalation parameter, do exactly that once — `sandbox_permissions` set to the narrowest wider mode the tool schema offers (`danger-full-access` when the session is `workspace-write`) plus a one-line `justification` naming the exact path and reason. That retry is the system-initiated approval prompt the user answers (one approval covers one call). If the user rejects it, stop and explain what was blocked. Never preemptively tell the user to switch permission mode, and never escalate reads or anything inside the workspace/temp boundary.',
     '4. Per-call approval needed for: destructive edits (rm -rf, Remove-Item -Recurse, git reset --hard), shell network commands (curl/pip/npm/git push), plugin install, touching protected config (~/.dasep/**, .git/). One approval = one call; pause pending, stop if rejected.',
     '5. Read-only session: all file-write / command executions blocked. Do not retry; prompt user to switch permission mode.',
     '6. send_message/interrupt_agent/list_agents are for Agent-to-Agent communication only, never for human users. Without subagents, reply directly with plain text; do not use agent messaging tools.',

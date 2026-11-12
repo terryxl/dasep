@@ -90,6 +90,44 @@ export * from "@dasep-ai/common";
 export * from "@dasep-ai/component";
 
 /**
+ * 右侧分屏公共模块（`SplitLayout` / `SplitPaneBar` / `useSplitWorkspace` / `splitCss` …）。
+ *
+ * 这些符号**只在模块前端运行时**经 import map 取用（数字员工单聊 / 群聊），壳自己的
+ * 构建图里有直接消费者的只有 `SplitLayout` / `useSplitWorkspace` / `splitCss` 与两个
+ * 作用域函数。纯靠上面那行 `export *` 时，Rollup 会认为其余符号「无人使用」而从
+ * vendor-shim 产物里摇掉 → 模块侧运行时报 `does not provide an export named 'SplitPaneBar'`。
+ *
+ * 因此这里逐符号**显式再导出**（保住导出名）并放进下面的 registry（保住值不被摇除）。
+ * 清单与 `dasep-component/src/chat-view/split/index.ts` 的导出面保持一致。
+ *
+ * 实测（2026-11-12 构建后核对）：`SplitLayout` / `useSplitWorkspace` / `splitCss` /
+ * `installSplitScopeTracking` / `isSplitScopeAllowed` 都在产物 export 列表里；
+ * `SplitPane` / `SplitPaneBar` / `registerSplitBridge` 因**没有模块直接 import** 仍会被
+ * 摇除（它们是 `SplitLayout` 的内部件，已内联在壳 bundle 里）。若将来模块侧要直接
+ * import 这三个，必须让模块代码真实用到（有消费者），否则运行时会取不到。
+ */
+import {
+  SplitLayout as SplitLayoutExport,
+  SplitPane as SplitPaneExport,
+  SplitPaneBar as SplitPaneBarExport,
+  useSplitWorkspace as useSplitWorkspaceExport,
+  splitCss as splitCssExport,
+  registerSplitBridge as registerSplitBridgeExport,
+  installSplitScopeTracking as installSplitScopeTrackingExport,
+  isSplitScopeAllowed as isSplitScopeAllowedExport,
+} from "@dasep-ai/component";
+
+export {
+  SplitLayoutExport as SplitLayout,
+  SplitPaneExport as SplitPane,
+  SplitPaneBarExport as SplitPaneBar,
+  useSplitWorkspaceExport as useSplitWorkspace,
+  splitCssExport as splitCss,
+  registerSplitBridgeExport as registerSplitBridge,
+  installSplitScopeTrackingExport as installSplitScopeTracking,
+};
+
+/**
  * 🔥 强制保留：上面从 `react` 解构的 `useState` / `useEffect` / `lazy` … 等具名导出，
  * 在构建期**没有任何直接消费者**（动态加载的模块 bundle 经运行时 import map 取它们）。
  * 纯 `import * as vendorShim` 挂到 globalThis **拦不住 tree-shaking** —— Rollup 能证明
@@ -140,5 +178,14 @@ const __dasepShimRegistry = {
   flushSync,
   createRoot,
   hydrateRoot,
+  /* 右侧分屏公共模块：模块前端运行时取用，构建期无消费者 → 一并保活。 */
+  SplitLayoutExport,
+  SplitPaneExport,
+  SplitPaneBarExport,
+  useSplitWorkspaceExport,
+  splitCssExport,
+  registerSplitBridgeExport,
+  installSplitScopeTrackingExport,
+  isSplitScopeAllowedExport,
 };
 (globalThis as Record<string, unknown>).__dasepVendorShimRegistry = __dasepShimRegistry;

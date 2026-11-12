@@ -984,25 +984,33 @@ export default function Composer({
             <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
           </Suspense>
           {/* 发送键：工具条最右下角（模型选择器右侧），圆形包裹。
-              生成中切换为「停止」——不置灰，点击走 onStop 中断输出。 */}
-          <button
-            className={busy ? `${home.sendBtn} ${home.stop}` : home.sendBtn}
-            disabled={!busy && !text.trim() && folds.isEmpty}
-            aria-label={busy ? "停止生成" : "发送"}
-            title={busy ? "停止生成" : "发送"}
-            onClick={() => {
-              if (busy) {
-                onStop?.();
-                return;
-              }
-              if (!text.trim() && folds.isEmpty) return;
-              if (onSend) onSend(folds.compose(expandPromptRefs(text)));
-              folds.clear();
-              clear();
-            }}
-          >
-            {busy ? ICONS["stop"] : ICONS["send"]}
-          </button>
+              生成中：输入框为空 → 显示「停止」并走 onStop 中断输出；
+              一旦用户又输入了内容 → 切回「发送」（点击走 onSend 提交追加消息）。
+              非生成中：始终「发送」，无内容时置灰。 */}
+          {(() => {
+            const hasInput = text.trim().length > 0 || !folds.isEmpty
+            const showStop = busy === true && !hasInput
+            return (
+              <button
+                className={showStop ? `${home.sendBtn} ${home.stop}` : home.sendBtn}
+                disabled={!busy && !hasInput}
+                aria-label={showStop ? "停止生成" : "发送"}
+                title={showStop ? "停止生成" : "发送"}
+                onClick={() => {
+                  if (showStop) {
+                    onStop?.();
+                    return;
+                  }
+                  if (!hasInput) return;
+                  if (onSend) onSend(folds.compose(expandPromptRefs(text)));
+                  folds.clear();
+                  clear();
+                }}
+              >
+                {showStop ? ICONS["stop"] : ICONS["send"]}
+              </button>
+            )
+          })()}
         </div>
       </div>
       {/* 权限档位三选一浮层（独立 portal 组件，定位在权限按钮正上方）。

@@ -880,9 +880,8 @@ export function createEmployeeSessionService(deps: {
             const created = await dsh.create({ cwd })
             if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') return undefined
             await applySandboxMode(employee, created.sessionId)
-            if (typeof employee.model === 'string' && employee.model !== '') {
-                await applyEmployeeModel(created.sessionId, employee.model)
-            }
+            // S18b 员工模型装配（2026-11-12）：显式模型 → 装；空 → 回落全局主模型。
+            await applyEffectiveModel(created.sessionId, employee)
             // 覆盖映射（同维度+子键）：session_id 换新、status=active。
             // rebuildInfo 一并落库：重构常发生在后台投喂路径，UI 那会儿不在场，
             // 只有存下来用户下次打开才能看到「会话已归档重开」。
@@ -980,6 +979,9 @@ export function createEmployeeSessionService(deps: {
             if (rebuilt !== undefined) return rebuilt
             // 复用既有会话也重落一次档：员工/团队改过档后，下次打开即生效（幂等，档没变不通知）。
             await applySandboxMode(employee, existing.sessionId)
+            // 复用既有会话也重装生效模型（2026-11-12）：空 model 员工（如管家）的旧会话是
+            // intern-s1 兜底建的，必须每开必装，否则修复不生效；显式模型员工 force=false 跳过。
+            await applyEffectiveModel(existing.sessionId, employee)
             // 团队工作空间可能在建会话之后改过 → 顺带把「期望 cwd」算出来，UI 据此提示重开会话。
             return toResult(existing, true, await expectedCwdOf(employeeId, chatKind, sessionKey))
         }
@@ -997,11 +999,9 @@ export function createEmployeeSessionService(deps: {
         // 员工级沙箱档（2026-10-29）：不落这一步，员工会话就只能沿用「默认档」——
         // 一个员工切档别的会话跟着变（旧 store 是进程级单值）。
         await applySandboxMode(employee, created.sessionId)
-        // S18b 员工模型装配：员工显式设置了模型（<provider>:<modelId>）→ 会话装该模型；
-        // 未设置 → 不动，DSH 用「模型与智能」默认模型。失败只 warn 不阻断（会话仍可用默认）。
-        if (typeof employee.model === 'string' && employee.model !== '') {
-            await applyEmployeeModel(created.sessionId, employee.model)
-        }
+        // S18b 员工模型装配（2026-11-12）：员工显式设置 → 装该模型；未设置 → 回落全局主模型
+        // （DASEP_OFFICE_LLM_* env，由 dev-all 从「设置·模型与智能·主模型」注入）。
+        await applyEffectiveModel(created.sessionId, employee)
         // cwd 落库（2026-10-29）：记下这条会话的沙箱可写根。解析不出（团队没配空间）→ 传 null
         // 显式记「未知」，而不是省略（省略=保持旧值，对新建槽位等价，但语义含糊）。
         const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, sessionKey, cwd ?? null)
@@ -1024,17 +1024,10 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
-     * S18b：为员工会话安装员工模型。解析 `<provider>:<modelId>`；窄服务无 selectModel /
-     * DSH 拒绝受理 → warn 降级（会话继续用默认模型）。
+     * S18b 底层：直接以 provider/model 装配会话模型（绕过 `<provider>:<modelId>` 解析）。
+     * 窄服务无 selectModel / DSH 拒绝受理 → warn 降级（会话继续用默认模型）。
      */
-    async function applyEmployeeModel(sessionId: string, ref: string): Promise<void> {
-        const sep = ref.indexOf(':')
-        if (sep <= 0 || sep === ref.length - 1) {
-            log().warn('员工模型引用格式非法，跳过装配（会话用默认模型）', { employeeModel: ref })
-            return
-        }
-        const provider = ref.slice(0, sep)
-        const model = ref.slice(sep + 1)
+    async function applyEmployeeModelParts(sessionId: string, provider: string, model: string): Promise<void> {
         const dsh = deps.getDshSessions()
         if (dsh === undefined || typeof dsh.selectModel !== 'function') {
             log().warn('DSH 会话服务未装配 session/selectModel，员工模型装配跳过（会话用默认模型）', { sessionId })
@@ -1050,6 +1043,40 @@ export function createEmployeeSessionService(deps: {
                 error: String(err),
             })
         }
+    }
+
+    /**
+     * S18b：为员工会话安装员工显式模型（`<provider>:<modelId>`）。解析非法 → warn 跳过。
+     */
+    async function applyEmployeeModel(sessionId: string, ref: string): Promise<void> {
+        const sep = ref.indexOf(':')
+        if (sep <= 0 || sep === ref.length - 1) {
+            log().warn('员工模型引用格式非法，跳过装配（会话用默认模型）', { employeeModel: ref })
+            return
+        }
+        await applyEmployeeModelParts(sessionId, ref.slice(0, sep), ref.slice(sep + 1))
+    }
+
+    /**
+     * 给员工会话装配「生效模型」（S18b 修正，2026-11-12）：
+     *   - 员工显式设置了模型（`<provider>:<modelId>`）→ 装该模型（原行为）；
+     *   - 员工未设置（model 空）→ 回落「设置·模型与智能·主模型」全局默认
+     *     （dev-all 以 `DASEP_OFFICE_LLM_PROVIDER/_MODEL` 注入 DSH 进程 env）；
+     *     不显式装配会让 DSH 用 `llm-pi-ai.providers` 第一个（intern-s1）兜底，与用户刚设的
+     *     主模型脱节 —— 正是「管家回复失败：pi-ai provider "intern-s1" has no configured
+     *     model "intern-s1"」的根因（管家/无显式模型员工的会话全部落到 intern-s1）。
+     *   显式模型员工靠 force=false 跳过每开必装；空 model 员工（如管家）每开必装，
+     *   确保全局主模型变更即时生效、且修复覆盖存量会话。装配失败一律 warn 降级，不阻断会话。
+     */
+    async function applyEffectiveModel(sessionId: string, employee: EmployeeDetail, force = false): Promise<void> {
+        if (typeof employee.model === 'string' && employee.model.trim() !== '') {
+            if (force) await applyEmployeeModel(sessionId, employee.model)
+            return
+        }
+        const provider = (process.env.DASEP_OFFICE_LLM_PROVIDER ?? '').trim()
+        const model = (process.env.DASEP_OFFICE_LLM_MODEL ?? '').trim()
+        if (provider === '' || model === '') return // 无全局默认 → 沿用 DSH 默认，不强行装配
+        await applyEmployeeModelParts(sessionId, provider, model)
     }
 
     return {
@@ -1111,9 +1138,8 @@ export function createEmployeeSessionService(deps: {
                 throw new Error(`DSH 会话创建失败（返回无 sessionId）: ${JSON.stringify(created)}`)
             }
             await applySandboxMode(employee, created.sessionId)
-            if (typeof employee.model === 'string' && employee.model !== '') {
-                await applyEmployeeModel(created.sessionId, employee.model)
-            }
+            // S18b 员工模型装配（2026-11-12）：显式模型 → 装；空 → 回落全局主模型。
+            await applyEffectiveModel(created.sessionId, employee)
             // 覆盖映射：session_id 换新、status=active、interrupted_at 清空（见 store.record 注释）。
             const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, key, cwd ?? null)
             markHeadlessSession(created.sessionId, true)

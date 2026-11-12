@@ -212,8 +212,13 @@ export function buildEmployeeIdentitySection(
  *  - 只写当前档 → 员工被拒后不知道「换个档就能做」，会反复重试或谎称做完；
  *  - 只写三档 → 员工不知道自己此刻在哪一档，会按最宽的那档说话。
  *
- * 提权话术**刻意不教**（与主程序同口径）：不让模型自己带 `sandbox_permissions` / justification，
- * 需要更高权限时停下来请管理员改档 —— 员工是无人值守跑的，模型自申请提权等于自己给自己发权限。
+ * 提权姿势**刻意不主动教**（与主程序 `host/dasep-prompt.ts:158` 同口径）：不许模型自己
+ * 往调用里塞 `sandbox_permissions` / justification。但**不禁止发起动作** —— 2026-11-12 修：
+ * 旧文案让模型「停下来请管理员改档」，于是越界 / 危险操作连工具都不调，skill-guard 的
+ * `approval/request` 与沙箱围栏永远没机会触发，表现为数字员工直接回一句「没有权限」，
+ * 与主程序「弹出权限申请条」的行为不一致。审批链路本身早已为员工会话建好
+ * （host/dasep-approval answerer + 前端 ApprovalAskLayer + 30 分钟超时 + 管家代批），
+ * 这里只需让模型照常发起调用，由运行时闸门决定放不放行、要不要问真人。
  */
 export function buildEmployeePermissionSection(
   mode: EmployeePromptMode,
@@ -250,9 +255,14 @@ export function buildEmployeePermissionSection(
 
   lines.push(
     '硬规则：' +
-      '①不要自己申请提权（不要传 sandbox_permissions / justification 之类的提权参数）；确实需要更高权限时，停下来在回复里说明「这活需要什么档」，请管理员改档。' +
+      '①不要主动申请提权（不要自己往调用里塞 sandbox_permissions / justification）；' +
+      '但不要因为预判「没权限」就跳过动作：该做的操作照常用已挂载的工具发起，' +
+      '越界 / 危险 / 需授权的动作由系统弹给真人审批（见③）；' +
+      '若工具明确回「需带提权参数重试同一次操作」，照它给的姿势重试那一次即可 —— 那是系统发起的审批，不是你自行提权。' +
+      '不要让真人去改权限档，也不要自行宣布做不到。' +
       '②被拒绝就是拒绝：不要换个工具绕（例如写不了文件就去跑命令写），也不要反复重试同一动作。' +
-      '③标了「需人工授权」的动作会弹给真人审批：一次授权只对一次调用有效，等待期间保持耐心；被拒后停止并说明原因。' +
+      '③标了「需人工授权」或「交给沙箱围栏」的动作会弹给真人审批：一次授权只对一次调用有效，' +
+      '等待期间保持耐心（不要中途改写结论、不要替真人预断结果）；被拒后停止并说明原因。' +
       '④做不到就说做不到，不要把「没权限」说成「已经完成」。',
   )
   return { name: EMPLOYEE_SECTION_NAMES.permissions, text: lines.join('\n'), interpolate: false }

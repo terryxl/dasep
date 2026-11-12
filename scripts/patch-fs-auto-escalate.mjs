@@ -278,6 +278,33 @@ const TARGETS = [
     ],
     replacement: SRC_EDIT_V2,
   },
+  /* ------------------------------------------------------------------ *
+   * delete 操作（commitPatch 的 delete case）：v2 形态（src/patch/execute.ts + lib/index.js）
+   * 与 write/edit 同款逻辑：被 FS_SANDBOX_DENIED 拒一次就自动提权重试一次。
+   * 背景：tool-fs 没有独立 delete 工具，删除走 apply_patch 的 `*** Delete File:` hunk，
+   * 最终落到 commitPatch 的 delete case → ctx.fs.deleteFile。原补丁只 hook 了 write/edit，
+   * 漏了 delete，于是「删工作区外文件」仍硬拒、模型让用户切权限模式。本目标补齐。
+   * 注：apply_patch 的 add/update/move 也走 commitPatch，但本补丁只兜 delete；
+   * 若需覆盖写/改/移，照此在对应 case 包一层 try/catch 即可。
+   * ------------------------------------------------------------------ */
+  {
+    label: 'src/patch/execute.ts · delete catch',
+    path: join(PKG, 'src', 'patch', 'execute.ts'),
+    marker: 'dasep: fs auto-escalate delete',
+    finds: [
+      "        case 'delete': {\n          const intent = await sourceIntent(ctx, exec, target, 'delete')\n          started = true\n          const result = await ctx.fs.deleteFile(target, intent, exec.signal, policy)\n",
+    ],
+    replacement: "        case 'delete': {\n          const intent = await sourceIntent(ctx, exec, target, 'delete')\n          started = true\n          let result\n          try {\n            result = await ctx.fs.deleteFile(target, intent, exec.signal, policy)\n          } catch (error: unknown) {\n            /* dasep: fs auto-escalate delete (scripts/patch-fs-auto-escalate.mjs) */\n            const dasepEscalated = await sandbox.dasepAutoEscalateOnDenied('delete', error, { file_path: target.displayPath }, policy, exec)\n            if (dasepEscalated === undefined) throw error\n            result = await ctx.fs.deleteFile(target, intent, exec.signal, dasepEscalated)\n          }\n",
+  },
+  {
+    label: 'lib/index.js · delete catch',
+    path: join(PKG, 'lib', 'index.js'),
+    marker: 'dasep: fs auto-escalate delete',
+    finds: [
+      '\t\t\t\tcase "delete": {\n\t\t\t\t\tconst intent = await sourceIntent(ctx, exec, target, "delete");\n\t\t\t\t\tstarted = true;\n\t\t\t\t\tconst result = await ctx.fs.deleteFile(target, intent, exec.signal, policy);\n',
+    ],
+    replacement: '\t\t\t\tcase "delete": {\n\t\t\t\t\tconst intent = await sourceIntent(ctx, exec, target, "delete");\n\t\t\t\t\tstarted = true;\n\t\t\t\t\tlet result;\n\t\t\t\t\ttry {\n\t\t\t\t\t\tresult = await ctx.fs.deleteFile(target, intent, exec.signal, policy);\n\t\t\t\t\t} catch (error) {\n\t\t\t\t\t\t/* dasep: fs auto-escalate delete (scripts/patch-fs-auto-escalate.mjs) */\n\t\t\t\t\t\tconst dasepEscalated = await sandbox.dasepAutoEscalateOnDenied("delete", error, { file_path: target.displayPath }, policy, exec);\n\t\t\t\t\t\tif (dasepEscalated === void 0) throw error;\n\t\t\t\t\t\tresult = await ctx.fs.deleteFile(target, intent, exec.signal, dasepEscalated);\n\t\t\t\t\t}\n',
+  },
 ]
 
 /**

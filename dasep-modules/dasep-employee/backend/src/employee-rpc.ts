@@ -2521,13 +2521,17 @@ export function employeeChannelMethods(
             //           助理 = 零模型确定性层（即时反馈/任务提醒/当前任务状态/系统回执）；
             //           Router = 只在管家不可用时借用的一次归属判定，不是角色。
             // ① 即时反馈：助理回执零模型、毫秒级，不等投喂、不等模型；
-            // ② 派发：非任务类且非严格模式 → 回执即终点（零唤醒）；其余 → 主路径投喂管家；
+            // ② 派发（2026-11-12 用户口径）：**只有纯问候**在非严格模式下零唤醒；
+            //    其余一切非问候消息（task / unknown / 提问 / 闲聊）一律主路径投喂管家；
             // ③ 兜底：管家不可用 / 投喂失败才跑 Router L1（fail-fast），判不出提示显式 @。
             // ⚠️ 一次消息只走一条派发链：主路径成功绝不重复跑 Router。
             // 共享意图分类（greeting / task / unknown）：与单聊同一处口径，单一真源。
             const intent = classifyIntent(mentionBody).intent
             const isTask = intent === 'task'
-            const isCasual = intent !== 'task' // greeting 或 unknown 一律按非任务类（助理即时回执，零唤醒）
+            // ⚠️ isCasual 只能是「纯问候」：unknown 不是寒暄，不能让助理用
+            //    「没检测到要派的活儿」把它挡在管家之外（旧口径会把群聊模型链整个掐掉，
+            //    也就永远跑不到 ask_user_question 这类交互工具）。
+            const isCasual = intent === 'greeting'
             const dispatch = resolveNoMentionDispatch({ isTask, isCasual, strictMode })
 
             /** Router L1 兜底：只在管家不可用 / 投喂失败时调用。 */
@@ -2812,15 +2816,15 @@ export function employeeChannelMethods(
       if (l0.kind === 'status') {
         return { kind: 'status', explicit: false, targets: [], strictMode, routerModel, model: null }
       }
-      // 与 teamChatSend 的「反馈与派发解耦」保持同一套判据（2026-11-09）：
-      //   寒暄非严格 → 助理回执即终点（none）；像派活 / 严格模式 → 交管家（lead）。
+      // 与 teamChatSend 的「反馈与派发解耦」保持同一套判据（2026-11-12）：
+      //   **纯问候**非严格 → 助理回执即终点（none）；其余非问候 → 交管家（lead）。
       //   ⚠️ 预演**不调 L1 模型**：Router 只在管家不可用 / 投喂失败时兜底，预演阶段
       //      无法预知这个结果，也不该为了一句提示烧一次模型调用。
       const intent = classifyIntent(quoted.body).intent
       const isTask = intent === 'task'
       const dispatch = resolveNoMentionDispatch({
         isTask,
-        isCasual: intent !== 'task',
+        isCasual: intent === 'greeting',
         strictMode,
       })
       if (dispatch.kind === 'casual' && !dispatch.wakeLead) {

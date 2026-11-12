@@ -8,15 +8,19 @@
  * 2026-11-03 调整（创建群聊需求）：
  *  - 工作空间改为「点击弹出本地目录选择框」（桌面壳走 getWorkspaceHost().pickFolderNative()，
  *    浏览器环境给提示回退），不再手填路径。
- *  - 「管家」（原 Lead）下拉移除内置管家；内置管家**始终**作为成员进群（无论是否设管家，都不可移除）。
- *  - 创建群时若未显式指定管家 ⇒ **默认由内置管家担任 Lead**（leadEmployeeId = 内置管家 id），
- *    避免「团队未设置 Lead」的系统提示；编辑时同样兜底。
- *  - 群成员下拉移除内置管家，且必填（设了管家就必须选真实员工成员；内置管家只作系统协调者，不算工作成员）。
  *  - 配额标题去掉「S24」前缀（就叫「配额」）；其余三格（成员总数/未完成任务/会议总数）不变。
- *  - 字段顺序：成员置顶（必填、始终可见），其余（头像/群名/工作空间/管家/配额）收进
+ *  - 字段顺序：成员置顶（始终可见），其余（头像/群名/工作空间/管家/配额）收进
  *    可折叠「更多配置」长条，默认折叠隐藏。
  *  - 头像不选时提交随机取一个（不再默认固定 a37）。
  *  - 创建成功后 onCreated 带上新建/编辑后的 TeamDetail，供父级直接跳到该群聊窗口。
+ *
+ * 2026-11-12 调整（管家改为可选进群，用户口径）：
+ *  - 群成员下拉**包含内置管家且排第一**，但新建时默认不勾选；用户可自行勾它进群。
+ *  - 「团队协调者（Lead）」与群成员**分离成独立项**，默认选中系统内置「管家」，也可指定任意数字员工。
+ *  - 管家进群只有两个显式来源：① 被选为团队协调者（默认即此）；② 在群成员里被勾选。
+ *    两者都不满足 ⇒ 管家不在群里（不再是「始终在群内、不可移除」）。
+ *  - 被指定为协调者的员工自动进群（Lead 不在群里无法派单）。
+ *  - 群成员不再强制至少一名真实员工：默认「协调者=管家、群成员留空」也能直接建群。
  *
  * 2026-11-01：S24 配额从「一整段 JSON 文本框」拆成三格数字输入（成员总数 / 未完成任务 / 会议总数），
  * 不再要求用户背 maxMembers/maxTasks/maxMeetings 这些 key。
@@ -43,9 +47,10 @@ import styles from './employees.module.scss'
 export interface TeamCreateState {
   teamName: string
   setTeamName: (v: string) => void
-  /** 团队成员（数字员工 id 清单；与新建员工 Skill 多选同一交互组件；不含内置管家）。 */
+  /** 群成员（数字员工 id 清单，可含内置管家；新建默认不勾管家，编辑按库里原值预填）。 */
   teamMembers: string[]
   setTeamMembers: (v: string[]) => void
+  /** 团队协调者（Lead）员工 id；新建默认 = 系统内置管家 id，'' = 不指定。 */
   teamLead: string
   setTeamLead: (v: string) => void
   /** 配额（拆三格数字输入，空 = 不限制）：成员总数 / 未完成任务 / 会议总数。 */
@@ -110,13 +115,15 @@ export function useTeamCreate(
   editTeam: TeamDetail | null = null,
 ): TeamCreateState {
   const [teamName, setTeamName] = useState(editTeam?.name ?? '')
-  const builtinId = employees.find((e) => e.isBuiltin === true)?.id
-  // 成员：编辑预填时去掉内置管家（下拉里不出现，避免幽灵选中项）；新建为空。
+  const builtinId = employees.find((e) => e.isBuiltin === true)?.id ?? ''
+  // 群成员：编辑按库里原值预填（管家在群里就保留选中态，用户可取消 ⇒ 移出群）；新建为空 ⇒ 默认不勾管家。
   const [teamMembers, setTeamMembers] = useState<string[]>(
-    editTeam !== null ? editMemberIds(editTeam).filter((id) => id !== builtinId) : [],
+    editTeam !== null ? editMemberIds(editTeam) : [],
   )
-  // 管家（原 Lead）：只列真实员工；默认空 = 不设管家 ⇒ 提交时内置管家自动进群（见 submit）。
-  const [teamLead, setTeamLead] = useState(editTeam?.leadEmployeeId ?? '')
+  // 团队协调者：新建默认选中系统内置管家，可改选其他员工或清空；编辑按库里原值（null → 不指定）。
+  const [teamLead, setTeamLead] = useState(
+    editTeam !== null ? (editTeam.leadEmployeeId ?? '') : builtinId,
+  )
   // 配额：拆三格数字输入（空 = 不限制）——原先是整段 JSON 文本框，用户得背 key 名
   const [quotaMembers, setQuotaMembers] = useState(quotaText(editTeam?.quota?.maxMembers))
   const [quotaTasks, setQuotaTasks] = useState(quotaText(editTeam?.quota?.maxTasks))
@@ -157,23 +164,29 @@ export function useTeamCreate(
         }
         if (n !== undefined) quota[key] = n
       }
-      // 成员：下拉里已排掉内置管家（避免幽灵选中项）；内置管家**始终**作为成员进群，
-      // 不设管家时它即协调者，设了管家时它仍留在群内——不可移除（2026-11-03 用户口径）。
-      const finalMembers = [...teamMembers]
+      // 团队协调者（Lead）：'' = 不指定；否则就是选中的员工 id（新建默认 = 内置管家）。
+      const finalLead = teamLead !== '' ? teamLead : null
+      // 成员：群成员下拉里管家可选但默认不勾（2026-11-12）。管家进群只有两个显式来源——
+      //   ① 被选为团队协调者（默认即此）；② 在群成员里被勾选。两者都不满足 ⇒ 管家不进群。
+      // 协调者无论是谁都必须进群，否则派单 / 点派单找不到 Lead。
       const builtin = employees.find((e) => e.isBuiltin === true)
-      if (builtin !== undefined && !finalMembers.includes(builtin.id)) finalMembers.push(builtin.id)
-      // 群成员必填：设了管家就必须选真实员工成员（内置管家只是系统协调者，不算工作成员）。
-      if (teamLead !== '' && teamMembers.length === 0) {
-        const msg = '群成员必填：请至少选择一名数字员工'
+      const finalMembers = [...teamMembers]
+      const addMember = (id: string | undefined): void => {
+        if (id !== undefined && id !== '' && !finalMembers.includes(id)) finalMembers.push(id)
+      }
+      if (builtin !== undefined && (finalLead === builtin.id || teamMembers.includes(builtin.id))) {
+        addMember(builtin.id)
+      }
+      if (finalLead !== null) addMember(finalLead)
+      // 一个成员都没有的群没有意义；且服务端「members 空数组 = 不清已有成员」，编辑时静默失败更糟。
+      if (finalMembers.length === 0) {
+        const msg = '请至少选择一名群成员，或指定团队协调者'
         setError(msg)
         toast(msg, { kind: 'error' })
         return
       }
       // 头像未选 ⇒ 随机取一个群头像（2026-11-03）。
       const finalAvatar = teamAvatar === '' ? randomGroupAvatar() : teamAvatar
-      // 管家（Lead）：未显式指定 ⇒ 默认由内置管家担任（2026-11-03 用户口径：创建群默认把管家设为 Lead）。
-      // 内置管家必然在群内，点派单由它判定，避免「团队未设置 Lead」的系统提示。
-      const finalLead = teamLead !== '' ? teamLead : (builtin !== undefined ? builtin.id : null)
       const detail = await rpc.teamUpsert({
         ...(editTeam !== null ? { id: editTeam.id } : {}),
         name,
@@ -238,24 +251,28 @@ export function TeamCreateFields({ state, employees }: {
 }) {
   // 「更多配置」折叠（默认收起，把其余字段藏起来，成员置顶始终可见）。
   const [moreOpen, setMoreOpen] = useState(false)
-  // 下拉候选：内置管家不出现在成员/管家两个下拉里（避免幽灵选中；管家空置时由它自动进群兜底）。
+  // 下拉候选（2026-11-12）：内置管家排第一，其余按库里原序。群成员默认不勾管家，
+  // 团队协调者默认选中管家；两处共用同一份候选，避免成员/协调者名单漂移。
+  const builtin = employees.find((e) => e.isBuiltin === true)
   const realEmployees = employees.filter((e) => e.isBuiltin !== true)
+  const memberCandidates = builtin !== undefined ? [builtin, ...realEmployees] : realEmployees
 
   return (
     <>
-      {/* ① 群成员：置顶、必填、始终可见 */}
+      {/* ① 群成员：置顶、始终可见；管家排第一但默认不勾（2026-11-12） */}
       <div className={styles.pubField}>
         <span className={styles.pubLabel}>
-          群成员（必填；下拉多选，不含内置管家；系统管家始终在群内、不可移除）
+          群成员（下拉多选；「管家」默认不勾选，可自行选择进群；团队协调者默认是管家）
         </span>
-        {realEmployees.length === 0 ? (
+        {memberCandidates.length === 0 ? (
           <div className={styles.chatHint}>暂无可选员工——先创建数字员工，再回来加成员。</div>
         ) : (
           <MultiSelectDropdown
-            options={realEmployees.map((e) => ({
+            options={memberCandidates.map((e) => ({
               value: e.id,
-              label: e.role !== null && e.role !== '' ? `${e.name} · ${e.role}` : e.name,
-              description: e.persona ?? undefined,
+              // 管家的 role 是一整段职责描述，拼进 label 会把下拉撑爆 ⇒ 只显示名字。
+              label: e.isBuiltin ? e.name : (e.role !== null && e.role !== '' ? `${e.name} · ${e.role}` : e.name),
+              description: e.isBuiltin ? '系统内置 · 可担任团队协调者' : (e.persona ?? undefined),
               chipLabel: e.name,
             }))}
             value={state.teamMembers}
@@ -330,18 +347,19 @@ export function TeamCreateFields({ state, employees }: {
               <span className={styles.dirPickerHint}>浏览…</span>
             </div>
           </div>
-          {/* 管家（原 Lead）：下拉排除内置管家；空 = 不设，内置管家自动进群 */}
+          {/* 团队协调者（Lead，2026-11-12）：与群成员分离，默认选中系统内置「管家」。
+              选中谁谁进群；管家只有「被选为协调者」或「群成员里被勾」时才进群，可被移出。 */}
           <label className={styles.pubField}>
-            <span className={styles.pubLabel}>管家（团队协调者，Lead；不选则默认由内置管家担任，它始终在群内）</span>
+            <span className={styles.pubLabel}>团队协调者（Lead；默认选中「管家」，也可指定其他数字员工；协调者自动进群）</span>
             <select
               className={styles.pubSelect}
               value={state.teamLead}
               onChange={(e) => state.setTeamLead(e.target.value)}
             >
-              <option value="">默认（内置管家担任 Lead 并进群）</option>
-              {realEmployees.map((e) => (
+              <option value="">不指定协调者</option>
+              {memberCandidates.map((e) => (
                 <option key={e.id} value={e.id}>
-                  {e.name}
+                  {e.name}{e.isBuiltin ? '（系统内置）' : ''}
                 </option>
               ))}
             </select>

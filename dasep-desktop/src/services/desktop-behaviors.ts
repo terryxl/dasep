@@ -4,6 +4,9 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { getDefaultLogger } from "@dasep-ai/common";
+// 「点击是否落在对话消息区」的判定与标记安装已下沉到 @dasep-ai/component 的分屏公共模块：
+// 壳 Chat 页、数字员工单聊 / 群聊共用同一份实现，这里只做启动期安装与兼容再导出。
+import { installSplitScopeTracking, isSplitScopeAllowed } from "@dasep-ai/component";
 
 /** 外链通道日志：排查「点了没反应」时看 `app.log` 里的 dasep-ui.external-link。 */
 const log = getDefaultLogger("dasep-ui.external-link");
@@ -11,7 +14,7 @@ const log = getDefaultLogger("dasep-ui.external-link");
 /** 应用启动时挂载全部窗口级行为。 */
 export function setupDesktopBehaviors(): void {
   // 必须最先注册：capture 阶段记录「这次点击来自哪里」，后面所有分流都读这个标记。
-  trackSplitScope();
+  installSplitScopeTracking();
   disableDefaultContextMenu();
   lockSelectionShortcuts();
   blockFunctionKeys();
@@ -32,40 +35,9 @@ export function setupDesktopBehaviors(): void {
  * capture 阶段先写、组件 onClick（bubble）后读，同一次事件内必定一致；
  * `stopPropagation` 也拦不住（window capture 早于 target）。
  */
-const SPLIT_SCOPE_ATTR = "data-dasep-chat-messages";
-/** 标记有效期：避免上一次点击残留让「程序主动调用」误开分屏。 */
-const SPLIT_SCOPE_TTL = 1500;
-
-function inChatMessages(event: MouseEvent): boolean {
-  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-  for (const node of path) {
-    if (typeof Element !== "undefined" && node instanceof Element) {
-      if (node.closest(`[${SPLIT_SCOPE_ATTR}]`) !== null) return true;
-    }
-  }
-  const el = event.target as HTMLElement | null;
-  return (el?.closest?.(`[${SPLIT_SCOPE_ATTR}]`) ?? null) !== null;
-}
-
-function trackSplitScope(): void {
-  const mark = (event: MouseEvent): void => {
-    const w = window as unknown as Record<string, unknown>;
-    w.__dasepSplitScope = inChatMessages(event);
-    w.__dasepSplitScopeAt = Date.now();
-  };
-  window.addEventListener("click", mark, { capture: true });
-  window.addEventListener("auxclick", mark as unknown as EventListener, { capture: true });
-}
-
-/** 供 Chat.tsx 的两个分屏钩子读取：只有当前点击来自对话消息区才允许应用内分屏。 */
-export function isSplitScopeAllowed(): boolean {
-  const w = window as unknown as {
-    __dasepSplitScope?: boolean;
-    __dasepSplitScopeAt?: number;
-  };
-  if (w.__dasepSplitScope !== true) return false;
-  return Date.now() - (w.__dasepSplitScopeAt ?? 0) < SPLIT_SCOPE_TTL;
-}
+/* 标记属性名 / TTL / inChatMessages / isSplitScopeAllowed 的实现已下沉：见 @dasep-ai/component 的 chat-view/split/scope.ts */
+/** 兼容旧导出面：仍在壳内引用本模块 `isSplitScopeAllowed` 的地方语义不变（实现走公共模块）。 */
+export { isSplitScopeAllowed };
 
 /**
  * 把「开外链」挂到 window 上，给**模块前端**直接用。

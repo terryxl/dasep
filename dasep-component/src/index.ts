@@ -233,6 +233,13 @@ export {
 } from './chat-view/store/composerDraft.ts'
 // 执行中追加草稿（分桶存储 + 订阅；类型/纯逻辑在 @dasep-ai/common#chat/followupDraft）。
 export { useFollowupDrafts, dispatchFollowupDraft } from './chat-view/store/followupDraftStore.ts'
+// ── 右侧分屏（壳 Chat 页与数字员工单聊 / 群聊共用同一份实现：布局 + 横条 + 正文 + 状态 hook）──
+// 宿主接入：`useSplitWorkspace()` + `<SplitLayout workspace={ws}>` + 标题栏一个 `ws.toggle` 开关。
+export { SplitLayout, SplitPane, SplitPaneBar, useSplitWorkspace, splitCss } from './chat-view/split/index.ts'
+export { registerSplitBridge, installSplitScopeTracking, isSplitScopeAllowed, SPLIT_SCOPE_ATTR } from './chat-view/split/index.ts'
+export type { SplitBridge } from './chat-view/split/index.ts'
+export type { SplitWorkspaceApi } from './chat-view/split/index.ts'
+export type { SplitTab, SplitTarget } from './chat-view/split/index.ts'
 export { ensureFormRefs } from './chat-view/hooks/useBusinessForms.ts'
 export { useChatAttachments } from './chat-view/hooks/useChatAttachments.ts'
 // 技能目录（与聊天 `/` 弹出层同源、同过滤）：数字员工向导等外部消费面复用，

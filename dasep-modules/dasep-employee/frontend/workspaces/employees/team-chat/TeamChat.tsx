@@ -36,7 +36,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, type ChainEntry } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
@@ -330,6 +330,12 @@ function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: strin
 export function TeamChat(props: TeamChatProps) {
     const { teamId, sender, transport, title, members, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings } = props
     const chat = useTeamChat(teamId, sender, transport)
+    /**
+     * 右侧分屏（与主程序 Chat 页 / 员工单聊共用同一个公共 hook）：
+     * 展开态、多 tab、宽度、全屏、刷新、复制、window 上的 `__dasepOpenInSplit`
+     * 与 `__dasepOpenFileInSplit` 钩子注册全在里面；本页只渲染 `<SplitLayout>` 与开关按钮。
+     */
+    const split = useSplitWorkspace()
     // 模型任务中途询问确认：群聊没有稳定的 DSH sessionId，用 teamId + 运行中员工的
     // sessionId 一起做归属匹配；'global' 兜底显示无归属问询（本地 requestAsk 也走这里）。
     // 接入逻辑（轮询 / 挑选 / 提交 / 跳过）由共用 UserQuestionLayer 负责，本页只给 scopes。
@@ -964,8 +970,13 @@ export function TeamChat(props: TeamChatProps) {
 
     return (
         <div className={styles.chatWrap}>
+            {/* 右侧分屏（与主程序 Chat 页同一份实现）：左列 = 整个群聊（tab / 消息流 / 输入区），
+                右列 = 分屏横条 + 正文。左列被标成 `data-dasep-chat-messages`（SplitLayout 默认打），
+                因此只有消息区里的网址 / 文件会在分屏打开，其余入口仍走系统程序。 */}
+            <SplitLayout workspace={split}>
             {title !== undefined && <div className={shared.msgTitle}>{title}</div>}
-            {/* 对话 / 推理链路 双档 tab（与单聊 ChatPanel 同口径） */}
+            {/* 对话 / 推理链路 双档 tab（与单聊 ChatPanel 同口径）；分屏开关贴右 */}
+            <div className={styles.teamTabRow}>
             <div className={shared.chatTabs}>
                 <button
                     type="button"
@@ -980,6 +991,18 @@ export function TeamChat(props: TeamChatProps) {
                     onClick={() => setView('chain')}
                 >
                     推理链路
+                </button>
+            </div>
+                {/* 右侧分屏开关：与主程序对话标题栏那颗同款（展开态高亮）。 */}
+                <button
+                    type="button"
+                    className={split.open ? `${styles.splitToggle} ${splitCss.toggleOn}` : styles.splitToggle}
+                    title={split.open ? '收起分屏' : '展开分屏（回复里的网址 / 文件在右侧打开）'}
+                    aria-label={split.open ? '收起分屏' : '展开分屏'}
+                    aria-pressed={split.open}
+                    onClick={split.toggle}
+                >
+                    <ChatPaneIconSplit />
                 </button>
             </div>
             {view === 'chain' ? (
@@ -1131,7 +1154,7 @@ export function TeamChat(props: TeamChatProps) {
                                             ))}
                                         </div>
                                     )}
-                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} linkFiles={false} /> : null}
+                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} /> : null}
                                 </div>
                                 <div className={styles.tmMetaRow}>
                                     <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
@@ -1322,7 +1345,7 @@ export function TeamChat(props: TeamChatProps) {
                                         </div>
                                     )}
                                     {/* 正文：与单聊同一套 MarkdownText（2026-11-04，修「群里 markdown 没转化」）；带 taskIds 的播报标题转任务内链 */}
-                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} linkFiles={false} /> : null}
+                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} /> : null}
                                     {/* 「目标不可用」回执 → 转交按钮（2026-11-03）：
                                         @ 的人停用/已删时后端回执里附原文，这里给一键交给管家判定，
                                         省得真人重敲一遍。转交成功后按钮变灰（同一条不重复投喂）。 */}
@@ -1498,6 +1521,7 @@ export function TeamChat(props: TeamChatProps) {
                     </div>
                 </div>
             )}
+            </SplitLayout>
         </div>
     )
 }
