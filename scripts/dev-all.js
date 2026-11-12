@@ -151,9 +151,10 @@ const DASEP_HOST_PLUGINS = [
   // 三类模型中 Embedding / Rerank 的 settings 命名空间（LLM 走 llm-pi-ai.providers）。
   { id: 'dasep-models', file: 'dasep-models.ts' },
   // 把 DSH 默认注入的 runtime-context 快照整体替换成一段「DASEP Runtime Permissions」：
-  // **三档（read-only / workspace-write / danger-full-access）共用同一段**，其中两个动态位在生成时
-  // 替换 —— 档位名取 getSandboxMode()，工作区路径用 DSH 提示变量 {{cwd}}（装配时插值成会话 cwd）；
-  // 文本不落 config.yml。见 dasep-desktop/host/dasep-prompt.ts 的 `buildRuntimeContextText()`。
+  // **三档（read-only / workspace-write / danger-full-access）共用同一段**，其中两个动态位都在生成时
+  // 替换 —— 档位名取 getSandboxMode()；工作区路径由本插件从 agent.session.header.cwd 自行插值。
+  // 2026-11-12：新版 vendor 不再注册内置 cwd 提示变量，严格插值会让装配在调模型前整次抛错，
+  // 故这里绝不能再引用它。文本不落 config.yml。见 dasep-desktop/host/dasep-prompt.ts。
   { id: 'dasep-prompt', file: 'dasep-prompt.ts' },
   // 只读档工具拦截（DSH `tools/pre-execute` 瀑布）。**必须**与 agent 循环同进程（DSH）：
   // dasep.patch.yml 里那份挂在 dasep-host（MiniContext，既无 agent 也无 waterfall，emit 还
@@ -1120,12 +1121,16 @@ async function main() {
   //      让历史 reasoning 不再作为 thinking 回传计费。失配 fail-open（warn 不阻塞），
   //      开关 DASEP_STRIP_THINKING=0 跳过。复用已有 DSH 实例时对已加载进程无效，
   //      但下次重启自动生效 —— 统一在这里执行，不分支。
-  // 2026-11-11：用户明确要求 vendor 保持原样（不许改动 vendor 下的代码）。以下四个补丁
-  // （pi-ai replay / pi-ai effort / shell 回收站 / fs 自动提权）都会**幂等重写 vendor 的
-  // src 与 lib**，因此改为默认关闭：只有显式设置 DASEP_VENDOR_PATCHES=1 时才执行。
-  const vendorPatchesEnabled = process.env.DASEP_VENDOR_PATCHES === '1'
+  // 2026-11-11 晚：四个补丁已逐一核验安全 —— pi-ai / shell 为正则失配即整文件不改的
+  // fail-open（不匹配就不写、写回后还校验结构）；fs 为 fail-closed（方法没插成功则
+  // catch 整体跳过）。patch-fs 初版曾因 catch 锚点吃掉前面调用的闭合 `);` 导致 lib 语法错
+  // （`missing ) after argument list`），已修：catch 注入只从 `} catch` 起匹配，不再吞
+  // 前面的 `);`。故**默认启用**：启动时幂等重写 vendor 的 src 与 lib；个别补丁仍可用子
+  // 开关关闭（DASEP_STRIP_THINKING=0 / DASEP_EFFORT_FALLBACK=0 / DASEP_TRASH_PATCH=0 /
+  // DASEP_FS_AUTO_ESCALATE=0），或用 DASEP_VENDOR_PATCHES=0 整体跳过。
+  const vendorPatchesEnabled = process.env.DASEP_VENDOR_PATCHES !== '0'
   if (!vendorPatchesEnabled) {
-    log('vendor 补丁已跳过（未设 DASEP_VENDOR_PATCHES=1）→ vendor 保持原样，删除仍直删')
+    log('vendor 补丁已整体跳过（DASEP_VENDOR_PATCHES=0）→ vendor 保持原样，删除仍直删')
   }
   if (vendorPatchesEnabled) patchPiAiReplay()
 

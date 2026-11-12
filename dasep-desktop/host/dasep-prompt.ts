@@ -14,10 +14,14 @@
  *    渲染进程切档经 `dasep/sandbox/setMode` RPC 写入 Node 侧 store）。以前这里写死
  *    `workspace-write`，用户切到只读后文案仍说「可直接增删改文件」⇒ 与真实档位脱钩
  *    （2026-10 只读拦截失效排查），故必须动态取。
- *  - **工作区路径**：不写死，用 DSH 提示变量 `{{cwd}}`；由 `renderContextSections` 在每次装配时
- *    插值成当前会话 cwd（vendor `core/agent-loop` 注册的 `systemPrompt.variable('cwd', …)`，
- *    值 = `session.header.cwd`，即建会话时传的工作空间）。
- *    ⚠️ 插值是**严格**的：`{{未注册名}}` 会让整次装配直接抛错，故本段只能引用 DSH 已注册的变量。
+ *  - **工作区路径**：2026-11-12 起改为**自有侧插值**真实路径（取自 `agent.session.header.cwd`）。
+ *    ⚠️ 新版 vendor 已**删除**内置提示变量 `cwd`（`core/agent-loop` 只注册 `provider` / `model`），
+ *    而 `core/system-prompt/lib/index.js:173-175` 的插值是严格校验：未注册变量会在**调模型之前**
+ *    让整次装配抛错 —— 2026-11-12 上午「所有提问失败且消息不落盘」即由此而来。官方迁移说明见
+ *    `vendor/core/system-prompt/README.zh.md:74,80`。工作目录另由 `session/working-directory` 服务
+ *    以 `working-directory:current`（`interpolate:false`）这个 context 提供，本插件会显式保留它
+ *    （见 {@link apply}）。
+ *    ⇒ 本段**禁止再出现任何变量引用**，写新提示词同理；也不要改 vendor。
  *
  * 文本**不落到 config.yml**：运行时配置文件会被 dev-all / dasep-config 反复读写，不该承载这段
  * 默认；要调整就改这里的生成函数。`RUNTIME_CONTEXT_ENABLED=false` 可恢复 DSH 默认快照。
@@ -70,9 +74,28 @@ const ADVERTISED_MAP_MAX = 64
 const lastAdvertisedMode = new Map<string, 'chat' | 'task'>()
 
 /**
+ * 从装配上下文取当前会话工作空间（建会话时传入，与 vendor working-directory 服务的初始态同源）。
+ * 新版 `AssembleContext` 只暴露 `scope` / `signal`，且 cwd 已不再是提示变量，只能从 agent 实例读；
+ * 两个可能的挂载点都试一遍，拿不到就返回空串让文案回落到中性描述。
+ * 不用 `process.cwd()`（那是 DSH 进程目录，不是会话工作空间）。
+ */
+function workspaceDirOf(context: unknown): string {
+  const c = (context ?? {}) as {
+    scope?: { session?: { header?: { cwd?: unknown } } }
+    agent?: { session?: { header?: { cwd?: unknown } } }
+  }
+  for (const a of [c.scope, c.agent]) {
+    const v = a?.session?.header?.cwd
+    if (typeof v === 'string' && v !== '') return v
+  }
+  return ''
+}
+
+/**
  * 生成「DASEP Runtime Permissions」段。三档共用同一段，只有两处动态位：
  *  - 当前档位（`getSandboxMode()`），本函数内插值；
- *  - 工作区路径 `{{cwd}}`，**留给 DSH 装配时插值**（不在这里算，也不写死路径）。
+ *  - 工作区路径：由调用方传入 `workspaceDir`（`agent.session.header.cwd`），**本函数内插值**；
+ *    不再依赖任何 DSH 提示变量，取不到时回落成中性描述，绝不写死路径。
  *
  * ⚠️ **刻意不给「提权操作姿势」**（2026-10-16 实测）：可写档下模型对工作区内 edit 直接带
  * `sandbox_permissions: "danger-full-access"` + justification —— 诱导源就是旧文案第 2 条
@@ -91,14 +114,14 @@ const lastAdvertisedMode = new Map<string, 'chat' | 'task'>()
  *  - 三个分支统一以「读任意路径直接读、无需审批、无需切档」开头；
  *  - 规则 3 只允许「写（create/edit/delete）越界」触发停止，读永不触发。
  */
-function buildRuntimeContextText(sessionId?: string): string {
+function buildRuntimeContextText(sessionId?: string, workspaceDir = ''): string {
   // 档位按会话读（2026-10-29：store 已 per-session）；无 sessionId → 默认档。
   const mode: SandboxMode = getSandboxMode(sessionId)
 
   /**
    * 第 1 条按档位给**写/删边界**（2026-10-19）。
    *
-   * 旧文案三档共用一句 "create/edit/delete files ONLY within workspace {{cwd}}" —— 于是即使
+   * 旧文案三档共用一句 "create/edit/delete files ONLY within workspace <cwd>" —— 于是即使
    * 用户切到完全控制（矩阵里 writeOutsideWorkspace = allow、且 danger 档绕过围栏），提示词
    * 仍告诉模型「只能在工作区内删」⇒ 模型对着工作区外的路径自我否决，表现为「切档也没用」。
    *
@@ -118,12 +141,15 @@ function buildRuntimeContextText(sessionId?: string): string {
       return ''
     }
   })()
+  // 2026-11-12：新版 vendor 不再注册 cwd 提示变量 → 这里自己插值真实路径；取不到时给中性描述，
+  // 且 vendor 的 working-directory:current context 会另外提供权威目录文本（见 apply() 的保留逻辑）。
+  const workspacePhrase = workspaceDir !== '' ? `workspace ${workspaceDir}` : 'the session working directory'
   const boundaryLine =
     outsideWrite === 'allow'
       ? '1. Reading at ANY path is allowed. Create/edit/delete files at ANY path — deletion goes through shell (rm / Remove-Item, fs has no delete action). No approval, no escalation; do not tell the user to switch mode.'
       : outsideWrite === 'deny'
         ? '1. Reading at ANY path is allowed. No create/edit/delete anywhere — read-only session. Do not attempt or plan writes; if the task needs one, tell the user to switch permission mode.'
-        : '1. Reading at ANY path is allowed — no approval, no mode switch. Create/edit/delete ONLY within workspace {{cwd}} and system temp (no fs delete action — use shell rm / Remove-Item). Writes/deletes inside this boundary need NO approval.'
+        : `1. Reading at ANY path is allowed — no approval, no mode switch. Create/edit/delete ONLY within ${workspacePhrase} and system temp (no fs delete action — use shell rm / Remove-Item). Writes/deletes inside this boundary need NO approval.`
 
   return [
     'DASEP Runtime Permissions',
@@ -202,7 +228,7 @@ export function apply(ctx: unknown): void {
         'system-prompt/assemble',
         async (_assembly, _context, next) => {
           const out = (await next()) as {
-            contexts?: { name: string; text: string }[]
+            contexts?: { name: string; text: string; interpolate?: boolean }[]
             sections?: { name?: unknown }[]
           }
           if (!RUNTIME_CONTEXT_ENABLED) return out
@@ -223,13 +249,20 @@ export function apply(ctx: unknown): void {
           const agent = agentOfAssembleContext(_context)
           const cap = resolveTurnCapability(agent)
           const sid = sessionIdOf(agent)
-          let contexts: { name: string; text: string }[]
+          const workspaceDir = workspaceDirOf(_context)
+          // 2026-11-12：整体覆盖 out.contexts 会把 vendor working-directory 服务提供的
+          // `working-directory:current`（interpolate:false，权威目录文本）一起丢掉。该服务与本插件
+          // 同为 prepend waterfall，谁在外层不可控 ⇒ 显式捞回来，两种顺序都不丢。
+          const keptVendorContexts = (out.contexts ?? []).filter(
+            (entry) => entry?.name === 'working-directory:current',
+          )
+          let contexts: { name: string; text: string; interpolate?: boolean }[]
           if (cap.chatMode === 'chat') {
             contexts = [{ name: 'dasep:chat-only-mode', text: CHAT_ONLY_NOTICE }]
           } else {
             const prev = sid === '' ? undefined : lastAdvertisedMode.get(sid)
-            const runtime: { name: string; text: string }[] = [
-              { name: CONTEXT_NAME, text: buildRuntimeContextText(sid === '' ? undefined : sid) },
+            const runtime: { name: string; text: string; interpolate?: boolean }[] = [
+              { name: CONTEXT_NAME, text: buildRuntimeContextText(sid === '' ? undefined : sid, workspaceDir) },
             ]
             // 业务表说明段**按需**注入：只有本轮引用了全域数映表单才加（与工具面同一开关，
             // 见 dasep-capability#TurnCapability.formRef）。没引用时四个 dasep_table_* 也不在
@@ -246,7 +279,7 @@ export function apply(ctx: unknown): void {
             if (lastAdvertisedMode.size >= ADVERTISED_MAP_MAX) lastAdvertisedMode.clear()
             lastAdvertisedMode.set(sid, cap.chatMode)
           }
-          out.contexts = contexts
+          out.contexts = [...keptVendorContexts, ...contexts]
           return out
         },
         { prepend: true },

@@ -35,7 +35,11 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const PKG = join(ROOT, 'vendor', 'deepseek-harness', 'packages', 'fs', 'tool-fs')
+// 测试钩子：设 DASEP_FS_PATCH_ROOT 为某 tool-fs 副本的根目录（其下需含 packages/fs/tool-fs）
+// 即可对副本做 dry-run 验证，不碰真实 vendor。
+const PKG = process.env.DASEP_FS_PATCH_ROOT
+  ? join(process.env.DASEP_FS_PATCH_ROOT, 'packages', 'fs', 'tool-fs')
+  : join(ROOT, 'vendor', 'deepseek-harness', 'packages', 'fs', 'tool-fs')
 
 /** v2 补丁标记：catch 块出现即视为已升级。 */
 const CODE_MARKER = 'dasep: fs auto-escalate v2'
@@ -238,7 +242,7 @@ const TARGETS = [
       // v1（已打过、逻辑正确、仅缺重试兜底）
       '\t\t\t} catch (error) {\n\t\t\t\t/* dasep: fs auto-escalate (scripts/patch-fs-auto-escalate.mjs) */\n\t\t\t\tconst dasepEscalated = await sandbox.dasepAutoEscalateOnDenied("write", error, args, sandboxPolicy, exec);\n\t\t\t\tif (dasepEscalated === void 0) throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath);\n\t\t\t\toutcome = await ctx.fs.writeText(target, input.content, intent, exec.signal, dasepEscalated);\n\t\t\t}\n',
       // 原始态
-      '\t\t\t\toutcome = await ctx.fs.writeText(target, input.content, intent, exec.signal, sandboxPolicy);\n\t\t\t} catch (error) {\n\t\t\t\tthrow remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath);\n\t\t\t}\n',
+      '\t\t\t} catch (error) {\n\t\t\t\tthrow remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath);\n\t\t\t}\n',
     ],
     replacement: LIB_WRITE_V2,
   },
@@ -248,7 +252,7 @@ const TARGETS = [
     marker: LIB_EDIT_V2,
     finds: [
       '\t\t\t} catch (error) {\n\t\t\t\t/* dasep: fs auto-escalate (scripts/patch-fs-auto-escalate.mjs) */\n\t\t\t\tconst dasepEscalated = await sandbox.dasepAutoEscalateOnDenied("edit", error, args, sandboxPolicy, exec);\n\t\t\t\tif (dasepEscalated === void 0) throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath);\n\t\t\t\tconst dasepIntent = await ctx.waterfall("fs/edit-intent", target, exec, () => void 0);\n\t\t\t\toutcome = await ctx.fs.editText(target, {\n\t\t\t\t\toldString: input.oldString,\n\t\t\t\t\tnewString: input.newString,\n\t\t\t\t\treplaceAll: input.replaceAll\n\t\t\t\t}, dasepIntent, exec.signal, dasepEscalated);\n\t\t\t}\n',
-      '\t\t\t\t}, intent, exec.signal, sandboxPolicy);\n\t\t\t} catch (error) {\n\t\t\t\tthrow remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath);\n\t\t\t}\n',
+      '\t\t\t} catch (error) {\n\t\t\t\tthrow remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath);\n\t\t\t}\n',
     ],
     replacement: LIB_EDIT_V2,
   },
@@ -260,7 +264,7 @@ const TARGETS = [
       // v1（尾随 throw 未删 ⇒ 升级成功后仍抛首次拒绝，已修）
       "      } catch (error: unknown) {\n        /* dasep: fs auto-escalate (scripts/patch-fs-auto-escalate.mjs) */\n        const dasepEscalated = await sandbox.dasepAutoEscalateOnDenied('write', error, args, sandboxPolicy, exec)\n        if (dasepEscalated === undefined) throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n        outcome = await ctx.fs.writeText(target, input.content, intent, exec.signal, dasepEscalated)\n        // A sandbox denial becomes the shared [sandbox: …] marker (the model\n        // recognizes it from bash); guarded mutation failures receive their\n        // stable model-facing diagnostic; anything else passes through.\n        throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n      }\n",
       // 原始态
-      '        outcome = await ctx.fs.writeText(target, input.content, intent, exec.signal, sandboxPolicy)\n      } catch (error: unknown) {\n        // A sandbox denial becomes the shared [sandbox: …] marker (the model\n        // recognizes it from bash); guarded mutation failures receive their\n        // stable model-facing diagnostic; anything else passes through.\n        throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n      }\n',
+      '      } catch (error: unknown) {\n        // A sandbox denial becomes the shared [sandbox: …] marker (the model\n        // recognizes it from bash); guarded mutation failures receive their\n        // stable model-facing diagnostic; anything else passes through.\n        throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n      }\n',
     ],
     replacement: SRC_WRITE_V2,
   },
@@ -270,51 +274,109 @@ const TARGETS = [
     marker: SRC_EDIT_V2,
     finds: [
       "      } catch (error: unknown) {\n        /* dasep: fs auto-escalate (scripts/patch-fs-auto-escalate.mjs) */\n        const dasepEscalated = await sandbox.dasepAutoEscalateOnDenied('edit', error, args, sandboxPolicy, exec)\n        if (dasepEscalated === undefined) throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n        const dasepIntent = await ctx.waterfall('fs/edit-intent', target, exec, () => undefined)\n        outcome = await ctx.fs.editText(\n          target,\n          { oldString: input.oldString, newString: input.newString, replaceAll: input.replaceAll },\n          dasepIntent,\n          exec.signal,\n          dasepEscalated,\n        )\n        // A sandbox denial becomes the shared [sandbox: …] marker (the model\n        // recognizes it from bash); guarded mutation failures receive their\n        // stable model-facing diagnostic; anything else passes through.\n        throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n      }\n",
-      "          sandboxPolicy,\n        )\n      } catch (error: unknown) {\n        // A sandbox denial becomes the shared [sandbox: …] marker (the model\n        // recognizes it from bash); guarded mutation failures receive their\n        // stable model-facing diagnostic; anything else passes through.\n        throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n      }\n",
+      '      } catch (error: unknown) {\n        // A sandbox denial becomes the shared [sandbox: …] marker (the model\n        // recognizes it from bash); guarded mutation failures receive their\n        // stable model-facing diagnostic; anything else passes through.\n        throw remediateFsError(sandbox.mapError(error, sandboxPolicy), target.displayPath)\n      }\n',
     ],
     replacement: SRC_EDIT_V2,
   },
 ]
 
 /**
- * 对一个文件应用一项替换。
- * @param target 替换任务
+ * 定位 `FsSandboxController` 类的闭合 `}` 下标。
+ * 从首个 `FsSandboxController` 之后找到类体 `{`，做括号匹配（跳过字符串/模板/注释里的花括号），
+ * 返回匹配到的闭合 `}` 的下标；找不到返回 -1。
+ */
+function findClassClose(source) {
+  const start = source.indexOf('FsSandboxController')
+  if (start < 0) return -1
+  const open = source.indexOf('{', start)
+  if (open < 0) return -1
+  let depth = 0
+  let i = open
+  let inStr = null
+  while (i < source.length) {
+    const c = source[i]
+    if (inStr) {
+      if (c === '\\') { i += 2; continue }
+      if (c === inStr) inStr = null
+      i++
+      continue
+    }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; i++; continue }
+    if (c === '/' && source[i + 1] === '/') { while (i < source.length && source[i] !== '\n') i++; continue }
+    if (c === '/' && source[i + 1] === '*') { i += 2; while (i < source.length - 1 && !(source[i] === '*' && source[i + 1] === '/')) i++; i += 2; continue }
+    if (c === '{') depth++
+    else if (c === '}') { depth--; if (depth === 0) return i }
+    i++
+  }
+  return -1
+}
+
+/**
+ * 把 controller 方法（async dasepAutoEscalateOnDenied）注入到 FsSandboxController 类里、
+ * 放在类闭合 `}` 之前。
+ *
+ * 不再依赖脆弱的「FsError 返回行」锚点——那行模板串里的 `\n` 会被 JS 解释成真换行，而 vendor
+ * 源码里是字面 `\n`，导致 `includes` 永远 false、方法永远插不进去（catch 却插了）→ 半注入语法错误。
+ * 这里用括号匹配定位类尾，稳健且 fail-closed。
+ * @returns 'injected' | 'already' | 'skip'
+ */
+function applyMethodTarget(t) {
+  const { label, path, tail } = t
+  if (!existsSync(path)) {
+    console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：文件不存在`)
+    return 'skip'
+  }
+  const source = readFileSync(path, 'utf8')
+  if (source.includes(METHOD_MARKER)) {
+    console.log(`[patch-fs-auto-escalate] ${label}：方法已存在，跳过`)
+    return 'already'
+  }
+  const closeIdx = findClassClose(source)
+  if (closeIdx < 0) {
+    console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：找不到 FsSandboxController 闭合 }（vendor 结构可能变了）→ fail-closed 跳过`)
+    return 'skip'
+  }
+  // tail 以方法体收尾（含末尾换行），插在类闭合 } 之前即可
+  writeFileSync(path, source.slice(0, closeIdx) + tail + source.slice(closeIdx), 'utf8')
+  console.log(`[patch-fs-auto-escalate] ${label}：已注入方法`)
+  return 'injected'
+}
+
+/**
+ * 给 write/edit 的 catch 块打补丁，调用 sandbox.dasepAutoEscalateOnDenied。
+ * 关键约束（fail-closed）：只有「对应 controller 方法已就位」才插引用——否则会出现
+ * 有调用无定义的半注入。方法没插成功就整体跳过 catch。
  * @returns 是否已改
  */
-function applyOne(target) {
-  const { label, path, marker, finds, replacement, tail } = target
+function applyCatchTarget(t, methodPaths) {
+  const { label, path, marker, finds, replacement } = t
   if (!existsSync(path)) {
     console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：文件不存在`)
     return false
   }
   const source = readFileSync(path, 'utf8')
   if (source.includes(marker)) {
-    console.log(`[patch-fs-auto-escalate] ${label}：已是补丁态，跳过`)
+    console.log(`[patch-fs-auto-escalate] ${label}：已是 v2，跳过`)
     return false
   }
-  if (tail !== undefined) {
-    if (!finds.some((find) => source.includes(find))) {
-      console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：锚点未命中（vendor 结构可能变了）`)
-      return false
-    }
-    // 方法插在文件末尾 `};`（controller 对象字面量收尾）之前
-    writeFileSync(path, source.replace(/\n};\n?$/, `\n${tail}};\n`), 'utf8')
-    console.log(`[patch-fs-auto-escalate] ${label}：已打补丁`)
-    return true
+  const depPath = methodPaths.find((mp) => dirname(mp) === dirname(path))
+  if (depPath && !readFileSync(depPath, 'utf8').includes(METHOD_MARKER)) {
+    console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：依赖的 controller 方法未就位 → fail-closed 整体跳过，避免半注入`)
+    return false
   }
-  for (const find of finds) {
-    if (source.split(find).length - 1 === 1) {
-      writeFileSync(path, source.replace(find, replacement), 'utf8')
-      console.log(`[patch-fs-auto-escalate] ${label}：已打补丁`)
-      return true
-    }
+  const find = (finds || []).find((f) => source.includes(f))
+  if (!find) {
+    console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：catch 锚点未唯一命中（vendor 结构可能变了）`)
+    return false
   }
-  console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：锚点未唯一命中（vendor 结构可能变了）`)
-  return false
+  writeFileSync(path, source.replace(find, replacement), 'utf8')
+  console.log(`[patch-fs-auto-escalate] ${label}：已打补丁`)
+  return true
 }
 
 /**
  * 打补丁入口（dev-all.js 启动前调用；单独执行亦可）。
+ * 顺序：先方法（lib/index.js 与 src/sandbox.ts 各一份），再 catch（仅当同目录方法已就位）。
  * @returns 实际改动的文件数
  */
 export function patchFsAutoEscalate() {
@@ -322,12 +384,18 @@ export function patchFsAutoEscalate() {
     console.log('[patch-fs-auto-escalate] 已通过 DASEP_FS_AUTO_ESCALATE=0 跳过')
     return 0
   }
+  const methodTargets = TARGETS.filter((t) => t.tail !== undefined)
+  const catchTargets = TARGETS.filter((t) => t.tail === undefined)
+  const methodPaths = methodTargets.map((t) => t.path)
   let changed = 0
-  for (const t of TARGETS) {
+  // 1) 先方法
+  for (const t of methodTargets) applyMethodTarget(t)
+  // 2) 再 catch：与对应方法就位耦合，fail-closed 杜绝半注入
+  for (const t of catchTargets) {
     try {
-      if (applyOne(t)) changed += 1
+      if (applyCatchTarget(t, methodPaths)) changed += 1
     } catch (error) {
-      console.warn(`[patch-fs-auto-escalate] ${t.label} 失败（fail-open）：${error instanceof Error ? error.message : String(error)}`)
+      console.warn(`[patch-fs-auto-escalate] ${t.label} 失败（fail-closed）：${error instanceof Error ? error.message : String(error)}`)
     }
   }
   console.log(`[patch-fs-auto-escalate] 完成，改动 ${changed} 处（重启 DSH 生效）`)
