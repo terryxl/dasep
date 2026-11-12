@@ -124,6 +124,10 @@ export default function PluginMarketPanel({ keyword }: { keyword: string }) {
       const r = await client.removePluginBundle(name);
       if (r.error !== undefined) {
         toast(`卸载失败：${r.error.code}${r.error.diagnostic ? ` — ${r.error.diagnostic}` : ""}`);
+      } else if (r.application === "restart-required") {
+        // 壳侧兜底卸载（DSH 拒绝 removeBundle 的插件，见 host/dasep-plugins.ts#remove）：
+        // 依赖与装载行已摘掉，但当前进程还持有旧 fiber，重启才彻底消失。
+        toast(`已卸载「${name}」，重启 dasep 后彻底生效`);
       } else {
         toast(`已卸载「${name}」`);
       }

@@ -24,7 +24,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { IncomingMessage, ServerResponse, request as httpRequest } from 'node:http'
@@ -567,10 +567,184 @@ function clientBundles(): PluginClientBundle[] {
   return out
 }
 
+/**
+ * 卸载：先走 DSH 闭环；DSH 拒绝时（`bundle-in-use` / `stop-profile` / `unaddressable`）走壳侧兜底。
+ *
+ * 为什么需要兜底（真机 `dsh-workbuddy-xdpool` 实测）：
+ * 这类包**没有**被写进 profile manifest 的 `dsh.profile.bundles`，而是靠 `cordis.patch.yml`
+ * 里一条**顶层条目**（`- id: <row> / name: <pkg> / config: …`）直接装载 —— 于是：
+ *  - `listPlugins` 把它判成 `unaddressable`（顶层条目的父层不是 `include`），
+ *    `setPluginEnabled` 无法停用它 → fiber 永远 live；
+ *  - `removeBundle` 因此走到 live-fiber 检查，稳定抛 `bundle-in-use`（且 `bundle.enabled`
+ *    本来就是 false，`selectBundle(false)` 那一步根本不会执行）。
+ * 结果就是「点卸载没反应」。
+ *
+ * 兜底步骤（任何第三方 bundle 通用，无插件字面量）：
+ *  ① 从 profile patch 摘掉 `name: <pkg>` 的顶层条目（它的 config 是该插件的设置，随卸载作废）；
+ *  ② 从 profile manifest 的 `dsh.profile.bundles` 摘掉该名字（若在）；
+ *  ③ 在 profile 目录自己跑 `pnpm remove <pkg>`（带 legacy 对齐参数，绕开 validateModules）；
+ *  ④ 返回 `restart-required` —— 运行中的 DSH 还持有旧 fiber，重启后彻底消失。
+ */
 async function remove(args: Record<string, unknown>): Promise<PluginChangeResult> {
   const name = argString(args, 'name').trim()
   if (name === '') throw new PluginsBridgeError('invalid-name', 'bundle 名不能为空')
-  return await requireManager().removeBundle(name)
+  if (!PACKAGE_NAME_RE.test(name)) throw new PluginsBridgeError('invalid-name', `非法包名：${name}`)
+  const manager = requireManager()
+  const first = await manager.removeBundle(name)
+  if (first.error === undefined) return first
+  if (!REMOVAL_REFUSALS.has(first.error.code)) return first
+  log().info('插件卸载被 DSH 拒绝，改走壳侧兜底', {
+    where: `${WHERE.file}#remove`, name, code: first.error.code,
+  })
+  return await removeOutsideBundles(name)
+}
+
+/** DSH 拒绝卸载、但可以由壳侧「摘行 + pnpm remove」兜底的错误码。 */
+const REMOVAL_REFUSALS = new Set(['bundle-in-use', 'stop-profile', 'unaddressable'])
+
+/**
+ * 从 profile patch 里删除声明 `name: <pkg>` 的**顶层条目**整块（含其紧邻上方的注释）。
+ *
+ * 只匹配第 0 列的 `- ` 起始项；`- insert:` 的子行有更深的缩进，天然不会被误删。
+ * 其余条目、注释、空行原样保留（这个文件是 dev-all 与人手共写的，不能被重排）。
+ */
+function stripTopLevelRow(patchPath: string, pkg: string): boolean {
+  let text: string
+  try {
+    text = readFileSync(patchPath, 'utf8')
+  } catch (error) {
+    log().warn('读取 profile patch 失败，跳过摘行', { where: `${WHERE.file}#stripTopLevelRow`, error: String(error) })
+    return false
+  }
+  const lines = text.split('\n')
+  const isItemStart = (line: string): boolean => /^-(?:\s|$)/.test(line)
+  const nameLine = new RegExp(`^\\s{1,4}name:\\s*['"]?${pkg.replaceAll(/[$()*+.?[\\\]^{|}]/g, '\\$&')}['"]?\\s*$`)
+  const drop = new Set<number>()
+  for (let i = 0; i < lines.length; i++) {
+    if (!isItemStart(lines[i]!)) continue
+    let j = i + 1
+    let hit = false
+    while (j < lines.length && !isItemStart(lines[j]!)) {
+      if (nameLine.test(lines[j]!)) hit = true
+      j++
+    }
+    if (!hit) continue
+    // 连带上方的注释块（那是给这一条写的说明）。
+    let start = i
+    while (start - 1 >= 0 && /^#/.test(lines[start - 1]!)) start--
+    for (let k = start; k < j; k++) drop.add(k)
+  }
+  if (drop.size === 0) return false
+  const kept = lines.filter((_, index) => !drop.has(index))
+  writeFileSync(patchPath, kept.join('\n'), 'utf8')
+  return true
+}
+
+/** 从 profile manifest 的 `dsh.profile.bundles` 摘掉该名字；返回是否改动。 */
+function unselectBundle(dir: string, pkg: string): boolean {
+  const path = join(dir, 'package.json')
+  let manifest: ProfileManifestLike
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+    manifest = JSON.parse(text) as ProfileManifestLike
+  } catch (error) {
+    log().warn('读取 profile manifest 失败，跳过 bundle 取消选择', { where: `${WHERE.file}#unselectBundle`, error: String(error) })
+    return false
+  }
+  const bundles = manifest.dsh?.profile?.bundles
+  if (!Array.isArray(bundles)) return false
+  const next = bundles.filter((item) => item !== pkg)
+  if (next.length === bundles.length) return false
+  manifest.dsh = { ...manifest.dsh, profile: { ...manifest.dsh?.profile, bundles: next } }
+  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  return true
+}
+
+/**
+ * 读 profile 的 `node_modules/.modules.yaml`，复刻建库时的 pnpm 配置参数。
+ * 不带这些参数，pnpm 会按当前默认值算出不同的 virtual-store 布局并报 `*_DIFF`。
+ */
+function legacyPnpmFlags(dir: string): string[] {
+  let text: string
+  try {
+    text = readFileSync(join(dir, 'node_modules', '.modules.yaml'), 'utf8')
+  } catch {
+    return []
+  }
+  const flags: string[] = []
+  const linkers = /^\s*nodeLinker:\s*['"]?([^'"\n]+?)['"]?\s*$/m.exec(text)?.[1]
+  if (linkers !== undefined) flags.push(`--config.node-linker=${linkers}`)
+  const maxLength = /^\s*virtualStoreDirMaxLength:\s*['"]?(\d+)['"]?\s*$/m.exec(text)?.[1]
+  if (maxLength !== undefined) flags.push(`--config.virtual-store-dir-max-length=${maxLength}`)
+  const listOf = (key: string): string[] => {
+    const block = new RegExp(`^\\s*${key}:\\s*\\n((?:\\s*-\\s*['"]?[^'"\\n]+['"]?\\s*\\n?)+)`, 'm').exec(text)?.[1]
+    if (block === undefined) return []
+    return block.split('\n').map((line) => line.replace(/^\s*-\s*['"]?/, '').replace(/['"]\s*$/, '').trim()).filter((v) => v !== '')
+  }
+  for (const pattern of listOf('hoistPattern')) flags.push(`--config.hoist-pattern=${pattern}`)
+  for (const pattern of listOf('publicHoistPattern')) flags.push(`--config.public-hoist-pattern=${pattern}`)
+  return flags
+}
+
+/** 在 profile 目录跑 `pnpm remove <pkg>`（cwd=profileDir，与 DSH 自己 spawn 的位置一致）。 */
+function pnpmRemove(dir: string, pkg: string, flags: readonly string[]): Promise<{ exitCode: number | null; output: string }> {
+  return new Promise((resolvePromise) => {
+    const env = { ...process.env }
+    delete env.CI
+    const child = spawn('pnpm', ['remove', pkg, ...flags], { cwd: dir, env, shell: true })
+    let output = ''
+    let done = false
+    const finish = (exitCode: number | null): void => {
+      if (done) return
+      done = true
+      resolvePromise({ exitCode, output })
+    }
+    child.stdout?.on('data', (chunk: Buffer) => { output += String(chunk) })
+    child.stderr?.on('data', (chunk: Buffer) => { output += String(chunk) })
+    child.on('error', (error: Error) => { output += `\n${error.message}`; finish(null) })
+    child.on('close', (code: number | null) => finish(code))
+  })
+}
+
+/** 壳侧兜底卸载（见 {@link remove} 的说明）。 */
+async function removeOutsideBundles(pkg: string): Promise<PluginChangeResult> {
+  const dir = profileDir()
+  const stripped = stripTopLevelRow(join(dir, 'cordis.patch.yml'), pkg)
+  const unselected = unselectBundle(dir, pkg)
+  const flags = legacyPnpmFlags(dir)
+  let run = await pnpmRemove(dir, pkg, flags)
+  if (run.exitCode !== 0 && flags.length > 0 && /_DIFF\b/.test(run.output)) {
+    run = await pnpmRemove(dir, pkg, [])
+  }
+  if (run.exitCode !== 0) {
+    return {
+      stage: 'remove',
+      target: pkg,
+      changed: stripped || unselected,
+      application: 'failed',
+      error: {
+        code: 'operation-error',
+        diagnostic: `/ERR_PNPM_${(/ERR_PNPM_([A-Z_]+)/.exec(run.output)?.[1] ?? 'PNPM_FAILED').toLowerCase()} ${run.output.trim().slice(-2000)}`,
+      },
+    }
+  }
+  log().info('插件已由壳侧兜底卸载', {
+    where: `${WHERE.file}#removeOutsideBundles`, name: pkg, stripped, unselected,
+  })
+  return {
+    stage: 'remove',
+    target: pkg,
+    changed: true,
+    application: 'restart-required',
+    packageResult: {
+      exitCode: 0,
+      output: run.output.trim().slice(-2000),
+      truncated: false,
+      logPath: join(dir, '.plugin-manager', 'logs', 'pnpm-remove.log'),
+    },
+    warnings: ['已摘除 profile 里的装载行并移除依赖；重启 dasep 后该插件彻底消失'],
+  }
 }
 
 async function cancelInstall(args: Record<string, unknown>): Promise<PluginInstallCancellation> {
