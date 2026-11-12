@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getDefaultLogger, logCatch, type MessageModelRequest } from '@dasep-ai/common'
 import type { MockUiDefinition } from '@dasep-ai/component'
+import { useEmployeeComposerDraft } from '../composerDraft'
 import type { TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 
 /** 群聊聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
@@ -132,7 +133,18 @@ export function useTeamChat(
     const [hasMore, setHasMore] = useState(false)
     const [sending, setSending] = useState(false)
     const [error, setError] = useState<string | null>(null)
-    const [draft, setDraft] = useState('')
+    /**
+     * 输入框正文（2026-11-12 改口径）：**不再用组件内 state**，改走 `@dasep-ai/component` 的
+     * composerDraft 桶（与主程序 Chat 页、员工单聊同一份实现）。组件 `TeamChat` 卸载 / 切页面
+     * 回来时 useState 会被销毁，用户没发出去的正文就丢了；桶活在模块作用域，与挂载无关
+     * （重启即丢，切页不丢 —— 与主程序口径一致）。
+     *
+     * 桶键与群聊附件同键 `team:<teamId>`：附件也在这份桶里（文本 / 引用 / 附件必须同桶）。
+     * `setDraft` 保留 useState 的调用形态（值或更新函数），调用点不需要改。
+     */
+    const draftState = useEmployeeComposerDraft(`team:${teamId}`)
+    const draft = draftState.text
+    const setDraft = draftState.setText
     const bottomRef = useRef<HTMLDivElement | null>(null)
 
     /** 并发闸门（ref，不进依赖数组 —— 依赖数组里放 loading 会造成自我循环，见文件头注释）。 */

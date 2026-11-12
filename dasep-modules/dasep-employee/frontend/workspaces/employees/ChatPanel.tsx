@@ -68,6 +68,7 @@ import type { EmployeeDetail, TeamDraft, TeamProvisionResult } from '@domain/ind
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import { TeamDraftCard } from './TeamDraftCard'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
+import { useEmployeeComposerDraft } from './composerDraft'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
@@ -227,7 +228,15 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const [rebuildSeen, setRebuildSeen] = useState<Set<string>>(() => readRebuildSeen())
   /** 会话打开阶段的错误（员工停用 / DSH 会话服务未装配等）；发送/流的错误由 hook 自己持有。 */
   const [chatError, setChatError] = useState<string | null>(null)
-  const [draft, setDraft] = useState('')
+  /**
+   * 输入框草稿窗口键（2026-11-12）：文本 + 引用条 + 待发送附件**同一个桶**。
+   *
+   * 为什么不按 sessionId 分桶：单聊主线会话会被 DSH 按轮次阈值重建、会话 id 会变；
+   * 这里按「聊天窗口的身份」分 —— 单聊 = 员工，任务会话 = 员工 + 任务子键。切页/切员工回来
+   * 都能读回同一份草稿（store 活在模块作用域，与组件挂不挂载无关；重启即丢，符合主程序口径）。
+   */
+  const draftKey = taskId !== undefined ? `employee-task:${employeeId}:${taskId}` : `employee:${employeeId}`
+  const { text: draft, quotes, setText: setDraft, setQuotes } = useEmployeeComposerDraft(draftKey)
   /**
    * 多选删除进行中（2026-11-02）：由 EmployeeChatMessages 上抛。
    * 为 true 时**整个底部输入框收起** —— 与主程序对话窗口一致（输入区让位给
@@ -239,16 +248,17 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 点消息上的「引用回复」不是往输入框塞文本，而是把 `QuoteRef` 收集到这里，
    * 由 `ChatComposer` 的引用条**附着在输入盒上沿**显示（摘录 + ✕，点摘录可跳回原消息）；
    * 发送时才用 `encodeQuotes` 拼成 `<quote …>` 前缀 + 正文提交给 DSH。
+   * 状态在 composerDraft 的同一个桶里（上面 draftKey），所以切页回来引用条也还在。
    */
-  const [quotes, setQuotes] = useState<QuoteRef[]>([])
   /** 引用条 → 原消息的定位请求（token 变一次触发一次滚动 + 高亮）。 */
   const [quoteJump, setQuoteJump] = useState<QuoteJumpRequest | null>(null)
   /**
    * 单聊输入框的「待发送附件」暂存桶（与壳 Chat 页同源的 store/composerDraft）。
-   * 桶键 = 当前单聊的员工 id —— 窗口身份就是员工：切到另一个员工 → 换桶（不串窗）。
+   * **必须与上面的 draftKey 同键**：composerDraft 是文本 / 引用 / 附件同一个桶，
+   * 键不一致就会把附件挂到另一个桶里（切页回来 chip 还在、正文却没了）。
    * 和壳里一样**发送时才上传**：那时 chatOpen 已经把真实 sessionId 拿回来了。
    */
-  const attachments = useChatAttachments(taskId ?? employeeId)
+  const attachments = useChatAttachments(draftKey)
 
   /**
    * 模型调用链开关（设置 · 通用 · 模型调用链；真源 = config.yml 的 `modelChainEnabled`，
@@ -551,11 +561,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   }, [view, chainEnabled, chat.loadChain, chat.status, chat.messages.length])
 
   // 挂载即开会话：chatOpen / taskChatOpen 幂等（复用可继续会话 / 新建）。冷恢复 = 复用即继续。
+  // ⚠️ 不再在这里清空输入框（2026-11-12）：草稿活在 composerDraft 的窗口桶里，切页回来必须原样还在
+  // （文本 / 引用条 / 待发送附件）。原来那行 `setDraft('')` 是组件内 state 时代「换员工别串窗」的补丁，
+  // 现在换窗口本身就换桶键，不需要也不应该清。
   useEffect(() => {
     let alive = true
     setChatError(null)
     setChatSession(null)
-    setDraft('')
     setZeroModelReplies([])
     setTeamEcho(null)
     // S37：任务模式开「每任务独立会话」（子键 = taskId），与单聊主线隔离。

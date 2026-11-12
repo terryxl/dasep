@@ -42,6 +42,7 @@ import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire }
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
+import { useEmployeeComposerDraft } from '../composerDraft'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import { employeeDisplayName, extractUnavailableOriginal, UNAVAILABLE_RECEIPT_MARK, useLeadProxyEnabled } from '../shared'
 import { COPY_METADATA_TIP, writeClipboard } from '../lib/messageMetadata'
@@ -523,8 +524,15 @@ export function TeamChat(props: TeamChatProps) {
     )
     // 待发送附件（按群聊分桶；与单聊同一暂存 store，切群聊不串窗）
     const attachments = useChatAttachments(`team:${teamId}`)
-    /** 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。 */
-    const [quotes, setQuotes] = useState<QuoteRef[]>([])
+    /**
+     * 待发送引用（附着输入盒上沿；发送时 encodeQuotes 拼进正文）。
+     *
+     * 2026-11-12：从组件内 `useState` 改成 composerDraft 桶（键与正文 / 附件同一个 `team:<teamId>`）——
+     * 群聊页切走再回来（组件卸载重挂）时引用条也必须还在，与正文、附件同进同出。
+     * 直接订阅同一份 store 即可：正文由 `useTeamChat` 用同一个键读写，两边共享同一桶。
+     */
+    const { quotes: draftQuotes, setQuotes } = useEmployeeComposerDraft(`team:${teamId}`)
+    const quotes = draftQuotes
     /** 外部注入引用（任务列表「引用回复」）：token 变一次收一条进引用条。 */
     const quoteToken = injectedQuote?.token ?? 0
     useEffect(() => {

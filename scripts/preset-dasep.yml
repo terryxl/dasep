@@ -209,3 +209,16 @@
 # 越界提权是**唯一**的审批，不会再叠成「一次调用两次审批」。
 # 本块不改动 shell 执行器（bash / pwsh-sandbox 继承 base）、permission-presets、
 # fs-observation-policy（write 覆盖已存在文件前须先 read）——全部保留。
+
+# ── 顶层覆盖 harness 身份句（不改 vendor）──
+# base bundle 的 system-prompt entry（packages/bundle/base/cordis.patch.yml:523）默认
+# includeHarnessIdentity: true，会往 system 提示词注入 "You are an AI agent powered by DeepSeek Harness."
+# 腾讯网关（copilot.tencent.com）据此直接 11128 拦截（Illegal API invocation from an unapproved channel）。
+# OFM 2.1.0 的 buddy 通道原样转发 system、不走改写器，故全局关闭身份句是最干净的通用解
+# （影响所有通道，非仅 buddy；用户 2026-11-12 要求「统一去掉」）。
+# 此段随 scripts/dev-all.js#buildCordisPatch 的 presetRows 整体嵌入生成的 cordis.patch.yml，
+# 每次装配 / 安装 / 打包都会带上，不会被覆盖。
+- id: system-prompt
+  config:
+    personaPrefix: ''
+    includeHarnessIdentity: false

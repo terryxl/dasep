@@ -1202,6 +1202,28 @@ async function main() {
   //      DASEP_FS_AUTO_ESCALATE=0 总开关（与 fs 共用同一个阀，便于一起关）。重启 DSH 生效。
   if (vendorPatchesEnabled) patchShellAutoEscalate()
 
+  // 2.4b) qqbot 插件「按需出码」补丁（2026-11-12）。
+  //      目标不是 vendor，而是**已安装的第三方插件** `~/.dasep/dsh/profiles/<profile>/node_modules/
+  //      @tencent-connect/dsh-qqbot`，所以不跟 DASEP_VENDOR_PATCHES 开关走。
+  //      症状：插件在凭据缺失时**加载即开码**，二维码 ~2 分钟过期后状态机自动重建，没人看也一直刷
+  //      「二维码已过期，正在刷新…」把控制台冲掉。补丁后：开机不开码、终端不打印，只有桌面绑定
+  //      弹窗轮询 state 时才出码，90s 无轮询自动停（绑定逻辑本身不变，弹窗里照样能扫码/刷新）。
+  //      幂等；插件重装/升级会覆盖补丁 ⇒ 每次启动补一次。失败只告警，不阻断启动。
+  try {
+    const res = spawnSync(process.execPath, [join(ROOT, 'scripts', 'patch-dsh-qqbot-lazy-bind.mjs')], {
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    const out = `${res.stdout ?? ''}${res.stderr ?? ''}`.trim()
+    if (res.status !== 0) {
+      log(`⚠️ qqbot 出码补丁未应用（exit=${String(res.status)}）：${out.split('\n').slice(-3).join(' | ')}`)
+    } else if (/已打补丁/.test(out)) {
+      log('qqbot 出码补丁已应用（终端不再定时刷二维码；绑定弹窗内照常出码）')
+    }
+  } catch (error) {
+    log(`⚠️ qqbot 出码补丁执行失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
   //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且
   //      last-url 指向它）时跳过守护，复用现有实例。
