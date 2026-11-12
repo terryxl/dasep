@@ -1,6 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import type { ComponentType } from "react";
-import { Overlay, ICONS } from '@dasep-ai/component'
 import SettingsNav from "./SettingsNav";
 import { settingsMenu, type SettingMenuItem } from "./settingsMenu";
 import styles from "../../styles/settings-modal.module.scss";
@@ -8,15 +7,15 @@ import { registry } from "../../engine";
 import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
 
 /**
- * SettingsModal —— 设置弹窗。
+ * SettingsPage —— 设置页（原 SettingsModal，2026-11-12 从弹窗改为页面跳转）。
  *
- * 底层复用公共 `Overlay` 蒙层（同聊天窗口「工作空间 / 创建新项目」），
- * 由左下 / 右上两个齿轮按钮触发。关闭只有三条路：右上 ✕、Esc、（遮罩不关）。
+ * 为什么改：弹窗要自己管「遮罩 / ✕ / Esc / 尺寸」四件事，且盖住正在看的对话；
+ * 改成独立页面后由 App 的 page 路由承载（`page === "settings"`），
+ * 退出靠左侧栏/顶栏导航切走，**不再提供右上角关闭按钮**，也不再监听 Esc。
+ *
  * 左侧菜单（SettingsNav）切换右侧页面；每项对应 pages/setting（管理中心在 pages/manage）。
- *
  * 插件化：除壳内置菜单外，还合并各功能模块（dasep-modules 下各模块的 frontend）通过
  * registerSetting 贡献的设置页 —— 装配后插入左侧菜单末尾，右侧懒加载其页面。
- *
  * 性能：所有页面组件用 React.lazy 动态导入，切到哪个 tab 才加载哪个页面的代码。
  */
 
@@ -36,11 +35,9 @@ const PAGES: Record<string, ComponentType> = {
   about: lazy(() => import("../../pages/setting/AboutSettings")),
 };
 
-export default function SettingsModal({
-  onClose,
+export default function SettingsPage({
   initial,
 }: {
-  onClose: () => void;
   /** 初始定位的菜单页 id（settingsMenu 路由键，如 "model"）；缺省 = 第一项（通用）。 */
   initial?: string;
 }) {
@@ -96,37 +93,23 @@ export default function SettingsModal({
     initial && initial in pages ? initial : menu[0].id,
   );
 
+  // 再次从别处跳进来（传了不同的 targetPage）时跟随切换，避免停在旧页签。
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    if (initial !== undefined && initial in pages) setActive(initial);
+  }, [initial, pages]);
 
   const Page = pages[active] ?? pages.general;
 
   return (
-    <Overlay>
-      <div className={styles.win} role="dialog" aria-label="设置">
-        <div className={styles.winHead}>
-          <div>
-            <div className={styles.winTitle}>设置</div>
-            <div className={styles.winSub}>DASEP 数字AI智能执行中枢 · 市场一部</div>
-          </div>
-          <button className={styles.winClose} aria-label="关闭" onClick={onClose}>
-            {ICONS["close"]}
-          </button>
-        </div>
-        <div className={styles.winBody}>
-          <SettingsNav active={active} onSelect={setActive} items={menu} />
-          <main className={styles.winMain}>
-            <Suspense fallback={<div className={styles.pageLoading}>加载中…</div>}>
-              <Page />
-            </Suspense>
-          </main>
-        </div>
+    <div className={`${styles.win} ${styles.winPage}`} aria-label="设置">
+      <div className={styles.winBody}>
+        <SettingsNav active={active} onSelect={setActive} items={menu} />
+        <main className={styles.winMain}>
+          <Suspense fallback={<div className={styles.pageLoading}>加载中…</div>}>
+            <Page />
+          </Suspense>
+        </main>
       </div>
-    </Overlay>
+    </div>
   );
 }

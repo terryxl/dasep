@@ -10,7 +10,7 @@ import Home from "./pages/Home";
 import Chat from "./pages/Chat";
 import SchemaPreview from "./pages/schema-preview/SchemaPreview";
 import WorkspaceExplorer from "./components/workspace/WorkspaceExplorer";
-import SettingsModal from "./components/setting/SettingsModal";
+import SettingsPage from "./components/setting/SettingsPage";
 import { Toaster, registerBusinessHost } from "@dasep-ai/component";
 import { settingsMenu } from "./components/setting/settingsMenu";
 import { setActiveSession } from "./store/sessionActivityStore";
@@ -52,7 +52,7 @@ export default function App() {
   const [page, setPage] = useState<string>("home");
   // 当前打开的真实会话 id（侧栏选中的 DSH 会话；null = 新建空白会话窗口，由聊天页自行 createSession）。
   const [session, setSession] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // 设置页（2026-11-12 由弹窗改为页面跳转）：记住要定位的页签，页面由 page === "settings" 承载。
   const [settingsPage, setSettingsPage] = useState(settingsMenu[0].id);
   const [explorerOpen, setExplorerOpen] = useState(false);
 
@@ -195,13 +195,13 @@ export default function App() {
   // 全域数映由 dasep-business 的 biz.overview workspace 提供；跳转 = 打开该 workspace。
   const openReflect = () => setPage("biz.overview");
 
-  // 打开设置弹窗；page 省略 = 默认页（通用）。模型选择器「配置自定义模型」传 "model"。
+  // 打开设置页；page 省略 = 默认页（通用）。模型选择器「配置自定义模型」传 "model"。
   // 兜底：DOM onClick 若直接挂载本函数，会把 MouseEvent 当首个实参传进来；
   // 非字符串一律按「默认页」处理，避免菜单高亮失配。
   const openSettings = (targetPage?: unknown) => {
     const next = typeof targetPage === "string" ? targetPage : settingsMenu[0].id;
     setSettingsPage(next);
-    setSettingsOpen(true);
+    setPage("settings");
     log.debug(`打开设置：${next}`, {
       op: "open",
       where: "App.tsx#openSettings",
@@ -256,6 +256,8 @@ export default function App() {
             />
           ) : page === "market" ? (
             <Market onOpenChat={openChat} currentSessionId={session} />
+          ) : page === "settings" ? (
+            <SettingsPage initial={settingsPage} />
           ) : moduleWs ? (
             <ModuleWorkspace ws={moduleWs} />
           ) : (
@@ -271,9 +273,6 @@ export default function App() {
           currentSessionId={session}
           onOpenNewSession={() => openChat()}
         />
-      )}
-      {settingsOpen && (
-        <SettingsModal initial={settingsPage} onClose={() => setSettingsOpen(false)} />
       )}
       <Toaster />
     </>
