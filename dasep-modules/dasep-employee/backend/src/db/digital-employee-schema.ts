@@ -476,6 +476,36 @@ CREATE INDEX IF NOT EXISTS idx_dasep_session_msg ON dasep_session_message (sessi
 `
 
 /**
+ * 单聊「零模型本地应答」记录表（2026-11-12，实现层 db/dm-reply-store.ts）。
+ *
+ * 为什么需要它：单聊渲染完全由 DSH 事件流驱动，而问候类（`classifyIntent` → greeting）
+ * 等确定性应答**不提交 `session/prompt`**（不烧模型是对的），DSH 里因此没有这一轮 ——
+ * 此前前端只用本地 state 回显（`ChatPanel#greetingEcho`），页面切走再回来/刷新就没了。
+ *
+ * 语义边界：
+ *   - 只存「零模型」这类没有 DSH 对应事件的轮次（user 原话 + 本地应答文本）；
+ *     真正走模型的轮次仍以 DSH 会话为唯一真源，不写本表（避免双份历史）。
+ *   - employee_id 级归属：单聊主线会话会被 DSH 按轮次阈值重建（sessionId 变化不丢历史），
+ *     所以按员工归属而不是按 sessionId。
+ *   - chat_kind 区分单聊主线（dm）与任务会话（task，task_id 子键）。
+ *   - 删除联动：员工删除 → 级联清；单条删除（messageId 级）不涉及本表（本表行没有 DSH messageId）。
+ */
+export const DM_REPLY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_dm_reply (
+    id          TEXT    NOT NULL,                          -- UUID 主键（系统生成）
+    employee_id TEXT    NOT NULL REFERENCES dasep_employee(id) ON DELETE CASCADE,  -- 归属员工 UUID
+    chat_kind   TEXT    NOT NULL CHECK (chat_kind IN ('dm','task')),               -- 单聊主线 / 任务会话
+    task_id     TEXT,                                      -- chat_kind='task' 时的任务子键（否则 NULL）
+    intent      TEXT    NOT NULL,                          -- 命中的意图（greeting / createTeam / …）
+    user_text   TEXT    NOT NULL,                          -- 真人原话
+    reply_text  TEXT    NOT NULL,                          -- 本地应答正文（零模型产出）
+    created_at  INTEGER NOT NULL,                          -- 毫秒
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_dm_reply ON dasep_dm_reply (employee_id, chat_kind, created_at);
+`
+
+/**
  * P1-2：长期记忆检索 FTS5 索引表（方案 A 检索权威的数据层）。
  *
  * contentless FTS5（未指定 content=）：只存分词索引 + UNINDEXED 元数据列，**不存正文副本**；
@@ -713,6 +743,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(TASK_SCHEMA_SQL)
         await db.exec(CHAT_MESSAGE_SCHEMA_SQL)
         await db.exec(SESSION_MESSAGE_SCHEMA_SQL)
+        // 2026-11-12：单聊零模型本地应答记录表（首建即建，老库走函数末尾的同款补建）。
+        await db.exec(DM_REPLY_SCHEMA_SQL)
         await db.exec(RETRIEVAL_FTS_SCHEMA_SQL)
         await db.exec(TEAM_DIGEST_SCHEMA_SQL)
         await db.exec(MEETING_SCHEMA_SQL)
@@ -1115,6 +1147,15 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     )
     if (sessionMsgTables.length === 0) {
         await db.exec(SESSION_MESSAGE_SCHEMA_SQL)
+        changed = true
+    }
+    // 2026-11-12：历史库升级补建单聊零模型本地应答表（独立幂等；不然老库（dasep_employee
+    // 已存在 → 走不到首建分支）会永远缺表，问候类回执写库就报 `no such table`）。
+    const dmReplyTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_dm_reply'",
+    )
+    if (dmReplyTables.length === 0) {
+        await db.exec(DM_REPLY_SCHEMA_SQL)
         changed = true
     }
     // P1-2：历史库升级补建检索 FTS5 虚拟表（独立幂等；虚拟表同样支持 IF NOT EXISTS，老库走

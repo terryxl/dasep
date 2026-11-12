@@ -30,3 +30,5 @@ export * from './personal-task-store.ts'
 export * from './inbox-queue-store.ts'
 // G1（2026-11-01）：常驻职责（Routine）DAO + 事件入队。
 export * from './routine-store.ts'
+// 2026-11-12：单聊「零模型本地应答」记录 DAO（问候类回执切页/刷新要能回显，见 dm-reply-store 文件头）。
+export * from './dm-reply-store.ts'

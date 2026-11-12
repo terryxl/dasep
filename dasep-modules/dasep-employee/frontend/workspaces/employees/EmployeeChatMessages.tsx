@@ -650,19 +650,26 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   /**
    * 可见消息：过滤「空 AI 定稿条目」（无正文/无附件/无 mockUi —— DSH 一轮里的纯工具回合中间壳）。
    * 这类条目一轮可能产出多条，照渲染就是「头像+名字」空行连刷（2026-10-31 用户截图），
-   * 与「新建任务」聊天页按轮次分组的口径不符。**末尾一条保留**：working 时瞬态要挂在它上面。
+   * 与「新建任务」聊天页按轮次分组的口径不符。
+   *
+   * ⚠️ 2026-11-12 修正（用户口径：「回复你好之后，原来那句『这轮没有生成正文（模型提前结束了
+   * 这一轮）…』就不显示了」）：原判据是「不是列表**最后一条** AI 就丢掉」。问候类零模型回执
+   * （本地气泡，seq=null）插进消息流后，上一轮那条真正该保留的**空终态**不再是最后一条 AI，
+   * 于是被当成中间壳整条吞掉 —— 连空正文说明一起消失（本意只是去掉轮内的空壳）。
+   * 判据改为按**轮次**看：
+   *   - 后面先遇到 AI（同一回合的后续壳）→ 中间壳，丢掉；
+   *   - 后面先遇到 user / 到结尾 → 这一轮终态，保留（气泡里按回复样式给空正文说明）。
    */
   const visible = useMemo(() => {
-    let lastAi = -1
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i]!.role === 'ai') {
-        lastAi = i
-        break
-      }
-    }
     return messages.filter((m, i) => {
-      if (m.role !== 'ai' || i === lastAi) return true
-      return m.text !== '' || (m.attachments?.length ?? 0) > 0 || !!m.mockUi
+      if (m.role !== 'ai') return true
+      if (m.text !== '' || (m.attachments?.length ?? 0) > 0 || !!m.mockUi) return true
+      for (let j = i + 1; j < messages.length; j++) {
+        const n = messages[j]!
+        if (n.role === 'ai') return false
+        if (n.role === 'user') return true
+      }
+      return true
     })
   }, [messages])
 

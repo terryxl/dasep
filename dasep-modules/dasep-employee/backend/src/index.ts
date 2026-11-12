@@ -12,7 +12,7 @@
  */
 import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
-import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore } from './db/index.ts'
+import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore, createDmReplyStore } from './db/index.ts'
 import { stripEmptyCodeFences } from './domain/chat-fence.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 // P1-0（方案 A 员工侧先行）：长会话统一存储实现（IMessageStore / ISessionMapStore）。
@@ -108,6 +108,8 @@ let employeeMarketStore: IEmployeeMarketStore | null = null
 let routineStore: ReturnType<typeof createRoutineStore> | null = null
 // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO 与长会话统一存储（IMessageStore / ISessionMapStore）。
 let sessionMessageStore: ReturnType<typeof createSessionMessageStore> | null = null
+// 2026-11-12：单聊「零模型本地应答」记录 DAO（问候类回执切页/刷新要能回显）。
+let dmReplyStore: ReturnType<typeof createDmReplyStore> | null = null
 let longConvMessageStore: IMessageStore | null = null
 let longConvSessionMapStore: ISessionMapStore | null = null
 /** QQ 通道（无凭据时不创建连接；module 级持有便于 60s 巡检 sync 与卸载 stop）。 */
@@ -414,6 +416,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   const slaProbeNextAt = new Map<string, number>()
   // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（IMessageStore / ISessionMapStore）。
   sessionMessageStore = createSessionMessageStore(db)
+  // 2026-11-12：单聊零模型本地应答记录（问候类不落 DSH，必须自有一份可查询记录）。
+  dmReplyStore = createDmReplyStore(db)
   longConvMessageStore = createEmployeeMessageStore({
     chat: chatStore,
     sessionMessages: sessionMessageStore,
@@ -779,7 +783,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore, dmReplyStore),
       ...pluginChannelMethods(() => pluginManagerBox.current),
       /**
        * 2026-11-09：一句话建团队。

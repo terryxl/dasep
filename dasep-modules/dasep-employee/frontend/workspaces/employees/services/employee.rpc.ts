@@ -144,6 +144,9 @@ export const EMPLOYEE_METHODS = {
   chatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatOpen`,
   chatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatGet`,
   chatClose: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatClose`,
+  // 单聊零模型本地应答（2026-11-12，员工维度落库；问候类不落 DSH，只落本表）
+  dmReplyAppend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmReplyAppend`,
+  dmReplyList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmReplyList`,
   // S37 任务会话：每个任务一条独立会话（子键 = taskId），与单聊主线隔离
   taskChatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatOpen`,
   taskChatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatGet`,
@@ -361,6 +364,19 @@ export interface EmployeeChatSendResult {
   accepted: true
   employeeId: string
   sessionId: string
+}
+
+/** 单聊零模型本地应答的一轮（user 原话 + 本地应答；后端 dasep_dm_reply 行）。 */
+export interface EmployeeDmReplyWire {
+  id: string
+  employeeId: string
+  chatKind: 'dm' | 'task'
+  taskId: string | null
+  /** 命中的意图键（greeting / createTeam …）。 */
+  intent: string
+  userText: string
+  replyText: string
+  createdAt: number
 }
 
 /**
@@ -802,6 +818,25 @@ export function useEmployeeRpc() {
       chatOpen: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.chatOpen, { args: { employeeId } }),
       chatGet: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatGet, { args: { employeeId } }),
       chatClose: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatClose, { args: { employeeId } }),
+      /**
+       * 单聊零模型本地应答（2026-11-12）。
+       * 「你好」这类问候由前端判成 greeting、不提交 session/prompt（不烧模型），DSH 里因此没有这一轮；
+       * 不落库的话页面切走再回来（只从 DSH 事件流重放）整轮就消失。这里补一份员工维度的记录：
+       *   - append 在本地回执渲染的同时调用（写模型轮次不调）；
+       *   - list 在打开会话时取回，前端按 created_at 与 DSH 消息交错插入。
+       */
+      dmReplyAppend: (input: {
+        employeeId: string
+        chatKind?: 'dm' | 'task'
+        taskId?: string
+        intent: string
+        userText: string
+        replyText: string
+      }) => rpc.call<EmployeeDmReplyWire>(EMPLOYEE_METHODS.dmReplyAppend, { args: input }),
+      dmReplyList: (employeeId: string, opts?: { chatKind?: 'dm' | 'task'; taskId?: string; limit?: number }) =>
+        rpc.call<EmployeeDmReplyWire[]>(EMPLOYEE_METHODS.dmReplyList, {
+          args: { employeeId, chatKind: opts?.chatKind ?? 'dm', taskId: opts?.taskId ?? '', limit: opts?.limit },
+        }),
       // S37 任务会话（每任务独立会话，与单聊主线隔离）
       taskChatOpen: (employeeId: string, taskId: string) =>
         rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.taskChatOpen, { args: { employeeId, taskId } }),

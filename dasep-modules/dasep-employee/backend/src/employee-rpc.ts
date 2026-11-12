@@ -102,6 +102,10 @@ export const EMPLOYEE_METHODS = {
   /** 会话标题（隔离落地）：员工会话标题写 dasep.db，host dasep-meta 检出员工会话时也分流到这里 */
   employeeSessionSetTitle: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/sessionSetTitle`,
   chatSend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/chatSend`,
+  // ---------- 单聊零模型本地应答（2026-11-12）：问候类不提交 session/prompt，DSH 里没有这一轮，
+  //            前端切页/刷新就丢；落一份 dasep_dm_reply 记录，回显时按时间插进消息流。 ----------
+  dmReplyAppend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmReplyAppend`,
+  dmReplyList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmReplyList`,
   // ---------- S9 roster 投影 ----------
   roster: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/roster`,
   // ---------- 聊天窗口聚合（左侧「任务」tab：单聊 + 群聊按最近活跃排序） ----------
@@ -518,6 +522,11 @@ export function employeeChannelMethods(
       options?: { before?: string; after?: string; limit?: number },
     ): Promise<{ id: string; sessionId: string; role: 'user' | 'assistant' | 'system' | 'tool'; content: string; sender: string | null; seq: number; createdAt: number }[]>
   },
+  /**
+   * 2026-11-12：单聊「零模型本地应答」DAO。缺省 = 两个接口抛「未装配」，
+   * 前端问候回执退化为「本次会话内可见」（不崩，但切页会丢 —— 与修复前一致）。
+   */
+  dmReplyStore?: import('./db/index.ts').IDmReplyStore,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -836,6 +845,37 @@ export function employeeChannelMethods(
       const employeeId = requireString(args.employeeId, 'employeeId')
       const s = await sessionService.closeChat(employeeId)
       return s ?? null
+    },
+    /**
+     * 单聊零模型本地应答落库（2026-11-12）。
+     *
+     * 为什么放在 RPC 而不是前端 localStorage：这是「对话记录」的一部分，切页/刷新/换设备都要在，
+     * 且与真走模型的轮次同库同口径（员工归属 + 档位），不该散落在浏览器存储里。
+     * 调用点：ChatPanel 判到 greeting 等零模型意图、拿到本地应答文本之后（写模型轮次不调）。
+     */
+    'employee/dmReplyAppend': async (args): Promise<import('./db/index.ts').DmReply> => {
+      if (dmReplyStore === undefined) throw new Error('零模型应答存储未装配（dasep_dm_reply）')
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const intent = typeof args.intent === 'string' ? args.intent : ''
+      const userText = requireString(args.userText, 'userText')
+      const replyText = requireString(args.replyText, 'replyText')
+      const chatKind = args.chatKind === 'task' ? 'task' : 'dm'
+      const taskId = typeof args.taskId === 'string' ? args.taskId : ''
+      const row = await dmReplyStore.append({ employeeId, chatKind, taskId, intent, userText, replyText })
+      log().info('单聊零模型应答已落库', {
+        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#dmReplyAppend',
+        fields: { employeeId, chatKind, intent, id: row.id },
+      })
+      return row
+    },
+    /** 单聊零模型本地应答读回（打开会话时按员工 + 档位取，前端按 created_at 与 DSH 消息交错）。 */
+    'employee/dmReplyList': async (args): Promise<import('./db/index.ts').DmReply[]> => {
+      if (dmReplyStore === undefined) return []
+      const employeeId = requireString(args.employeeId, 'employeeId')
+      const chatKind = args.chatKind === 'task' ? 'task' : 'dm'
+      const taskId = typeof args.taskId === 'string' ? args.taskId : ''
+      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined
+      return dmReplyStore.list(employeeId, { chatKind, taskId, limit })
     },
     /**
      * P1：某员工的**全部**会话（含已归档 closed），按最近活跃倒序 —— 会话选择器数据源。
