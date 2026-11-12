@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { errorFields } from "@dasep-ai/component/src/chat-view/services/log.ts"
 import { getDefaultLogger } from "@dasep-ai/common"
 import SettingsHeader from "../../components/setting/SettingsHeader";
@@ -16,6 +16,7 @@ import {
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
 import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store/modelPicksStore";
 import { friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
+import { useModelCatalog, type CatalogModelRow } from "@dasep-ai/component/src/chat-view/hooks/useModelCatalog.ts";
 
 export const name = "setting-model";
 /**
@@ -42,6 +43,64 @@ export const name = "setting-model";
 type Tab = "org" | "mine";
 
 const log = getDefaultLogger("dasep-ui.model-settings");
+
+/**
+ * 主模型下拉的选项分组 = 「跟随公司模型」之外，**聊天输入框里能选到的同一份模型**，按 provider 分组。
+ *
+ * 为什么不能只列「已配置的模型」：配置条目（`llm-pi-ai.providers` / `dasep-models`）
+ * 只覆盖用户手写过的路由，而聊天弹层的列表来自 DSH 真实目录（`session/modelCatalog`），
+ * 插件运行时注册的 provider、企业下发的路由都在里面。两边口径不一致时，用户在聊天里
+ * 用得着的模型在「主模型」里选不到 —— 于是「主模型」实际只能选自己创建的那几个。
+ *
+ * 因此这里把 `useModelCatalog` 里**已经按弹层同一套规则过滤过**的行并进来：
+ * - id 与既有条目同一格式（`<route>:<modelId>`，见 `llmModelId`），能直接去重、直接对到
+ *   聊天弹层的选择；
+ * - 分组口径也照弹层（一组 = 一个 provider），配置条目的组名取「已配置的模型」里的 provider 名，
+ *   目录行取目录里的 provider 名；
+ * - 目录里的模型不是企业下发条目，`source` 记 `local`（用户选了就固定保留，不被云端对齐
+ *   覆盖成企业默认）；企业下发的那条本来就在配置池里、且带 `source: 'cloud'`，去重时优先保留它。
+ */
+interface LlmGroup {
+  /** 分组键（provider 路由 id）。 */
+  readonly provider: string;
+  /** 分组展示名（下拉框的 optgroup 标签 / 只读快照用）。 */
+  readonly label: string;
+  readonly models: SettingModel[];
+}
+
+function groupLlmPool(
+  providers: readonly SettingProvider[],
+  rows: readonly CatalogModelRow[],
+): LlmGroup[] {
+  const seen = new Set<string>();
+  const groups = new Map<string, { label: string; models: SettingModel[] }>();
+  const push = (provider: string, label: string, model: SettingModel) => {
+    if (seen.has(model.id)) return;
+    seen.add(model.id);
+    const group = groups.get(provider) ?? { label, models: [] };
+    groups.set(provider, group);
+    group.models.push(model);
+  };
+  // 1) 已配置条目优先（带 source / removable / 缺 Key 等真实元数据）
+  for (const p of providers) {
+    for (const m of p.models) {
+      if ((m.cap ?? "llm") !== "llm") continue;
+      push(p.id, p.name, m);
+    }
+  }
+  // 2) 再并目录里可见、但配置没写到的模型（插件注册的 provider 全在这支）
+  for (const row of rows) {
+    push(row.provider, row.providerName, {
+      id: `${row.provider}:${row.model.id}`,
+      name: row.model.name?.trim() || row.model.id,
+      note: row.model.id,
+      kind: "local",
+      cap: "llm",
+      source: "local",
+    });
+  }
+  return [...groups].map(([provider, g]) => ({ provider, label: g.label, models: g.models }));
+}
 
 /**
  * 与云端对齐一次（打开设置页、拿到 `orgModels` / `pools` 之后）：
@@ -98,20 +157,41 @@ export default function ModelSettings() {
   /** 三个默认模型下拉的当前选择；缺某 key = 跟随企业默认。 */
   const [picks, setPicks] = useState<ModelPicks>({});
   /**
+   * 聊天弹层那一份模型目录（同一套过滤规则）—— 主模型下拉要与之保持一致。
+   * `true` = 立即加载：设置页一进来就要渲染下拉框，不能等用户去点。
+   */
+  const chatCatalog = useModelCatalog(true);
+  /** 主模型下拉的分组 = 已配置条目 ∪ 聊天弹层可见模型（按 provider 分组，见 groupLlmPool）。 */
+  const llmGroups = useMemo(
+    () => groupLlmPool(providers, chatCatalog.rows),
+    [providers, chatCatalog.rows],
+  );
+  /** 扁平视图：校验 / 反查 source 用（分组只影响下拉框的展示）。 */
+  const llmPool = useMemo(() => llmGroups.flatMap((g) => g.models), [llmGroups]);
+  /** 某能力下可选的模型池：主模型用合并池，其余两类仍取配置条目。 */
+  const poolFor = (cap: ModelCapability): SettingModel[] =>
+    cap === "llm" ? llmPool : pools[cap];
+  /**
    * 打开设置页（从 DSH 拉到 orgModels / pools 后）与云端对齐一次：
    * cloud 选择以企业默认覆盖、local 选择保留。详见 reconcilePicks。
+   *
+   * 必须等**目录也到位**再对齐：主模型池含目录里的模型，目录没回来就校验会把
+   * 一个合法的目录模型当成「已删除」清掉，还会顺带写回 config.yml。
    */
   const initialized = useRef(false);
   useEffect(() => {
-    if (status !== "ready" || initialized.current) return;
+    if (status !== "ready" || chatCatalog.status !== "ready" || initialized.current) return;
     initialized.current = true;
     void (async () => {
       const stored = await getDefaultModels();
-      const { picks: reconciled, dirty } = reconcilePicks(stored, orgModels, pools);
+      const { picks: reconciled, dirty } = reconcilePicks(stored, orgModels, {
+        ...pools,
+        llm: llmPool,
+      });
       setPicks(reconciled);
       if (dirty) await setDefaultModels(reconciled);
     })();
-  }, [status, orgModels, pools]);
+  }, [status, chatCatalog.status, orgModels, pools, llmPool]);
   const [addOpen, setAddOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [initial, setInitial] = useState<CustomModelDraft | undefined>(undefined);
@@ -120,9 +200,6 @@ export default function ModelSettings() {
   const [capTab, setCapTab] = useState<ModelCapability>("llm");
   /** 正在编辑的模型所属路由是否已配好 Key（决定弹窗里 Key 框的占位文案）。 */
   const [keyConfigured, setKeyConfigured] = useState(false);
-
-  // 某能力下可选的模型池：只含配置里真实存在的模型（企业下发 + 用户自配）。
-  const poolFor = (cap: ModelCapability) => pools[cap];
 
   const openAdd = () => {
     setEditId(null);
@@ -178,7 +255,7 @@ export default function ModelSettings() {
             ...picks,
             [cap]: {
               id: value,
-              source: pools[cap]?.find((m) => m.id === value)?.source ?? "cloud",
+              source: poolFor(cap).find((m) => m.id === value)?.source ?? "cloud",
               cap,
             },
           };
@@ -348,11 +425,22 @@ export default function ModelSettings() {
                               该能力暂无模型，可点击右上角添加
                             </option>
                           )}
-                          {poolFor(c.id).map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name}
-                            </option>
-                          ))}
+                          {/* 主模型按 provider 分组（与聊天弹层同一口径）；Embedding / Rerank 仍平铺 */}
+                          {c.id === "llm"
+                            ? llmGroups.map((g) => (
+                                <optgroup key={g.provider} label={g.label}>
+                                  {g.models.map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ))
+                            : poolFor(c.id).map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
                         </select>
                       </div>
                     </div>

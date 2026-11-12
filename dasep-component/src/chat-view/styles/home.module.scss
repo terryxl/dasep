@@ -1009,11 +1009,12 @@
   flex-direction: column;
   transform: translateY(calc(-100% - 8px));
 }
-// 模型列表：超出出现滚动条（provider 分组标题会占行，可视高度约 5 行模型）
+// 模型列表：超出出现滚动条（provider 分组标题会占行）
+// 高度 208 → 312（2026-11-12 用户要求「加高一半」：一次能看全一组 6 个模型）
 .model-list {
   display: flex;
   flex-direction: column;
-  max-height: 208px;
+  max-height: 312px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -1074,12 +1075,13 @@
   flex-direction: column;
 }
 // 分组标题：粘在列表顶部，长列表滚动时始终知道当前是哪家 provider
+// 同时是**折叠/展开开关**（点组头收起该 provider 的模型行）
 .model-pop .model-group-head {
   position: sticky;
   top: 0;
   z-index: 1;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   padding: 6px 10px 3px;
   background: var(--surface);
@@ -1088,6 +1090,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 6px;
+}
+// 悬停组头：轻微底色，提示「这行可点」
+.model-pop .model-group-head:hover {
+  color: var(--text-2);
+}
+// 折叠/展开箭头：靠右、**只在悬停组头时出现**（默认透明且不拦截鼠标）
+.model-group-caret {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.model-pop .model-group-head:hover .model-group-caret {
+  opacity: 1;
+}
+// 展开态箭头朝上（点=收起）；折叠态恢复默认朝下（点=展开）
+.model-group-head[data-collapsed='false'] .model-group-caret :global(.caret) {
+  transform: rotate(180deg);
 }
 // 多 provider 时跟在产品名后面的区分后缀
 .model-group-sub {

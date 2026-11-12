@@ -2,6 +2,7 @@ import { ICONS, applyDefaultWorkspace, shell } from '@dasep-ai/component'
 import { useEffect, useState } from "react";
 import type { ModuleNavItem } from "./moduleNav";
 import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/frontendConfig.ts";
+import { applyDefaultLlmPick } from "../store/modelPicksStore";
 
 /** 左侧菜单第一卡片：首页 / 新建任务 / 市场 / 【模块插件菜单】；
  * 模块菜单项来自 registry.views()（App 构建 moduleNav），点击打开关联模块页面。 */
@@ -16,9 +17,12 @@ export default function AiSidebarNav({
   onOpenMarket: () => void;
   moduleNav: ModuleNavItem[];
 }) {
-  /** 新建任务：固定使用「设置·通用」里的默认工作空间，再跳新建会话页。 */
+  /** 新建任务：固定使用「设置·通用」里的默认工作空间，再跳新建会话页。
+   *  同时把「当前模型」复位到 设置·模型与智能·个人自定义模型 → 主模型（见 applyDefaultLlmPick）：
+   *  否则空输入框会端着上一个会话用过的模型 —— `selectModel` 会把它持久化成 DSH 全局默认。 */
   const newTask = () => {
     void applyDefaultWorkspace();
+    void applyDefaultLlmPick();
     onOpenChat();
   };
 

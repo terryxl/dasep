@@ -313,28 +313,37 @@ function dshApiProxy(): Plugin {
         const url = req.url ?? "";
         // 哪些请求该转给 DSH（2026-11-12 扩成通用规则）
         //
-        // 背景：插件除了 `/api` 之外，还会在 DSH webserver 上挂**自己的路由**，
-        // 例如 `dsh-workbuddy-xdpool` 的 `/plugins/<pkg>/status`、billion-context 的
-        // `/__bili/…`、官方 qqbot 的 `/qqbot/…`。dev 页面在 Vite 1420、DSH 在 18818，
-        // 只代理 `/api` 时这些路径会被 Vite 的 SPA 兜底成 index.html —— 插件拿到一段
-        // HTML、json 解析失败，于是设置页显示「请求失败」/「未绑定代理」（截图即此）。
+        // 背景：插件除了 `/api` 之外，还会在 DSH webserver 上挂**自己的路由**（
+        // `/plugins/<pkg>/…` 是 DSH 给插件的约定前缀，各家还会按需自造路径，也可能
+        // 提供一个供设置页 iframe 嵌入的 HTML 页面）。dev 页面在 Vite 1420、DSH 在
+        // 18818，只代理 `/api` 时这些路径会被 Vite 的 SPA 兜底成 index.html —— 插件
+        // 拿到一段 HTML、json 解析失败，于是设置页显示「请求失败」/「未绑定代理」。
         //
         // 通用判据（不针对某个插件，也不维护插件清单）：
-        //  1) DSH 的固定命名空间一律转发：/api /plugins /qqbot /__bili /mcp；
-        //  2) 其余路径只要**不是浏览器导航**（Accept 不含 text/html）且**不是 Vite 自己的
-        //     资源**（/@… /src/ /node_modules/ 或带文件扩展名），也转发 —— 插件自定义路由
-        //     路径随便起，都能透到 DSH；而页面导航、源码、静态资源仍留给 Vite。
+        //  1) DSH 的固定命名空间一律转发：/api /plugins /qqbot /mcp（约定前缀，谁用都行）；
+        //  2) 其余**非导航**请求（Accept 不含 text/html）、且不是 Vite 自己的资源
+        //     （/@… /src/ /node_modules/ 或带文件扩展名）→ 转发：插件自造路由随便起名都能透；
+        //  3) 请求 HTML 的**嵌入**子资源（iframe / frame / embed / object，即浏览器给出的
+        //     `Sec-Fetch-Dest` 不是 `document`）→ 也转发：这是插件设置页内嵌 Web UI 的
+        //     通用形态，页面自己顶栏导航（destination=document）仍然留给 Vite 的 SPA。
         if (url === "" || url === "/") return next();
-        const dshNamespace = /^\/(?:api|plugins|qqbot|__bili|mcp)(?:\/|$)/.test(url);
+        const dshNamespace = /^\/(?:api|plugins|qqbot|mcp)(?:\/|$)/.test(url);
         if (!dshNamespace) {
           if (req.method !== "GET" && req.method !== "POST") return next();
           const accept = String(req.headers.accept ?? "");
-          if (accept.includes("text/html")) return next();
+          const dest = String(req.headers["sec-fetch-dest"] ?? "");
+          const embedded = dest === "iframe" || dest === "frame" || dest === "embed" || dest === "object";
+          if (accept.includes("text/html") && !embedded) return next();
           const pathOnly = url.split("?")[0] ?? "";
-          if (/^\/[@]/.test(pathOnly)) return next(); // /@vite/client、/@fs/、/@id/
-          if (/^\/(?:src|node_modules|assets|public|design|data)\//.test(pathOnly)) return next();
-          const lastSegment = pathOnly.slice(pathOnly.lastIndexOf("/") + 1);
-          if (lastSegment.includes(".")) return next(); // 带扩展名 = 资源文件，交给 Vite
+          if (embedded) {
+            // 嵌入页是插件自己的 HTML，路径可能带扩展名（…/ui.html）；只挡 Vite 内部资源。
+            if (/^\/[@]/.test(pathOnly) || /^\/(?:src|node_modules)(?:\/|$)/.test(pathOnly)) return next();
+          } else {
+            if (/^\/[@]/.test(pathOnly)) return next(); // /@vite/client、/@fs/、/@id/
+            if (/^\/(?:src|node_modules|assets|public|design|data)\//.test(pathOnly)) return next();
+            const lastSegment = pathOnly.slice(pathOnly.lastIndexOf("/") + 1);
+            if (lastSegment.includes(".")) return next(); // 带扩展名 = 资源文件，交给 Vite
+          }
         }
         // 等就绪（并发安全）：所有首屏并发请求都排在同一次交换之后，不会有人空手转发。
         // 失败不立刻 502：ensureReadyWaiting 会带退避继续等（见上），后端起来后这批请求自然成功。
@@ -344,9 +353,32 @@ function dshApiProxy(): Plugin {
           res.end("dasep: DSH 未就绪（等待 15s 仍不可用；先执行 pnpm dev:all 拉起 DSH）");
           return;
         }
+        /**
+         * 通用请求头透传（2026-11-12）：插件 host 端普遍用自己的自定义头做写入鉴权
+         * （写保护标记、幂等键、自定义 token 等）。此前这里只手工放 content-type + cookie，
+         * 其余请求头一律丢弃 —— 插件 POST 到 DSH 时头被剥掉，host 回 403「缺头」，
+         * 界面表现就是「点保存 / 重新登录没反应」。规则不认插件名：默认全部透传，
+         * 只排除三类不能透传的头：
+         *   1) hop-by-hop / 传输层：body 由 fetch 重新编码，长度与压缩必须交给 undici；
+         *   2) 本代理接管：host（upstream 端口不同）、cookie（用 token 换来的 DSH cookie
+         *      覆盖浏览器 1420 的 cookie）、accept-encoding（undici 自行协商）；
+         *   3) 浏览器跨源指纹：origin / referer / sec-fetch-* —— DSH 有跨站栅栏，
+         *      这些指纹应在代理边界终止，透到 18818 反而会被拒。
+         */
+        const SKIP_REQUEST_HEADERS = new Set([
+          "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+          "te", "trailer", "transfer-encoding", "upgrade",
+          "host", "content-length", "cookie", "accept-encoding",
+          "origin", "referer",
+          "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user",
+        ]);
         const headers: Record<string, string> = {};
-        const contentType = req.headers["content-type"];
-        if (typeof contentType === "string") headers["content-type"] = contentType;
+        for (const [name, raw] of Object.entries(req.headers)) {
+          const lower = name.toLowerCase();
+          if (SKIP_REQUEST_HEADERS.has(lower) || lower.startsWith("sec-ch-ua")) continue;
+          if (typeof raw === "string") headers[lower] = raw;
+          else if (Array.isArray(raw)) headers[lower] = raw.join(", ");
+        }
         if (cookie !== null) headers["cookie"] = cookie;
         // Buffer 运行时可直接作 fetch body（undici 接受 Uint8Array）；这里断言绕过
         // DOM lib 的 BodyInit 窄化（本文件不进 tsc 构建，但别给手工检查添新错）。
@@ -428,6 +460,42 @@ function dshApiProxy(): Plugin {
             void reader.cancel().catch(() => {});
           });
           return;
+        }
+        /**
+         * 装配滞后自愈（通用，不认插件名）：壳的插件 tab 直接读 profile manifest 生成，
+         * 新装插件的页面立刻出现；但 host 半身要等 DSH 重载装配树，这段窗口里 DSH 对
+         * /plugins/<pkg>/… 等命名空间一律 404 —— 插件据此判定「宿主不可写」，按钮全灰、
+         * 读到一屏 HTTP 404。等 DSH 热重载完成后重试同一只读请求即可自动恢复，
+         * 不必要求用户手动刷新页面或重启 DSH。只重试无 body 的 GET/HEAD，写操作不重试
+         * （避免重复提交）；仍 404 就留一条能自证的诊断。
+         */
+        let pluginHostMissing = false;
+        if (
+          upstream.status === 404 &&
+          (req.method === "GET" || req.method === "HEAD") &&
+          /^\/(?:plugins|qqbot|__bili|mcp)(?:\/|$)/.test(url)
+        ) {
+          for (const delay of [700, 1500]) {
+            await sleep(delay);
+            try {
+              const retry = await fetch(`${origin}${req.url}`, {
+                method: req.method,
+                headers,
+                redirect: "manual",
+              });
+              void upstream.body?.cancel().catch(() => {});
+              upstream = retry;
+              if (retry.status !== 404) break;
+            } catch {
+              /* 保留原 404，交给下面的诊断 */
+            }
+          }
+          pluginHostMissing = upstream.status === 404;
+        }
+        if (pluginHostMissing) {
+          console.warn(
+            `[dasep:dsh-api-proxy] ${req.method ?? "GET"} ${url} -> 404：插件 host 端可能尚未装配（新装插件需等待 DSH 热重载或重启）`,
+          );
         }
         const buf = Buffer.from(await upstream.arrayBuffer());
         res.statusCode = upstream.status;

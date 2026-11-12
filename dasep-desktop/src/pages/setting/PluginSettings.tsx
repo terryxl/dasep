@@ -85,6 +85,11 @@ export default function PluginSettings() {
         next.sections.some((s) => s.key === cur) ? cur : (next.sections[0]?.key ?? ""),
       );
       setLoading(false);
+      // 插件把 settingsScope.getSnapshot().writable 用于禁用可写控件，而它来自异步的
+      // settings/describe：等这次 describe 落地后重挂一次组件树，控件才会真正可用。
+      void next.settingsReady.then(() => {
+        if (alive.current && snapshotRef.current === next) setGeneration((n) => n + 1);
+      });
     } catch (e) {
       if (!alive.current) return;
       setError(e instanceof Error ? e.message : String(e));

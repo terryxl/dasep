@@ -23,6 +23,7 @@
  */
 
 import { createRpcClient } from "@dasep-ai/component"
+import { setModelSelection, type StoredModelSelection } from "@dasep-ai/component/src/chat-view/store/modelStore.ts"
 import { errorFields } from '@dasep-ai/component/src/chat-view/services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import type { ModelCapability } from '../components/setting/modelCatalog'
@@ -108,6 +109,60 @@ function toDocument(value: ModelPicks): ModelPicks {
     if (p && typeof p.id === 'string' && p.id) out[cap] = p
   }
   return out
+}
+
+/**
+ * 把「主模型」下拉的选择 id 还原成 DSH 的 provider/model 选择。
+ *
+ * id 有两种形态（见 configuredModels.model.ts）：
+ * - LLM：`<route>:<modelId>`（`llmModelId`）—— route 就是 DSH 的 provider，直接可用；
+ * - `dasep:<cap>:<provider>:<model>`（`dasepModelId`）—— 是 dasep-models 条目的稳定 id，
+ *   其中的 provider 是条目归属名（可能是 `custom`），**不保证等于 DSH 的 provider 路由**，
+ *   解析不出可靠结果时返回 null（宁可不干预，也不要下发一个 DSH 不认的 provider）。
+ */
+export function selectionFromPickId(id: string): StoredModelSelection | null {
+  if (id === "" || id.startsWith("dasep:")) return null;
+  const at = id.indexOf(":");
+  if (at <= 0 || at === id.length - 1) return null;
+  return { provider: id.slice(0, at), model: id.slice(at + 1) };
+}
+
+/**
+ * 新建任务时把「当前模型」复位到 **设置·模型与智能·个人自定义模型 → 主模型**。
+ *
+ * 为什么需要：`selectModel` 除了把模型装到会话上，还会**把这次选择持久化为 DSH 的全局
+ * 默认**（vendor api/session-controller/src/commands.ts），UI 侧的 `modelStore` 指针也一直
+ * 记着上一次用的模型。于是「新建任务」的空输入框会端着上一个会话的模型 —— 而用户期望的是
+ * 设置里选定的主模型。
+ *
+ * 只在 `session/selectModel` **之前**（即会话还没建、第一条消息还没发）改指针是安全的：
+ * `useChatSession#submit` 建好会话后会先按这份指针 `syncModelToSession` 再 `prompt`，
+ * 所以新会话实际用的也就是主模型，不只是界面显示。
+ *
+ * 主模型选的是「跟随公司模型」（没有 llm 记录）时不干预 —— 那本来就该由 DSH 的全局默认决定。
+ */
+export async function applyDefaultLlmPick(): Promise<void> {
+  try {
+    const picks = await getDefaultModels();
+    const pick = picks.llm;
+    if (pick === undefined || pick.id === "") return;
+    const selection = selectionFromPickId(pick.id);
+    if (selection === null) {
+      log.warn("主模型 id 无法还原成 provider/model，保留当前选择", {
+        op: "config",
+        where: `${WHERE}#applyDefaultLlmPick`,
+        fields: { id: pick.id },
+      });
+      return;
+    }
+    setModelSelection(selection);
+  } catch (err) {
+    log.warn("复位主模型失败（保留当前选择）", {
+      op: "config",
+      where: `${WHERE}#applyDefaultLlmPick`,
+      fields: errorFields(err),
+    });
+  }
 }
 
 /**

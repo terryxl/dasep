@@ -136,8 +136,8 @@ function blockFunctionKeys(): void {
  * 接管 `window.open`：壳里一律改走「系统浏览器」那条通道。
  *
  * 为什么：Tauri（WebView2）不处理新窗口请求，`window.open(url)` **不报错也不打开**，
- * 用户侧就是「点了没反应」。而这条调用不只外链锚点会用 —— 第三方插件（如 billion-context
- * 的「打开 Web UI」按钮）和 MCP-UI 卡片都是直接 `window.open`，锚点拦截那条路管不到它们。
+ * 用户侧就是「点了没反应」。而这条调用不只外链锚点会用 —— 第三方插件设置页里的
+ * 「打开 Web UI」这类按钮和 MCP-UI 卡片都是直接 `window.open`，锚点拦截那条路管不到它们。
  *
  * 这里做的是**壳的通用能力**，不针对某个插件：只要代码用 window.open 开链接，
  * 在壳里就统一交给 `openExternal`（当前对话消息区内 → 应用内分屏；其余 → 系统浏览器，

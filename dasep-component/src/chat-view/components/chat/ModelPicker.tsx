@@ -107,6 +107,11 @@ export default function ModelPicker({
   const [detailRow, setDetailRow] = useState<CatalogModelRow | null>(null);
   /** 档位子菜单的 top（与「思考强度」行齐顶）；`null` = 收起。 */
   const [effortTop, setEffortTop] = useState<number | null>(null);
+  /** 已折叠的 provider 分组（key = provider 路由 id）。**默认空表 = 全部展开**。 */
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  /** 模型列表滚动容器 + 当前模型所在行（打开弹层后把当前模型滚进视野）。 */
+  const listRef = useRef<HTMLDivElement>(null);
+  const activeRowRef = useRef<HTMLDivElement | null>(null);
 
   // 模型目录（`session/modelCatalog` + `settings/describe`）只在**下拉打开时**才加载：
   // 前者要遍历所有 provider 逐个 listModels、后者拉全量设置，是进对话页最重的一对请求，
@@ -237,9 +242,37 @@ export default function ModelPicker({
     }
     const r = btnRef.current?.getBoundingClientRect();
     if (r) setPos({ top: r.top, right: window.innerWidth - r.right });
+    // 每次打开都回到「全部展开」（折叠状态只是本次浏览用的临时态，不跨次记忆）
+    setCollapsedGroups({});
     setOpen(true);
     closeDetail();
   };
+
+  /** 折叠/展开一个 provider 分组。折叠后该组模型行隐藏；若正悬停着该组的行，顺手收起详情面板。 */
+  const toggleGroup = (groupId: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupId]: prev[groupId] !== true };
+      if (next[groupId] === true && detailRow !== null && detailRow.provider === groupId) closeDetail();
+      return next;
+    });
+  };
+
+  /**
+   * 打开弹层后把**当前选中模型**滚进列表视野（列表有滚动，当前模型可能落在可视区外）。
+   * 目录是异步拉的，`groups` 变了会再跑一次；只滚 `.model-list` 内部，不牵动页面。
+   * 用矩形差算，而不是 offsetTop：`.model-pop` 是 fixed + translateY(-100%)，
+   * offsetParent 链算出来的位置不可靠。
+   */
+  useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    const row = activeRowRef.current;
+    if (list === null || row === null) return;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.top >= listRect.top && rowRect.bottom <= listRect.bottom) return; // 已在视野内
+    list.scrollTop += rowRect.top - listRect.top - (listRect.height - rowRect.height) / 2;
+  }, [open, groups, collapsedGroups, current]);
 
   // 按钮文字：目录正式名 → 已按 current 校验的上次显示名 → 当前模型 id → 占位。
   // 判定收口在 modelButtonLabel.ts（纯函数，tests/model-button-label.test.ts 守护），
@@ -392,21 +425,38 @@ export default function ModelPicker({
                   )}
                 </div>
               ) : (
-                <div className={home.modelList}>
-                  {groups.map((group) => (
+                <div className={home.modelList} ref={listRef}>
+                  {groups.map((group) => {
+                    const collapsed = collapsedGroups[group.id] === true;
+                    return (
                     <div className={home.modelGroup} key={group.id}>
+                      {/* 组头 = 折叠/展开开关：点击收起或展开该 provider 下的模型行；
+                          箭头只在悬停时出现（不占常驻视线，见 .model-group-caret）。
+                          默认全部展开（collapsedGroups 每次打开清空）。 */}
                       <div
                         className={home.modelGroupHead}
-                        title={`provider 路由 ${group.id}`}
+                        title={`provider 路由 ${group.id}（点击${collapsed ? "展开" : "折叠"}）`}
+                        data-collapsed={collapsed ? "true" : "false"}
+                        onClick={() => toggleGroup(group.id)}
                       >
                         {providerLabel(group)}
+                        <span className={home.modelGroupCaret}>
+                          <IconCaret />
+                        </span>
                       </div>
-                      {group.models.map((model) => {
+                      {!collapsed && group.models.map((model) => {
                         const on = current !== null && current.provider === group.id && current.model === model.id;
                         return (
                           <div
                             className={on ? `${home.mi} ${home.on}` : home.mi}
                             key={model.id}
+                            ref={
+                              on
+                                ? (node) => {
+                                    activeRowRef.current = node;
+                                  }
+                                : undefined
+                            }
                             onMouseEnter={(e) => hoverRow({ provider: group.id, providerName: providerLabel(group), model }, e.currentTarget)}
                             onClick={() => {
                               // 切模型：带该模型自己的策略——'auto' → 不带 effort（host 自动判定，
@@ -446,7 +496,8 @@ export default function ModelPicker({
                         );
                       })}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

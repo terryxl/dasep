@@ -61,6 +61,15 @@ export interface PluginSettingsSnapshot {
   sections: PluginSettingsSection[];
   /** 非致命问题（单个插件无设置页 / 脚本异常），页面可折叠展示。 */
   warnings: string[];
+  /**
+   * 插件设置服务的首次 `settings/describe` 落地。
+   *
+   * 为什么要暴露：插件把 `settingsScope.getSnapshot().writable` 用于**禁用可写控件**
+   * （勾选框 / 保存 / 自动化按钮），而这段 describe 是异步的 —— 组件第一帧拿到的
+   * 一定是 `writable:false`，且它自己不订阅快照，不会自动重绘。页面等这个 promise
+   * 落地后重挂一次组件树，控件才会按真实可写性启用。
+   */
+  settingsReady: Promise<void>;
   dispose(): void;
 }
 
@@ -239,6 +248,219 @@ function makeRequire() {
 }
 
 /**
+ * 复刻 DSH web shell 的两份「插件设置」服务：`configForms` / `settingsScope`。
+ *
+ * ## 为什么需要（2026-11-12，截图症状：勾选框 / 保存 / 自动化按钮全灰、点不动）
+ * 插件设置页里的可写控件都由**作用域可写性**驱动：
+ * ```js
+ * const settingsWritable = settingsScope?.getSnapshot().writable === true;
+ * ... disabled: !card.modelState.editable        // editable = settingsWritable
+ * await settingsScope.set.call(settingsScope, "disabledAccountIds", next)
+ * ```
+ * 官方 web shell 用 `configForms`（0.1.7 线）或 `settingsScope.bind({namespace})`（0.1.5 线）
+ * 提供它，写操作最终落到 Host 的 `remote.settings.mutate(ns, ops, revision)`。我们此前
+ * `ctx.get()` 一律返回 undefined ⇒ `writable` 恒 false ⇒ 控件永久禁用（而且看不出原因）。
+ *
+ * ## 实现口径（通用，不认插件名）
+ * 1. 读：一次 `settings/describe`（壳已有同款 RPC，返回全命名空间视图 + `writable`）；
+ * 2. 写：`settings/mutate` + 路径 op（`{op:'set'|'unset', path:[field], value}`），
+ *    带 describe 拿到的 revision 做乐观锁；成功把答案折回本地视图并通知订阅者，
+ *    失败重新 describe 一次再返回 false（与官方 ConfigFormController 的恢复语义一致）；
+ * 3. 命名空间 = Host 插件条目 id：`configForms.get(entryId)` 直接取，
+ *    `settingsScope.bind({namespace})` 同义。
+ */
+interface SettingsNamespaceView {
+  ns: string;
+  revision: number;
+  value?: unknown;
+  base?: unknown;
+  user?: unknown;
+  applies?: string;
+  writable?: boolean;
+}
+
+interface SettingsDescribeValue {
+  namespaces: SettingsNamespaceView[];
+  writable: boolean;
+  hasDocument?: boolean;
+}
+
+interface SettingsScopeLike {
+  getSnapshot(): Record<string, unknown>;
+  subscribe(listener: () => void): () => void;
+  set(field: string, value: unknown): Promise<boolean>;
+  unset(field: string): Promise<boolean>;
+  mutate(ops: readonly Record<string, unknown>[], expectedRevision?: number): Promise<boolean>;
+  dispose?(): void;
+}
+
+/** 壳提供的「插件设置」服务集合（一份运行时共用一份，跨插件共享同一份 describe 视图）。 */
+interface PluginSettingsServices {
+  configForms: Record<string, unknown>;
+  settingsScope: Record<string, unknown>;
+  /** 首次 describe 落地；页面据此重挂组件树（见 PluginSettingsSnapshot.settingsReady）。 */
+  ready: Promise<void>;
+}
+
+function createSettingsService(): PluginSettingsServices {
+  const rpc = createDshRpc();
+  let describe: SettingsDescribeValue | undefined;
+  let loaded: Promise<void> | null = null;
+  const listeners = new Set<() => void>();
+  const scopes = new Map<string, SettingsScopeLike>();
+
+  const notify = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        warn("settings 订阅回调失败", error);
+      }
+    }
+  };
+
+  const load = (): Promise<void> => {
+    if (loaded === null) {
+      loaded = rpc
+        .call<SettingsDescribeValue>("settings/describe", { args: {} })
+        .then((value) => {
+          describe = value;
+          notify();
+        })
+        .catch((error) => {
+          warn("settings/describe 读取失败", error);
+        })
+        .finally(() => {
+          loaded = null;
+        });
+    }
+    return loaded;
+  };
+
+  const viewOf = (ns: string): SettingsNamespaceView | undefined =>
+    describe?.namespaces.find((row) => row.ns === ns);
+
+  const fold = (view: SettingsNamespaceView): void => {
+    if (describe === undefined) return;
+    const rows = describe.namespaces.some((row) => row.ns === view.ns)
+      ? describe.namespaces.map((row) => (row.ns === view.ns ? view : row))
+      : [...describe.namespaces, view];
+    describe = { ...describe, namespaces: rows };
+    notify();
+  };
+
+  const scopeFor = (ns: string): SettingsScopeLike => {
+    const cached = scopes.get(ns);
+    if (cached !== undefined) return cached;
+    /** 写队列：同一作用域的写入串行，避免并发 mutate 抢 revision。 */
+    let tail: Promise<unknown> = Promise.resolve();
+    const scope: SettingsScopeLike = {
+      getSnapshot: () => {
+        const view = viewOf(ns);
+        return {
+          status: view === undefined ? "loading" : "ready",
+          writable: describe?.writable === true,
+          revision: view?.revision,
+          value: view?.value,
+          base: view?.base,
+          user: view?.user,
+          applies: view?.applies,
+        };
+      },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      set: (field: string, value: unknown) =>
+        scope.mutate([{ op: "set", path: [field], value }]),
+      unset: (field: string) => scope.mutate([{ op: "unset", path: [field] }]),
+      mutate: (ops: readonly Record<string, unknown>[], expectedRevision?: number) => {
+        const run = async (): Promise<boolean> => {
+          try {
+            const answer = await rpc.call<SettingsNamespaceView>("settings/mutate", {
+              args: { ns, ops: [...ops], expectedRevision: expectedRevision ?? viewOf(ns)?.revision },
+            });
+            fold(answer);
+            return true;
+          } catch (error) {
+            // Host 拒绝（冲突 / 校验失败）：重读一次真相，把界面对齐后再报失败。
+            warn(`settings/mutate 被拒绝（${ns}）`, error);
+            loaded = null;
+            await load();
+            return false;
+          }
+        };
+        const task = tail.then(run, run);
+        tail = task.then(
+          () => undefined,
+          () => undefined,
+        );
+        return task;
+      },
+      dispose: () => {
+        scopes.delete(ns);
+      },
+    };
+    scopes.set(ns, scope);
+    return scope;
+  };
+
+  const describeFace = {
+    getSnapshot: () => ({
+      status: describe === undefined ? "idle" : "ready",
+      view:
+        describe === undefined
+          ? undefined
+          : { namespaces: describe.namespaces, writable: describe.writable, hasDocument: describe.hasDocument === true },
+      error: null,
+    }),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    ensure: () => load(),
+  };
+
+  const configForms = {
+    describe: () => describeFace,
+    get: (entryId: string) => scopeFor(entryId),
+    /** 只在 Host 确实服务了某个命名空间时才登记页面（未组装该插件的部署不显示空白页）。 */
+    whileServed: (namespaces: readonly string[], register: (served: ReadonlySet<string>) => () => void) => {
+      let off: (() => void) | undefined;
+      const sync = (): void => {
+        const served = new Set(describe?.namespaces.map((row) => row.ns) ?? []);
+        const watched = namespaces.some((ns) => served.has(ns));
+        if (watched && off === undefined) off = register(served);
+        else if (!watched && off !== undefined) {
+          off();
+          off = undefined;
+        }
+      };
+      listeners.add(sync);
+      void load().then(sync);
+      sync();
+      return () => {
+        listeners.delete(sync);
+        off?.();
+        off = undefined;
+      };
+    },
+  };
+
+  const settingsScope = {
+    bind: (options?: { namespace?: string }) => scopeFor(options?.namespace ?? ""),
+  };
+
+  void load();
+  return {
+    configForms,
+    settingsScope,
+    /** 首次 describe 落地：页面据此重挂一次组件树（writable 影响控件禁用状态）。 */
+    ready: load(),
+  };
+}
+
+/**
  * 构造最小 cordis 客户端 ctx。只实现插件实际会碰到的服务：
  * locale（字典 + t）、effect（同步执行 + 收集 cleanup）、slots（只投影 settings.section）、
  * connection（/api unary RPC）、get（cordis 的机会式查找：未提供的服务返回 undefined）、
@@ -248,6 +470,7 @@ function createClientContext(
   bundle: PluginClientBundle,
   sections: PluginSettingsSection[],
   cleanups: Array<() => void>,
+  settings: PluginSettingsServices,
 ): Record<string, unknown> {
   const dictionaries = new Map<string, Record<string, Record<string, string>>>();
   const lang = (document.documentElement.lang || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -260,8 +483,23 @@ function createClientContext(
     const fallback = dict?.en?.[key] ?? dict?.zh?.[key];
     return typeof fallback === "string" ? fallback : key;
   };
+  /**
+   * 占位符插值：DSH 的 `t(key, params)` 会把字典里的 `{name}` 换成参数
+   * （插件里很常见：`t("row.modelsEnabledCount", { enabled, total })`）。
+   * 少了这一步，界面就会直接印出 `{enabled} / {total}` 这种原始占位符。
+   * 没给参数、或模板里没有该占位符时原样返回（不做任何猜测）。
+   */
+  const interpolate = (template: string, params?: Record<string, unknown>): string => {
+    if (params === undefined) return template;
+    return template.replace(/\{(\w+)\}/g, (whole, key: string) => {
+      if (!Object.prototype.hasOwnProperty.call(params, key)) return whole;
+      const value = params[key];
+      return typeof value === "string" ? value : String(value);
+    });
+  };
   const tFor = (ns: string) =>
-    (key: string): string => lookup(ns, key);
+    (key: string, params?: Record<string, unknown>): string =>
+      interpolate(lookup(ns, key), params);
 
   const locale = {
     bind: (ns: string) => tFor(ns),
@@ -380,13 +618,23 @@ function createClientContext(
   };
 
   const connection = createConnectionService();
-  const services: Record<string, unknown> = { locale, slots, connection };
+  const services: Record<string, unknown> = {
+    locale,
+    slots,
+    connection,
+    // DSH web shell 的插件设置服务（configForms 是 0.1.7 线，settingsScope 是 0.1.5 线）；
+    // 缺了它们，插件设置页的可写控件会永久禁用（见 createSettingsService 的注释）。
+    configForms: settings.configForms,
+    settingsScope: settings.settingsScope,
+  };
 
   const ctx: Record<string, unknown> = {
     locale,
     slots,
     effect,
     connection,
+    configForms: settings.configForms,
+    settingsScope: settings.settingsScope,
     /** cordis ctx.get(name)：服务不存在时返回 undefined，而不是抛错。 */
     get(name: string): unknown {
       return Object.prototype.hasOwnProperty.call(services, name) ? services[name] : undefined;
@@ -407,6 +655,7 @@ export function activatePluginSettings(bundles: PluginClientBundle[]): PluginSet
   const sections: PluginSettingsSection[] = [];
   const cleanups: Array<() => void> = [];
   const warnings: string[] = [];
+  const settings = createSettingsService();
   let disposed = false;
 
   for (const bundle of bundles) {
@@ -424,7 +673,7 @@ export function activatePluginSettings(bundles: PluginClientBundle[]): PluginSet
         warnings.push(`${bundle.name}：客户端脚本未登记 ModuleLoader factory`);
         continue;
       }
-      const ctx = createClientContext(bundle, sections, cleanups);
+      const ctx = createClientContext(bundle, sections, cleanups, settings);
       for (const factory of factories) {
         const mod = factory(makeRequire()) as ClientModuleExports | undefined;
         if (mod && typeof mod.apply === "function") mod.apply(ctx);
@@ -441,6 +690,7 @@ export function activatePluginSettings(bundles: PluginClientBundle[]): PluginSet
     bundles,
     sections,
     warnings,
+    settingsReady: settings.ready,
     dispose() {
       if (disposed) return;
       disposed = true;
