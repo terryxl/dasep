@@ -9,12 +9,45 @@
  * 约定对齐），不放进 dasep-common——企业业务是独立模块。
  *
  * 方法：
- * - `business/systemList`：从判定真源（`data/business-catalog.ts#BUSINESS_CONNECTORS`）构建系统列表 DTO（mock 投影，待前端对齐）；
- * - `business/tableQuery`：`queryTable` 转发（前端表格页取数走这里，入参同 `dasep_table_list` 的查询部分）。
+ * - `business/systemList`：**真源 dasep_business_system 表**（系统接入页维护）；表为空时回落
+ *   mock 投影（`data/business-catalog.ts#BUSINESS_CONNECTORS`，全域数映左树开发期仍可取数）；
+ * - `business/systemUpsert|systemRemove|systemSetState`：系统清单 CRUD（P0）；
+ * - `business/credentialSet|credentialStatus`：系统登录凭据 —— 密文只进 forge 保险库
+ *   （`~/.dasep/openapi-forge/secrets.json`，AES-256-GCM）；**credentialStatus 绝不回
+ *   密码/token**，只回「已配置/未配置 + 用户名」；
+ * - `business/tableQuery`：`queryTable` 转发（前端表格页取数走这里，入参同 `dasep_table_list`）；
+ * - `business/contractList|contractCommit|contractDetail|contractRemove`：契约关联（P1）——
+ *   draft 由 openapi_write_contract 自动登记；提交把 spec JSON 固化到
+ *   `~/.dasep/openapi-forge/contracts/<system>/<module>/<version>.json` + spec_hash；
+ * - `business/forgeConfigGet|Set`：openapi-forge 配置（真源 `~/.dasep/openapi-forge/config.json`）；
+ * - `business/reflectCatalog|reflectQuery`：全域数映（P3）—— 左树真源 = `dasep_business_system`
+ *   + 契约行 `module_scope` + 已提交契约编译的 `ResourceSpec`；取数走已部署连接器的真实 HTTP。
  */
 import type { ModuleRpcMethods } from '@dasep-ai/core'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { BUSINESS_CONNECTORS } from './data/business-catalog.ts'
 import { TableQueryError, queryTable } from './table-query.ts'
+import {
+  deleteForgeCredential,
+  forgeCommittedFile,
+  getForgeCredential,
+  readForgeConfig,
+  setForgeCredential,
+  writeForgeConfig,
+} from '@dasep-ai/storage'
+import {
+  deployLocalConnector,
+  getForgeDb,
+  listLocalConnectors,
+  removeLocalConnector,
+} from './openapi-forge/connector.ts'
+import { buildReflectCatalog, queryReflectView } from './openapi-forge/reflect-catalog.ts'
+import {
+  BusinessSystemStore,
+  type BusinessSystemOpenApiRow,
+  type BusinessSystemRow,
+} from './openapi-forge/schema.ts'
 
 /** 企业业务 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 export const BUSINESS_CHANNEL = 'dasep-business' as const
@@ -25,34 +58,295 @@ export const BUSINESS_NS = 'business' as const
 /** 方法常量（前端 `createDshRpc().call(\`${BUSINESS_CHANNEL}/${BUSINESS_NS}/…\`, …)` 同源）。 */
 export const BUSINESS_METHODS = {
   systemList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/systemList`,
+  systemUpsert: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/systemUpsert`,
+  systemRemove: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/systemRemove`,
+  systemSetState: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/systemSetState`,
+  credentialSet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/credentialSet`,
+  credentialClear: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/credentialClear`,
+  credentialStatus: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/credentialStatus`,
   tableQuery: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/tableQuery`,
+  contractList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractList`,
+  contractCommit: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractCommit`,
+  contractDetail: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractDetail`,
+  contractRemove: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractRemove`,
+  connectorDeploy: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorDeploy`,
+  connectorList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorList`,
+  connectorRemove: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorRemove`,
+  reflectCatalog: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectCatalog`,
+  reflectQuery: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectQuery`,
+  forgeConfigGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigGet`,
+  forgeConfigSet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigSet`,
 } as const
 
-/**
- * 系统列表 DTO（mock 投影，来自判定真源 BUSINESS_CONNECTORS；形状待前端消费对齐）。
- * 最少返回 [{ systemId, name, connectors: [...] }]；这里投影连接器实例 + 模块。
- */
-function systemListDto(): unknown {
+/** 系统合法状态（configured=仅登记 / enabled=启用 / disabled=停用）。 */
+const SYSTEM_STATES = new Set(['configured', 'enabled', 'disabled'])
+
+/** 凭据 vault ref 规则：行上有 credential_ref（部署连接器时=serverName）用它；否则系统自有 ref。 */
+function credentialRefOf(row: Pick<BusinessSystemRow, 'id' | 'credential_ref'>): string {
+  return row.credential_ref !== '' ? row.credential_ref : `business-system/${row.id}`
+}
+
+/** 系统列表 DTO（真表投影；mock 兜底时也归一到这个形状，前端零分支）。 */
+export interface SystemDto {
+  id: string
+  name: string
+  systemCode: string
+  instanceName: string
+  /** 模块作用域（如 ['finance','supply']）。 */
+  modules: string[]
+  note: string
+  /** configured / enabled / disabled。 */
+  state: string
+  /** user / cloud；mock 兜底时 = 'mock'。 */
+  source: string
+  /** 已关联 OpenAPI 契约份数。 */
+  contractCount: number
+  /** 凭据状态（只回「是否已配置 + 用户名」，密文不出库）。 */
+  credential: { configured: boolean; username: string }
+  updatedAt: number
+}
+
+/** 行 + 契约计数 → DTO（凭据读保险库，只取 username）。 */
+function systemDto(row: BusinessSystemRow, contractCount: number): SystemDto {
+  const cred = getForgeCredential(credentialRefOf(row))
+  const username = typeof cred?.username === 'string' ? cred.username : ''
+  const hasSecret = cred !== null && (cred.password !== undefined || cred.token !== undefined || username !== '')
+  let modules: string[] = []
+  try {
+    const parsed: unknown = JSON.parse(row.modules)
+    if (Array.isArray(parsed)) modules = parsed.filter((m): m is string => typeof m === 'string')
+  } catch {
+    /* modules 存坏 → 视为空 */
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    systemCode: row.system_code,
+    instanceName: row.instance_name,
+    modules,
+    note: row.note,
+    state: row.state,
+    source: row.source,
+    contractCount,
+    credential: { configured: hasSecret, username },
+    updatedAt: row.updated_at,
+  }
+}
+
+/** mock 兜底（表为空时保持全域数映左树可取数；形状与真 DTO 一致）。 */
+function systemListDtoMock(): SystemDto[] {
   return BUSINESS_CONNECTORS.map((c) => ({
-    systemId: c.connectorId,
+    id: c.connectorId,
+    name: c.displayPath ?? c.systemName ?? c.connectorId,
     systemCode: c.systemCode,
-    name: c.displayPath,
-    systemName: c.systemName,
     instanceName: c.instanceName,
-    modules: (c.modules ?? []).map((m) => ({
-      moduleId: m.moduleId,
-      name: m.name,
-      description: m.description,
-    })),
-    mock: true,
+    modules: (c.modules ?? []).map((m) => m.moduleId),
+    note: '',
+    state: 'configured',
+    source: 'mock',
+    contractCount: 0,
+    credential: { configured: false, username: '' },
+    updatedAt: 0,
   }))
+}
+
+/** 业务库（index.ts apply 时注入；RPC 期一定已就绪，防御一下给明确报错）。 */
+function requireStore(): BusinessSystemStore {
+  const db = getForgeDb()
+  if (db === null) throw new Error('业务库未注入（模块 backend 未完成 apply），无法操作系统清单')
+  return new BusinessSystemStore(db)
+}
+
+// ── P1 契约（dasep_business_system_openapi）──────────────────────────────────
+
+/** 契约关联 DTO（清单 / 详情共用形状）。 */
+export interface ContractDto {
+  id: number
+  systemId: string
+  /** 模块作用域（'' 显示为 default）。 */
+  moduleScope: string
+  version: string
+  /** draft / committed / approved。 */
+  status: string
+  specHash: string
+  endpoints: number
+  /** 覆盖率 0~1；未跑覆盖报告 = 0。 */
+  coverageRatio: number
+  coverageGaps: number
+  draftPath: string
+  committedPath: string
+  updatedAt: number
+}
+
+function contractDto(row: BusinessSystemOpenApiRow): ContractDto {
+  return {
+    id: row.id,
+    systemId: row.system_id,
+    moduleScope: row.module_scope,
+    version: row.version,
+    status: row.status,
+    specHash: row.spec_hash,
+    endpoints: row.endpoints,
+    coverageRatio: row.coverage_ratio,
+    coverageGaps: row.coverage_gaps,
+    draftPath: row.draft_path,
+    committedPath: row.committed_path,
+    updatedAt: row.updated_at,
+  }
+}
+
+/** 路径段消毒（systemId / moduleScope 拼文件路径前先过一遍，防穿越）。 */
+function safeSegment(input: string): string {
+  const s = input.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_{2,}/g, '_')
+  return s === '' ? 'default' : s.slice(0, 64)
+}
+
+/** draft_path 相对 cwd 时解析成绝对路径（write_contract 在 DSH 进程 cwd 下写相对路径）。 */
+function resolveDraftPath(p: string): string {
+  return isAbsolute(p) ? p : join(process.cwd(), p)
+}
+
+interface ContractManifestLike {
+  version?: string
+  specHash?: string
+  generatedAt?: string
+  risk?: Record<string, number>
+  coverage?: { ratio?: number; gaps?: number }
+}
+
+/** 读契约 manifest（draft 目录下 contract-manifest.json；缺文件返回 null）。 */
+function readManifest(draftDir: string): ContractManifestLike | null {
+  try {
+    return JSON.parse(readFileSync(join(draftDir, 'contract-manifest.json'), 'utf8')) as ContractManifestLike
+  } catch {
+    return null
+  }
 }
 
 /** 组装企业业务方法表。 */
 export function businessChannelMethods(): ModuleRpcMethods {
   return {
-    // 系统列表（前端左树取数）
-    'business/systemList': async () => ({ systems: systemListDto() }),
+    // 系统列表：真源 dasep_business_system；表为空回落 mock（开发期全域数映左树仍可取数）
+    'business/systemList': async () => {
+      const store = requireStore()
+      const [rows, counts] = await Promise.all([store.listSystems(), store.countOpenApiBySystem()])
+      const systems = rows.map((r) => systemDto(r, counts.get(r.id) ?? 0))
+      return { systems: systems.length > 0 ? systems : systemListDtoMock() }
+    },
+
+    // 新建 / 编辑系统（id 空 = 新建；编辑保留 credential_ref / source / state，不被表单覆盖）
+    'business/systemUpsert': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const name = typeof a.name === 'string' ? a.name.trim() : ''
+      if (name === '') throw new Error('系统名称不能为空')
+      const store = requireStore()
+      let id = typeof a.id === 'string' ? a.id.trim() : ''
+      const prev = id !== '' ? await store.getSystem(id) : null
+      if (id !== '' && prev === null) throw new Error(`业务系统不存在: ${id}`)
+      if (id === '') id = `sys-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`
+      const modules = Array.isArray(a.modules)
+        ? a.modules.filter((m): m is string => typeof m === 'string' && m.trim() !== '').map((m) => m.trim())
+        : []
+      await store.upsertSystem({
+        id,
+        name,
+        systemCode: typeof a.systemCode === 'string' ? a.systemCode.trim() : '',
+        instanceName: typeof a.instanceName === 'string' ? a.instanceName.trim() : '',
+        modules,
+        note: typeof a.note === 'string' ? a.note : '',
+        // 编辑时保留既有归属列（凭据 ref / 来源 / 状态只由各自的 RPC 与部署链路改）
+        credentialRef: prev?.credential_ref ?? '',
+        source: prev?.source ?? 'user',
+        state: prev?.state ?? 'configured',
+      })
+      return { ok: true as const, id }
+    },
+
+    // 删除系统（连带契约关联行 + 凭据 vault 条目；连接器部署清理属 P2，这里不动）
+    'business/systemRemove': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const id = typeof a.id === 'string' ? a.id : ''
+      if (id === '') throw new Error('缺少系统 id')
+      const store = requireStore()
+      const row = await store.getSystem(id)
+      if (row === null) return { ok: true as const, removed: false }
+      deleteForgeCredential(credentialRefOf(row))
+      await store.removeSystem(id)
+      return { ok: true as const, removed: true }
+    },
+
+    // 启停（configured=仅登记 / enabled / disabled）
+    'business/systemSetState': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const id = typeof a.id === 'string' ? a.id : ''
+      const state = typeof a.state === 'string' ? a.state : ''
+      if (id === '') throw new Error('缺少系统 id')
+      if (!SYSTEM_STATES.has(state)) throw new Error(`非法状态: ${state}（应为 configured / enabled / disabled）`)
+      const store = requireStore()
+      if ((await store.getSystem(id)) === null) throw new Error(`业务系统不存在: ${id}`)
+      await store.setSystemState(id, state as 'configured' | 'enabled' | 'disabled')
+      return { ok: true as const }
+    },
+
+    // 保存登录凭据：**合并语义**（留空的字段保留旧值，想改哪项填哪项）；密文只进保险库。
+    // 首次保存把 ref 固化到行上。已部署连接器的系统（ref=serverName）不允许在系统页改凭据，
+    // 避免覆盖连接器部署时写入的凭据形状 —— 那份清理由连接器管理负责（P2）。
+    'business/credentialSet': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const id = typeof a.systemId === 'string' ? a.systemId : ''
+      if (id === '') throw new Error('缺少系统 id')
+      const store = requireStore()
+      const row = await store.getSystem(id)
+      if (row === null) throw new Error(`业务系统不存在: ${id}`)
+      const username = typeof a.username === 'string' ? a.username.trim() : ''
+      const password = typeof a.password === 'string' ? a.password : ''
+      const token = typeof a.token === 'string' ? a.token.trim() : ''
+      const ref = credentialRefOf(row)
+      if (row.credential_ref !== '' && !row.credential_ref.startsWith('business-system/')) {
+        throw new Error(`该系统的凭据由连接器 ${row.credential_ref} 管理，请在连接器管理中修改`)
+      }
+      if (username === '' && password === '' && token === '' && getForgeCredential(ref) === null) {
+        throw new Error('至少填写用户名 / 密码 / token 其中一项')
+      }
+      const cred: Record<string, unknown> = { ...(getForgeCredential(ref) ?? {}), kind: 'login' }
+      if (username !== '') cred.username = username
+      if (password !== '') cred.password = password
+      if (token !== '') cred.token = token
+      setForgeCredential(ref, cred)
+      if (row.credential_ref === '') await store.setCredentialRef(id, ref)
+      return { ok: true as const }
+    },
+
+    // 清除凭据：只允许清「系统自有」的凭据（ref 为空或 business-system/ 前缀）；连接器管理的凭据不归这里。
+    'business/credentialClear': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const id = typeof a.systemId === 'string' ? a.systemId : ''
+      if (id === '') throw new Error('缺少系统 id')
+      const store = requireStore()
+      const row = await store.getSystem(id)
+      if (row === null) throw new Error(`业务系统不存在: ${id}`)
+      if (row.credential_ref !== '' && !row.credential_ref.startsWith('business-system/')) {
+        throw new Error(`该系统的凭据由连接器 ${row.credential_ref} 管理，请在连接器管理中清除`)
+      }
+      deleteForgeCredential(credentialRefOf(row))
+      if (row.credential_ref !== '') await store.setCredentialRef(id, '')
+      return { ok: true as const }
+    },
+
+    // 凭据状态：只回「是否已配置 + 用户名」——密码 / token 的任何形态都不出库
+    'business/credentialStatus': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const id = typeof a.systemId === 'string' ? a.systemId : ''
+      if (id === '') throw new Error('缺少系统 id')
+      const store = requireStore()
+      const row = await store.getSystem(id)
+      if (row === null) throw new Error(`业务系统不存在: ${id}`)
+      const cred = getForgeCredential(credentialRefOf(row))
+      const username = typeof cred?.username === 'string' ? cred.username : ''
+      const configured =
+        cred !== null && (username !== '' || cred.password !== undefined || cred.token !== undefined)
+      return { configured, username, hasPassword: cred?.password !== undefined, hasToken: cred?.token !== undefined }
+    },
 
     // 表格页取数：转发 queryTable（入参同 dasep_table_list 的查询部分；返回 TableQueryResult）
     'business/tableQuery': async (args) => {
@@ -70,6 +364,179 @@ export function businessChannelMethods(): ModuleRpcMethods {
         if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
         throw error
       }
+    },
+
+    // ── P1 契约关联 ────────────────────────────────────────────────────────
+
+    // 一个系统的全部契约（分模块；draft 由 write_contract 自动登记，committed 由 contractCommit 固化）
+    'business/contractList': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const systemId = typeof a.systemId === 'string' ? a.systemId : ''
+      if (systemId === '') throw new Error('缺少系统 id')
+      const rows = await requireStore().listOpenApi(systemId)
+      return { contracts: rows.map(contractDto) }
+    },
+
+    // draft → committed：读 draft 目录的 manifest 定版，把裸 spec JSON 写进
+    // ~/.dasep/openapi-forge/contracts/<system>/<module>/<version>.json，行状态固化。
+    'business/contractCommit': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const contractId = typeof a.contractId === 'number' ? a.contractId : Number.NaN
+      if (!Number.isInteger(contractId)) throw new Error('缺少契约 id')
+      const store = requireStore()
+      const row = await store.getOpenApi(contractId)
+      if (row === null) throw new Error(`契约关联不存在: ${contractId}`)
+      if (row.status !== 'draft') throw new Error(`该契约已是 ${row.status}，无需重复提交`)
+
+      const draftDir = dirname(resolveDraftPath(row.draft_path))
+      const manifest = readManifest(draftDir)
+      const version = (manifest?.version ?? '').trim() || row.version || 'v1'
+      const specHash = (manifest?.specHash ?? '').trim() || row.spec_hash
+
+      const draftJsonPath = join(draftDir, 'draft.json')
+      if (!existsSync(draftJsonPath)) {
+        throw new Error(`找不到 draft.json（${draftJsonPath}）：请先重跑 openapi_write_contract 再提交`)
+      }
+      let spec: unknown
+      try {
+        spec = JSON.parse(readFileSync(draftJsonPath, 'utf8'))
+      } catch (err) {
+        throw new Error(`draft.json 损坏：${err instanceof Error ? err.message : String(err)}`)
+      }
+
+      const committedPath = forgeCommittedFile(row.system_id, safeSegment(row.module_scope), safeSegment(version))
+      mkdirSync(dirname(committedPath), { recursive: true })
+      const committed = {
+        systemId: row.system_id,
+        moduleScope: row.module_scope,
+        version,
+        specHash,
+        committedAt: new Date().toISOString(),
+        spec,
+      }
+      writeFileSync(committedPath, `${JSON.stringify(committed, null, 2)}\n`, 'utf8')
+      await store.commitOpenApi(row.id, { version, committedPath, specHash })
+      return { ok: true as const, committedPath, version, specHash }
+    },
+
+    // 契约详情：manifest（风险分布 / 生成时间）+ 覆盖报告原文（有才有，没有如实说明）
+    'business/contractDetail': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const contractId = typeof a.contractId === 'number' ? a.contractId : Number.NaN
+      if (!Number.isInteger(contractId)) throw new Error('缺少契约 id')
+      const row = await requireStore().getOpenApi(contractId)
+      if (row === null) throw new Error(`契约关联不存在: ${contractId}`)
+
+      const draftDir = dirname(resolveDraftPath(row.draft_path))
+      const manifest = readManifest(draftDir)
+      // 覆盖报告在 openapi-forge/<systemId>/（draft 目录的上一级）
+      const baseDir = dirname(draftDir)
+      let coverageReport: string | undefined
+      let coverageReportPath: string | undefined
+      const reportPath = join(baseDir, 'coverage-report.md')
+      if (existsSync(reportPath)) {
+        try {
+          coverageReport = readFileSync(reportPath, 'utf8')
+          coverageReportPath = reportPath
+        } catch {
+          /* 读失败 = 没有报告 */
+        }
+      }
+      let coverageJson: { ratio?: number; gaps?: unknown[] } | undefined
+      const covPath = join(baseDir, 'coverage.json')
+      if (existsSync(covPath)) {
+        try {
+          coverageJson = JSON.parse(readFileSync(covPath, 'utf8')) as { ratio?: number; gaps?: unknown[] }
+        } catch {
+          /* ignore */
+        }
+      }
+      return {
+        contract: contractDto(row),
+        manifest: manifest ?? undefined,
+        coverage: coverageJson !== undefined
+          ? { ratio: Number(coverageJson.ratio ?? 0), gaps: Array.isArray(coverageJson.gaps) ? coverageJson.gaps.length : 0 }
+          : undefined,
+        coverageReport,
+        coverageReportPath,
+      }
+    },
+
+    // 删除一条契约关联记录（只删表行；工作目录 draft 与已提交的 contracts 文件不动——文件归文件）
+    'business/contractRemove': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const contractId = typeof a.contractId === 'number' ? a.contractId : Number.NaN
+      if (!Number.isInteger(contractId)) throw new Error('缺少契约 id')
+      await requireStore().removeOpenApi(contractId)
+      return { ok: true as const }
+    },
+
+    // ── P2 一键生成工具 / 移除工具 ──────────────────────────────────────────
+
+    // 把系统名下已提交 / 草稿的契约编译成 op 工具并注册（deployLocalConnector）。
+    // 凭据：优先取系统保险库里已有的那份（business-system/<id> 或连接器旧 ref），部署时复制到 serverName。
+    'business/connectorDeploy': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const systemId = typeof a.systemId === 'string' ? a.systemId : ''
+      if (systemId === '') throw new Error('缺少系统 id')
+      const store = requireStore()
+      const row = await store.getSystem(systemId)
+      if (row === null) throw new Error(`业务系统不存在: ${systemId}`)
+      const cred = getForgeCredential(credentialRefOf(row))
+      const result = await deployLocalConnector({
+        systemId,
+        name: row.name,
+        credential:
+          cred !== null && Object.keys(cred).length > 0 ? (cred as Record<string, unknown>) : undefined,
+        ...(typeof a.baseUrlOverride === 'string' && a.baseUrlOverride.trim() !== ''
+          ? { baseUrlOverride: a.baseUrlOverride.trim() }
+          : {}),
+      })
+      return result
+    },
+
+    // 本机已部署连接器清单（serverName / systemId / baseUrl / 工具数；前端按 systemId 匹配卡片徽标）
+    'business/connectorList': async () => ({ connectors: listLocalConnectors() }),
+
+    // 移除连接器：反注册 op 工具 + 删部署清单 + 删连接器凭据；系统行保留、只解绑
+    'business/connectorRemove': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const serverName = typeof a.serverName === 'string' ? a.serverName : ''
+      if (serverName === '') throw new Error('缺少 serverName')
+      return removeLocalConnector(serverName)
+    },
+
+    // ── P3 全域数映（真实目录）───────────────────────────────────────────────
+
+    // 左树真源：dasep_business_system（系统）+ 契约行 module_scope（模块）+
+    // 已提交契约编译出的 ResourceSpec（表单）。只收 committed（draft 还在工作目录）。
+    // 表为空 / 没有 committed 契约 → 空目录，前端自动回落 mock 目录。
+    'business/reflectCatalog': async () => buildReflectCatalog(requireStore()),
+
+    // 列表页取数：按 viewId 找回契约 list op，经已部署连接器（baseUrl + 保险库凭据）真发一次请求。
+    'business/reflectQuery': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      return queryReflectView(requireStore(), {
+        viewId: typeof a.viewId === 'string' ? a.viewId : '',
+        ...(typeof a.page === 'number' ? { page: a.page } : {}),
+        ...(typeof a.size === 'number' ? { size: a.size } : {}),
+        ...(typeof a.search === 'string' ? { search: a.search } : {}),
+      })
+    },
+
+    // 契约生成配置（openapi-forge）：真源 ~/.dasep/openapi-forge/config.json（dasep-storage）。
+    // 读损坏 / 缺文件 → 回落空对象（registerForgeModuleTools 里 applyForgeConfig 会再钳一次）。
+    'business/forgeConfigGet': async () => ({ config: readForgeConfig() }),
+
+    // 整体覆盖写回（调用方已用 UI 钳制过；这里不再二次钳）。
+    'business/forgeConfigSet': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const config =
+        a.config !== null && typeof a.config === 'object'
+          ? (a.config as Record<string, unknown>)
+          : {}
+      writeForgeConfig(config)
+      return { ok: true as const }
     },
   }
 }

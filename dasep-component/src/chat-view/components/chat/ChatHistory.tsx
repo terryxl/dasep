@@ -31,6 +31,7 @@ import { splitFileRefs } from "./at-menu.model";
 // `/名称`（原位），与技能引用统一由 findSlashSpans 扫出、画成与输入框同款的小胶囊。
 import { collapsePromptRefs } from "./prompt-ref.model";
 import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thinkingChainStore";
+import { useModelDisplayName } from "../../hooks/useModelCatalog";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
@@ -189,6 +190,8 @@ export default function ChatHistory({
 }) {
   // P0-2 错误边界：常驻开启，每条消息包一层，单条渲染失败只隔离该条、不拖垮整窗。
   const Boundary = MessageErrorBoundary;
+  // 执行块模型徽标：投影层只有裸模型 id（如 "0"），经目录映射成显示名（如「豆包·快速」）。
+  const modelLabelOf = useModelDisplayName();
   // P0-1 虚拟列表：常驻开启（turn 级虚拟化），复用既有 onScroll / 贴底 / jump 逻辑。
   const virtualHandleRef = useRef<VirtualTurnListHandle | null>(null);
   // 引用跳转需在回调里读到最新 viewItems：用 ref 兜住（viewItems 声明在下方，避免 TDZ）。
@@ -640,7 +643,7 @@ export default function ChatHistory({
                       onExpand={onLoadChain}
                       mode={processMode}
                       usage={pt?.usage ?? null}
-                      modelName={pt?.model?.model ?? null}
+                      modelName={modelLabelOf(pt?.model)}
                       // 仅活跃轮（重试进行中）显示实时提示；ended 后由下方终态说明接管。
                       preparingHint={turn.active ? preparingHint : null}
                     />
@@ -1169,6 +1172,8 @@ const MessageRow = memo(function MessageRow({
   const isStreaming = msg.id.startsWith("stream:");
   // ── P0-A/P1-A/P1-D/P2-C：按投影轮引用惰性派生过程展示数据（引用稳定 → memo 有效）。
   const pt = projectTurn ?? null;
+  // 执行块模型徽标：裸 id → 目录显示名（与 ChatHistory 同源钩子，目录模块级缓存共享）。
+  const modelLabelOf = useModelDisplayName();
   // 最终答复节点 seq（2026-11-07）：轮内最后一条带正文、且未派发工具调用的
   // assistant-step。定稿后即使轮还没关（active=true，assistant/message → turn/end
   // 的空窗）也立刻显示气泡，正文不会「打完就消失」；中间输出（hasToolCalls=true）
@@ -2118,7 +2123,7 @@ const MessageRow = memo(function MessageRow({
           onExpand={onLoadChain}
           mode={processMode ?? "standard"}
           usage={usage}
-          modelName={pt?.model?.model ?? null}
+          modelName={modelLabelOf(pt?.model)}
         />
         {/* 2026-11-07 四次定版：只有「最终答复」的流式正文进气泡（streamingFinal），
             执行块折成头行；中间输出（已声明 tool-call 块）不进气泡，正文作为执行块内

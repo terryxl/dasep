@@ -22,6 +22,8 @@
  * 一律吞掉，绝不影响员工回复、任务完成等主流程。长期记忆开关（`long_term_memory=0`）直接跳过。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+// 2026-11-13：员工生效模型单一真源（员工设置 > 设置页主模型），后台 LLM 调用统一走它。
+import { resolveEffectiveModel } from './domain/employee-model.ts'
 import type {
     IEmployeeSessionStore,
     IEmployeeStore,
@@ -99,6 +101,33 @@ export function registerDistillLlm(fn: DistillLlm | null): void {
 export function getDistillLlm(): DistillLlm | null {
     const v = (globalThis as Record<symbol, unknown>)[DISTILL_LLM_KEY]
     return typeof v === 'function' ? (v as DistillLlm) : null
+}
+
+/**
+ * 按「该员工的生效模型」包装 LLM 句柄（2026-11-13 用户定版口径）。
+ *
+ * 员工设置的模型是这个员工**所有操作**的默认模型（管家也是员工，同样适用）；只有员工
+ * 没设置 / 值非法，才回落「设置 · 模型与智能」的主模型。后台链路（团队草案、长期记忆
+ * 蒸馏等）过去一律用桥默认，导致「员工换了模型，后台仍打启动时那个不可用的慢模型」。
+ *
+ * 包装后每次调用自动带 provider/model；调用方**显式**传的 provider/model（例如群聊 Router
+ * 的专用便宜模型）优先级更高，不被覆盖。解析不到模型 / LLM 未注入 → 原样返回，
+ * 让桥默认或既有报错链路兜底，绝不因为「模型口径」把功能弄挂。
+ */
+export function distillLlmForEmployee(employeeModel: string): DistillLlm | null {
+    const base = getDistillLlm()
+    if (base === null) return null
+    const ref = resolveEffectiveModel(employeeModel)
+    if (ref === null) return base
+    log().info('员工生效模型已解析', {
+        where: `${WHERE.file}#distillLlmForEmployee`,
+        fields: { source: ref.source, provider: ref.provider, model: ref.model },
+    })
+    return (opts) => base({
+        ...opts,
+        provider: opts.provider ?? ref.provider,
+        model: opts.model ?? ref.model,
+    })
 }
 
 /** 蒸馏系统提示词（真源）。导出供主程序 host 蒸馏插件按同口径估算 inputChars（P1-3 计费桥）。 */
@@ -366,9 +395,14 @@ export async function distillFromTurn(
             })
             return
         }
-        const scopes = await resolveScopes(d, emp.id, sess.chatKind ?? 'chat', sess.sessionKey ?? '')
+        // 2026-11-13：蒸馏是「这个员工的操作」→ 模型跟随员工设置，没设置才用主模型。
+        const scoped: MemoryDistillerDeps = {
+            ...d,
+            distillLlm: distillLlmForEmployee(emp.model) ?? d.distillLlm,
+        }
+        const scopes = await resolveScopes(scoped, emp.id, sess.chatKind ?? 'chat', sess.sessionKey ?? '')
         for (const scope of scopes) {
-            await distillOneScope(d, scope, emp.id, emp.name, replyText)
+            await distillOneScope(scoped, scope, emp.id, emp.name, replyText)
         }
     } catch (err) {
         log().warn('长期记忆蒸馏（turn）失败（跳过）', { fields: { sessionId, error: String(err) } })
@@ -394,10 +428,15 @@ export async function distillScopes(
         scopes.push({ kind: 'team', teamId: tid })
         scopes.push({ kind: 'employee-team', teamId: tid, employeeId })
     }
+    // 2026-11-13：手动蒸馏也是「这个员工的操作」→ 模型跟随员工设置，没设置才用主模型。
+    const scoped: MemoryDistillerDeps = {
+        ...d,
+        distillLlm: distillLlmForEmployee(emp.model) ?? d.distillLlm,
+    }
     const written: string[] = []
     for (const scope of scopes) {
         const before = readScopeNotes(scope).trim()
-        await distillOneScope(d, scope, employeeId, emp.name, text)
+        await distillOneScope(scoped, scope, employeeId, emp.name, text)
         // 写成功（笔记非空且发生了变化）才计入已处理作用域。
         const after = readScopeNotes(scope).trim()
         if (after !== '' && after !== before) written.push(scope.kind)

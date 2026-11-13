@@ -35,7 +35,13 @@ const SKILL_REL = join('skills', 'team-builder')
 /** 首轮 / 重试的预算：结构化 JSON 含多段 persona，推理型模型需要给足余量。 */
 const FIRST_MAX_TOKENS = 4096
 const RETRY_MAX_TOKENS = 8192
-const LLM_TIMEOUT_MS = 30_000
+// 一轮超时：团队草案要产出含多段 persona 的完整 JSON，30s 对稍慢的真实模型偏紧，
+// 提到 60s 给可用模型留出生成余量（模型不可用时仍会按 AbortSignal 提前中断，不会无限等）。
+// 2026-11-13 二次调整 60s → 240s：doubao 走「驱动豆包客户端」的上游通道（适配器自身
+// 空闲上限 300s），复杂提示词（3.5k 系统 + 大 JSON 输出）会先思考很久才吐正文；实测
+// 30s/60s 超时都把还在思考的流掐成了 aborted（rawChars=0）。240s 留足思考+生成余量，
+// 同时仍小于适配器 300s 空闲上限（真挂死时由适配器先报「N 秒内没有返回任何数据」）。
+const LLM_TIMEOUT_MS = 240_000
 
 /** 注入给模型的技能简介（只取 name + 一句话描述，不把整张表塞进 prompt）。 */
 export interface TeamBuilderSkillBrief {
@@ -278,6 +284,17 @@ function parseDraftJson(raw: string): { teamName: string; employees: readonly un
  * 两轮尝试：第一轮直接生成，第二轮把第一轮的校验错误回灌给模型并放大 token 预算。
  * 全部失败抛带原因的错误 —— 前端确认卡会原样展示，绝不回落到写死的岗位清单。
  */
+
+/**
+ * 模型不可用的错误（重试无意义）：超时 / 中断 / 未配置 / 零输出。
+ * 这类失败放大 token 预算也救不回一个没响应的模型，应当直接失败，避免把等待时间翻倍
+ * （30s×2 → 60s）还误导日志「首轮不合格重试」。
+ * 与之相对，「模型有输出但格式 / 校验不合格」才值得把错误回灌再试一次。
+ */
+function isModelUnavailableError(msg: string): boolean {
+  return /终止原因：aborted|aborted|超时|timeout|提前结束|响应被中断|当前没有可用模型|无可用模型|请先在[「"']?设置\s*·\s*模型[」"']?里配置模型|未配置默认模型|模型没有返回内容/i.test(msg)
+}
+
 export async function buildTeamDraft(business: string, options: BuildDraftOptions = {}): Promise<TeamDraft> {
   const started = Date.now()
   const where = 'domain/team-provision/draft-generator.ts#buildTeamDraft'
@@ -361,6 +378,15 @@ export async function buildTeamDraft(business: string, options: BuildDraftOption
       })
     }
     if (attempt === 0) {
+      if (isModelUnavailableError(lastError)) {
+        // 模型没响应（超时 / 中断 / 未配置 / 零输出）：再放大预算也救不回，直接失败，
+        // 避免把等待时间翻倍（60s×2）并误导日志「首轮不合格重试」。
+        log().info('团队草案首轮即模型不可用，直接失败（不再放大预算重试）', {
+          where,
+          ...context, reason: businessExcerpt(lastError, 300),
+        })
+        break
+      }
       log().info('团队草案首轮不合格，放大预算重试一次', {
         where,
         ...context, reason: businessExcerpt(lastError, 300), retryMaxTokens: RETRY_MAX_TOKENS,

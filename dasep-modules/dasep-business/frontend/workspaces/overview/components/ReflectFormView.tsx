@@ -22,7 +22,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { buildDetailView, buildFormView, buildListView, compose, type ResolvedColumn, type SortSpec, type UiActionModel, type UiIntent, getDefaultLogger, type ILogger } from '@dasep-ai/common'
 import { fixtureToViewConfig, type RfFormFixture } from '../data/reflect-forms/index.ts'
-import { businessAccess, scopeLabel, specOfViewId } from '../data/reflect.ts'
+import { businessAccess, findView, scopeLabel, specOfViewId } from '../data/reflect.ts'
 import { connectorDisplayNameOf, viewOfBusiness } from '../data/permission-catalog.ts'
 import { DataListView, SchemaDetail, SchemaForm, ViewActions, type QueryPatch, type ViewActionContext, type QuoteAskPayload, type QuoteAskRefData, resolveActionIntent, useTableDataVersion, ICONS } from '@dasep-ai/component'
 // 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
@@ -220,8 +220,10 @@ export default function ReflectFormView({
     }, [fixture, viewId, access])
 
     const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
+    /** 取数提示（真实目录未部署 / 请求失败时给一句人话；空 = 正常）。 */
+    const [loadNote, setLoadNote] = useState("")
 
-    /** 本表单的 table 坐标（`<connectorId>.<entity>`）—— 与工具 / 授权用的是同一个 id。 */
+    /** 本表单的 mock 表格坐标（`<connectorId>.<entity>`）—— 真实目录没有这一层，为 `undefined`。 */
     const table = useMemo(() => {
         const meta = viewOfBusiness(fixture.businessId)
         return meta === undefined ? undefined : `${meta.connectorId}.${meta.entity ?? meta.businessId}`
@@ -230,13 +232,46 @@ export default function ReflectFormView({
     /**
      * 行数据以 **DSH 进程**为准（fixture 只作首帧占位，避免闪空白）。
      *
-     * 两个重拉条件：切表单（`table` 变）、业务数据版本变（审批通过自动执行 / 其它写入后
+     * 两条取数路径（`services/client.ts` 注释有对照表）：
+     * - mock 目录：`tableQuery('<connectorId>.<entity>')`；
+     * - 真实目录（已提交契约）：`reflectQuery(viewId)` —— 后端按 viewId 找回 list op，
+     *   用已部署连接器的 baseUrl / 凭据真发一次请求；未部署时给「先去生成工具」的提示。
+     *
+     * 两个重拉条件：切表单（`viewId` / `table` 变）、业务数据版本变（审批通过 / 其它写入后
      * `bumpTableData()`）。取不到就保留当前行 —— 取数失败不该让页面白屏。
      */
     const dataVersion = useTableDataVersion()
     useEffect(() => {
-        if (table === undefined) return
         let alive = true
+        const fail = (error: unknown): void => {
+            log.debug('列表取数失败，保留本地行', {
+                op: 'tableQuery',
+                where: 'components/reflect/ReflectFormView.tsx#useEffect',
+                fields: { table, viewId, error: error instanceof Error ? error.message : String(error) },
+            })
+        }
+
+        if (table === undefined) {
+            void (async () => {
+                try {
+                    const result = await client.reflectQuery(viewId, { limit: 200 })
+                    if (!alive) return
+                    if (result.rows.length > 0) {
+                        setRows(result.rows)
+                        setLoadNote("")
+                    } else if (!result.deployed || result.error !== undefined) {
+                        setLoadNote(result.error ?? "该系统还没生成工具")
+                    }
+                } catch (error) {
+                    if (alive) setLoadNote(error instanceof Error ? error.message : String(error))
+                    fail(error)
+                }
+            })()
+            return () => {
+                alive = false
+            }
+        }
+
         void (async () => {
             try {
                 const result = await client.tableQuery(table, { limit: 200 })
@@ -244,17 +279,13 @@ export default function ReflectFormView({
                 // 与注释「取不到就保留当前行、不白屏」一致 —— 只 catch 异常会漏掉「正常返回空数组」这种情况。
                 if (alive && result.rows.length > 0) setRows(result.rows)
             } catch (error) {
-                log.debug('列表取数失败，保留本地行', {
-                    op: 'tableQuery',
-                    where: 'components/reflect/ReflectFormView.tsx#useEffect',
-                    fields: { table, error: error instanceof Error ? error.message : String(error) },
-                })
+                fail(error)
             }
         })()
         return () => {
             alive = false
         }
-    }, [table, dataVersion])
+    }, [table, dataVersion, viewId])
     /** 非空 = 正在看这条记录的「查看页」，空 = 回到列表。 */
     const [viewing, setViewing] = useState<Readonly<Record<string, unknown>> | null>(null)
     /** 非空 = 正在「新建 / 编辑」的表单页；提交 / 取消后置空回到列表（编辑可退回查看页）。 */
@@ -403,14 +434,15 @@ export default function ReflectFormView({
                 .join('；')
             return `${index + 1}. ${cells}`
         })
-        // 结构化定位与权限目录同源（`viewOfBusiness` → connectorId / moduleId / entity），
-        // 接云端时换成连接器目录查询；类别固定 `operation`（MCP 操作）。
+        // 结构化定位与权限目录同源（`viewOfBusiness` → connectorId / moduleId / entity）；
+        // 真实目录（P3）没有 mock 元数据，改用树节点归属，`form` 写 viewId 与 `#` 引用同口径。
         const meta = viewOfBusiness(fixture.businessId)
+        const located = findView(viewId)
         const refData: QuoteAskRefData = {
-            system: meta?.connectorId ?? fixture.businessId,
+            system: meta?.connectorId ?? located?.system.connectorId ?? fixture.businessId,
             kind: 'operation',
-            module: meta?.moduleId ?? '',
-            form: meta?.entity ?? meta?.businessId ?? fixture.businessId,
+            module: meta?.moduleId ?? located?.module?.moduleId ?? '',
+            form: meta?.entity ?? meta?.businessId ?? viewId,
             ids: ids.map(String),
         }
         log.info('引用提问（选中行 → 新建会话）', {
@@ -425,7 +457,7 @@ export default function ReflectFormView({
             data: { title: title ?? pageModel.title, lines },
             // 抬头中间那段「三方系统名」= 左树显示名（instanceName，如「用友 ERP（生产）」），
             // 从目录字段反查、不另起名：同一张表单在多个系统里都有，只写表单名看不出数据来源
-            extra: { systemName: connectorDisplayNameOf(refData.system) },
+            extra: { systemName: connectorDisplayNameOf(refData.system) ?? located?.system.instanceName },
         })
     }
 
@@ -569,6 +601,12 @@ export default function ReflectFormView({
                             <span className={lb.lbNameText}>{title ?? pageModel.title}</span>
                         </div>
                         <span className={styles.topActions}>
+                            {/* 真实目录取数提示（未部署连接器 / HTTP 失败）：悬停看原因，别静默空表 */}
+                            {loadNote !== '' && (
+                                <span className={styles.scopeChip} title={loadNote}>
+                                    未取到数据
+                                </span>
+                            )}
                             {/* 授权侧的数据范围（人话）—— 让「我看到的为什么只有这些」可见 */}
                             {scope !== undefined && (
                                 <span className={styles.scopeChip} title="数据范围（授权 dataScope）">

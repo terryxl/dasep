@@ -195,12 +195,6 @@ const DASEP_HOST_PLUGINS = [
   // 安全 no-op。工具名与各技能 SKILL.md 的 allow_tools 一一对应，供 skill-guard 过滤。
   // 见 dasep-desktop/tools/office/ + dasep-desktop/host/dasep-office-tools.ts。
   { id: 'dasep-office-tools', file: 'dasep-office-tools.ts' },
-  // 契约生产端工具后端（6 工具 → tools/openapi-forge/*）：探测原生规范 / 录制抓包 / 编译 /
-  // 覆盖报告 / 落 draft。**必须**与 ctx.tools 同进程（DSH），理由同上。技能在
-  // assets/openapi-forge/SKILL.md（/openapi，disable-model-invocation=true：只允许用户手动触发，
-  // 因为 openapi_record_start 会起浏览器并以用户身份旁观抓包）。
-  // 见 dasep-desktop/tools/openapi-forge/ + dasep-desktop/host/dasep-openapi-forge-tools.ts。
-  { id: 'dasep-openapi-forge-tools', file: 'dasep-openapi-forge-tools.ts' },
   // 只读档授权问答 answerer（`approval/request` 瀑布 → approval-store pending → 前端授权条）。
   // 与 skill-guard 同进程（carrier 是 agent scope），见 dasep-desktop/host/dasep-approval.ts。
   { id: 'dasep-approval', file: 'dasep-approval.ts' },
@@ -286,8 +280,22 @@ function readAgentDefaultModel() {
     const rest = text.slice(start + 1)
     const end = rest.search(/^-\s/m)
     const block = end < 0 ? rest : rest.slice(0, end)
-    const provider = /^\s+provider:\s*(\S+)\s*$/m.exec(block)?.[1] ?? ''
-    const model = /^\s+model:\s*(\S+)\s*$/m.exec(block)?.[1] ?? ''
+    /**
+     * 2026-11-13：settings 写出的模型 id 常是 YAML 带引号字符串（`model: "0"`、
+     * `provider: "doubao"`）。原来的 `(\S+)` 会把引号一起抓进来，注入 env 后变成
+     * DASEP_OFFICE_LLM_MODEL='"0"' —— llm.stream 按这个 id 找不到模型，
+     * 症状是「设置里选的豆包明明可用，后台 LLM 却一直 30s 超时/aborted」。
+     * 这里只剥最外层成对引号，不改其它字符（模型 id 允许 `:` `.` `-` `_`）。
+     */
+    const unquote = (v) => {
+      if (v.length < 2) return v
+      const first = v[0]
+      const last = v[v.length - 1]
+      if ((first === '"' && last === '"') || (first === "'" && last === "'")) return v.slice(1, -1)
+      return v
+    }
+    const provider = unquote(/^\s+provider:\s*(\S+)\s*$/m.exec(block)?.[1] ?? '')
+    const model = unquote(/^\s+model:\s*(\S+)\s*$/m.exec(block)?.[1] ?? '')
     return { provider, model }
   } catch {
     return { provider: '', model: '' }
@@ -1271,6 +1279,9 @@ async function main() {
     }
     const dshPatch = writeRuntimePatch(DSH_PORT)
     const officeDefaultModel = readAgentDefaultModel()
+    // 后台 LLM（团队草案 / 蒸馏 / 群聊 Router）走 office 桥，默认模型是**启动期**注入的，
+    // 运行中在 UI 里切模型不会改变它。把解析结果打到启动日志，排障时一眼看出打的是哪个模型。
+    log(`后台 LLM 默认模型（office 桥，来自 profile 的 agent-default-model）：${officeDefaultModel.provider || '(空)'}/${officeDefaultModel.model || '(空)'}`)
     log(`启动 DSH 托管进程（127.0.0.1:${DSH_PORT}，崩溃自动重启；overlay=${dshPatch}）…`)
     const dsh = new ProcessGuard({
       name: 'dasep-dsh',
@@ -1482,9 +1493,16 @@ process.on('SIGTERM', async () => {
   process.exit(0)
 })
 
+// 工具入口：`node scripts/dev-all.js --print-office-model` —— 只打印本次启动会注入给后台 LLM
+// （office 桥）的默认模型，不写文件、不启动进程。用于核对「设置模型」的全局默认有没有被
+// YAML 引号等问题解析错：把它和 app.log 里 `office tools: 已注入 LLM 服务（默认模型 …）` 对照。
+if (process.argv.includes('--print-office-model')) {
+  const m = readAgentDefaultModel()
+  process.stdout.write(`${m.provider}/${m.model}\n`)
+  process.exit(0)
 // 工具入口：`node scripts/dev-all.js --print-dsh-port` —— 解析本次要用的 DSH 端口、生成运行时
 // overlay，并把端口打到 stdout（不启动任何进程）。用于验证「首选 18818 / 被占用顺延 / 既有实例复用」。
-if (process.argv.includes('--print-dsh-port')) {
+} else if (process.argv.includes('--print-dsh-port')) {
   resolveDshPort()
     .then((port) => {
       const patch = writeRuntimePatch(port)

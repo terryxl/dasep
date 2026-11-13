@@ -1,0 +1,102 @@
+/**
+ * openapi-forge 部署清单持久化（dasep-storage / forge）。
+ *
+ * 「已部署的本地连接器」需要跨 DSH 重启存活：重启后模块 backend 要根据这份清单
+ * 把每个 op 重新注册成 DSH 工具（桌面版靠 syncMcpPatchFile + 子进程，模块版改为直接注册）。
+ * 清单落在 ~/.dasep/openapi-forge/deployments/<serverName>.json（与凭据库同级，属 .dasep 存储）。
+ *
+ * 这里只存「重新注册需要的必要信息」：serverName / systemId / baseUrl / credRef + 编译好的 ops。
+ * ops 在部署期由 deriveFromOpenApiDocument 编译一次，落盘后重启直接复用，避免重启时再依赖工作区契约。
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { forgeRoot } from './forge-paths.ts'
+
+const WHERE = { file: 'dasep-storage/src/forge/forge-deploy.ts', fn: 'readDeployment' }
+const log = () => getDefaultLogger('forge-deploy')
+
+/** 单个 op 的编译结果（与 tools/openapi-forge 的 op 同口径；JSON 后仍可被 call-tool 直接消费）。 */
+export interface ForgeOpSpec {
+  kind: string
+  method: string
+  path: string
+  paramIn?: Record<string, string>
+  resultPath?: string
+  idField?: string
+  pagination?: unknown
+}
+
+/** 一个编译好的 op 工具（落盘形态：不含 execute 闭包）。 */
+export interface StoredOp {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+  op: ForgeOpSpec
+}
+
+/** 一份连接器部署清单。 */
+export interface ForgeDeployment {
+  serverName: string
+  systemId: string
+  baseUrl: string
+  credRef: string
+  ops: StoredOp[]
+}
+
+function deploymentsDir(): string {
+  return join(forgeRoot(), 'deployments')
+}
+
+function fileOf(serverName: string): string {
+  return join(deploymentsDir(), `${serverName}.json`)
+}
+
+/** 读取一份部署清单；不存在 / 损坏 → null。 */
+export function readDeployment(serverName: string): ForgeDeployment | null {
+  const path = fileOf(serverName)
+  if (!existsSync(path)) return null
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as ForgeDeployment
+  } catch (error) {
+    logCatch(log(), WHERE, error, { serverName, path, note: '损坏回落 null' })
+    return null
+  }
+}
+
+/** 写一份部署清单（整体覆盖）。 */
+export function writeDeployment(d: ForgeDeployment): void {
+  const path = fileOf(d.serverName)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify(d, null, 2), 'utf8')
+}
+
+/** 删除一份部署清单；不存在也静默成功。 */
+export function removeDeployment(serverName: string): void {
+  const path = fileOf(serverName)
+  if (existsSync(path)) {
+    try {
+      unlinkSync(path)
+    } catch (error) {
+      logCatch(log(), WHERE, error, { serverName, path })
+    }
+  }
+}
+
+/** 列出所有已部署清单（读目录，逐个解析；单个损坏跳过）。 */
+export function listDeployments(): ForgeDeployment[] {
+  const dir = deploymentsDir()
+  if (!existsSync(dir)) return []
+  const out: ForgeDeployment[] = []
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith('.json')) continue
+    const full = join(dir, file)
+    try {
+      const d = JSON.parse(readFileSync(full, 'utf8')) as ForgeDeployment
+      if (typeof d.serverName === 'string' && d.serverName !== '') out.push(d)
+    } catch (error) {
+      logCatch(log(), WHERE, error, { file, note: '损坏跳过' })
+    }
+  }
+  return out
+}

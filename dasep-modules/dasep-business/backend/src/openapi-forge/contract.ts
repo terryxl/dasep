@@ -8,6 +8,7 @@
  *   openapi-forge/<systemId>/
  *     build.json                     编译+清洗后的 spec（工具之间传递用，不对外）
  *     contract/draft.yaml            当前草稿
+ *     contract/draft.json            草稿的 JSON 版（裸 spec，供本地连接器 readSpec 回退读取）
  *     contract/contract-manifest.json 指纹 + 风险分布 + 覆盖摘要
  *     contract/history/<ts>.yaml     每一版留档（重录 diff 的基准）
  *     corpus/                        录制语料（evidence=har 时）
@@ -196,6 +197,14 @@ export async function writeDraft(input: WriteDraftInput): Promise<{
     }
 
     writeFileSync(draftPath, yaml, 'utf8')
+
+    // 额外写一份 draft.json（裸 spec，parse 友好），供本地连接器 readSpec 稳健回退读取
+    // —— build.json 用 {spec:...} 包裹，draft.json 直接是 spec 对象，与 readSpec 期望一致
+    try {
+      writeFileSync(join(dir, 'draft.json'), JSON.stringify(input.spec, null, 2), 'utf8')
+    } catch {
+      // draft.json 失败不致命：MCP server 子进程仍可优先读 build.json
+    }
 
     const manifest: ContractManifest = {
       systemId: input.systemId,

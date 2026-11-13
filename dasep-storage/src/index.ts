@@ -29,3 +29,6 @@ export * from './knowledge-index/index.ts'
 
 // ---------- 错误缓冲：error.json 落盘（错误上报前持久化，~/.dasep/log/error.json）----------
 export * from './error/index.ts'
+
+// ---------- openapi-forge：~/.dasep 落点解析 + 本地加密凭据库（加解密在 dasep-common/crypto）----------
+export * from './forge/index.ts'

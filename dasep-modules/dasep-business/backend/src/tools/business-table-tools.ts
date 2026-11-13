@@ -21,7 +21,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getSandboxMode, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
+import { getSandboxMode, getSessionFormRef, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
 import { getModuleApprovalRegistry } from '@dasep-ai/core'
 import type { ConnectorAction, JsonSchemaNode } from '@dasep-plugins/connector-core'
 import {
@@ -166,6 +166,26 @@ function sessionOf(exec: { agent?: unknown } | undefined): string {
 }
 
 /**
+ * ★ **工具准入 `when`（2026-11-13 用户铁律）**：「技能/引用类工具严禁默认进用户提问的工具名单；
+ * 必须用户显式使用才准入」。本模块四个平台业务表工具的**显式使用信号** =
+ * 本轮引用了全域数映表单（前端 `submit` 按本轮文本里的 `<mcp>` 块写 form-ref-store）。
+ *
+ * 注册面 `ctx.tools.register(def, { when })` 在 DSH resolve 每轮实时判定 —— 未引用时四工具
+ * **根本不进 wire**（比桌面 assemble 钩子的 fail-open 裁剪更硬：钩子 agent 取不到时不裁，
+ * 历史上漏过）。与 `dasep-auto-tool-profile#filterBusinessTools` + pre-execute 拒绝成对，
+ * 三层同读 `getSessionFormRef`，同进同退。
+ */
+function formRefWhen(context: { agent?: unknown }): boolean {
+    const agent = context?.agent as { id?: unknown; session?: { id?: unknown } } | undefined
+    const sid = typeof agent?.id === 'string' && agent.id !== ''
+        ? agent.id
+        : typeof agent?.session?.id === 'string'
+            ? agent.session.id
+            : ''
+    return getSessionFormRef(sid)
+}
+
+/**
  * 写工具执行：经模块审核注册表 `dispatchForTool` 路由到 `approval/dispatch.ts`
  * （判定 + 建单 / C3d 短路收在 dispatch）。按返回 verdict 分派：
  * - `allow` → 直接执行 updateRow/deleteRow（C3d 短路命中放行即此路）；
@@ -254,6 +274,7 @@ const LIST_ACTION: ConnectorAction = {
     },
     effect: 'read',
     isConcurrencySafe: () => true,
+    when: formRefWhen,
     execute: async (args) => {
         const a = args as { table?: unknown } & Parameters<typeof toQuery>[0]
         const table = typeof a.table === 'string' ? a.table : ''
@@ -308,6 +329,7 @@ const EXPORT_ACTION: ConnectorAction = {
     },
     // 本地写文件：同名覆盖是幂等的，允许重试
     effect: 'read',
+    when: formRefWhen,
     execute: async (args, exec) => {
         const a = args as { table?: unknown; fileName?: unknown } & Parameters<typeof toQuery>[0]
         const table = typeof a.table === 'string' ? a.table : ''
@@ -409,6 +431,7 @@ const UPDATE_ACTION: ConnectorAction = {
     },
     // 写操作：**不允许自动重试**（重试 = 重复建单 / 重复落库）
     effect: 'write',
+    when: formRefWhen,
     execute: async (args, exec) => {
         try {
             return await runWriteThroughGate(
@@ -454,6 +477,7 @@ const DELETE_ACTION: ConnectorAction = {
         },
     },
     effect: 'write',
+    when: formRefWhen,
     execute: async (args, exec) => {
         try {
             return await runWriteThroughGate(

@@ -56,7 +56,11 @@ import {
 } from './domain/team-provision/contract.ts'
 import { validateTeamDraft } from './domain/team-provision/validate.ts'
 import { provisionTeam } from './db/team-provision-store.ts'
-import { getDistillLlm } from './employee-memory-distill.ts'
+// 2026-11-13：单聊本地后台任务（持久化 + 切页续跑 + 统一异常归一化）；建团队是第一个 handler。
+import { createDmJobRunner } from './domain/dm-jobs/runner.ts'
+import { createTeamDraftJobSpec } from './domain/dm-jobs/team-draft-job.ts'
+// 2026-11-13：后台 LLM 一律按「当前员工生效模型」取句柄（员工设置 > 设置页主模型）。
+import { distillLlmForEmployee } from './employee-memory-distill.ts'
 // IM 通道（QQ）：手机 QQ ↔ 员工/团队。零第三方依赖（Node 内置 fetch / WebSocket）。
 import { createQqChannel, type QqChannel } from './im/qq-channel.js'
 // 扫码接入（2026-11-01 晚）：模块自带，不依赖官方插件的路由 —— 插件停用也能出码。
@@ -417,7 +421,10 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // P1-0（方案 A 员工侧先行）：会话维度消息镜像 DAO + 长会话统一存储（IMessageStore / ISessionMapStore）。
   sessionMessageStore = createSessionMessageStore(db)
   // 2026-11-12：单聊零模型本地应答记录（问候类不落 DSH，必须自有一份可查询记录）。
-  dmReplyStore = createDmReplyStore(db)
+  // 2026-11-13 升级：同一张表承载「本地后台任务」的状态与结果，runner 与 DAO 共用一份实例。
+  const dmReplyDao = createDmReplyStore(db)
+  dmReplyStore = dmReplyDao
+  const dmJobRunner = createDmJobRunner(dmReplyDao)
   longConvMessageStore = createEmployeeMessageStore({
     chat: chatStore,
     sessionMessages: sessionMessageStore,
@@ -624,16 +631,33 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
    * 每个出口都留一条结构化日志（开始 / 成功 / 失败 + 耗时 + 业务原文摘要），
    * 异常统一带 `errorContext`（错误文案 + stack）；模型链路黑盒时靠它取证。
    */
-  const draftPreview = async (business: string) => {
+  const draftPreview = async (business: string, employeeId = '') => {
     const started = Date.now()
     const skills = await listTeamBuilderSkills()
-    const llm = getDistillLlm()
     const where = 'dasep-modules/dasep-employee/backend/src/index.ts#draftPreview'
+    /**
+     * 2026-11-13 口径：草案生成是「当前员工的操作」（管家也是员工），模型按该员工设置；
+     * 员工没设置 / 查不到 / 调用方没传 id → resolveEffectiveModel 回落「设置·模型与智能」
+     * 主模型。过去这里直接用 getDistillLlm() 打桥默认，换员工模型完全不影响后台草案。
+     */
+    let employeeModel = ''
+    if (employeeId !== '' && employeeStore !== null) {
+      try {
+        employeeModel = (await employeeStore.get(employeeId))?.model ?? ''
+      } catch (err) {
+        teamLog().warn('团队草案读取员工模型失败（回落主模型）', {
+          where, employeeId, ...errorContext(err),
+        })
+      }
+    }
+    const llm = distillLlmForEmployee(employeeModel)
     const context = {
       businessChars: business.length,
       business: businessExcerpt(business),
       availableSkills: skills.length,
       llmReady: llm != null,
+      employeeId,
+      employeeModel: employeeModel === '' ? '(未设置→主模型)' : employeeModel,
     }
     teamLog().info('团队草案生成开始', { where, ...context })
     try {
@@ -715,6 +739,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       }
     },
   }
+  /**
+   * 2026-11-13：把「一句话建团队」注册为本地后台任务。
+   * 草案生成仍走 draftPreview（模型不可用/超时都会抛），但异常由 runner 统一归一化成
+   * 管家回复文案落库；前端不再 await 一次 RPC，切页/刷新都不影响这一轮。
+   */
+  dmJobRunner.register(createTeamDraftJobSpec(draftPreview))
+  // DSH 重启后接管上一轮没跑完的 pending：标失败终态，前端不会永远显示「正在生成…」。
+  void dmJobRunner.recoverPending().catch((err) => {
+    log().warn(`遗留本地任务接管失败：${String(err)}`, { where: `${WHERE.file}#apply()` })
+  })
   registerCollabTools(ctx, {
     employees: employeeStore,
     teams: teamStore,
@@ -794,9 +828,49 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
        */
       'employee/teamDraft': async (args: Record<string, unknown>) => {
         const business = typeof args.business === 'string' ? args.business : ''
-        return draftPreview(business)
+        // 前端（含 Lead 工具链路）传当前员工 id；缺省时 draftPreview 回落全局主模型。
+        const employeeId = typeof args.employeeId === 'string' ? args.employeeId.trim() : ''
+        return draftPreview(business, employeeId)
       },
       'employee/teamProvision': async (args: Record<string, unknown>) => teamProvision.commit(args.draft),
+      /**
+       * 2026-11-13：本地后台任务的通用入口（与 employeeChannelMethods 分开挂，是为了闭包拿到
+       * dmJobRunner）。start 同步落 pending 行后立刻返回，DSH 后台继续跑 handler；
+       * update 供前端在「确认创建 / 取消 / 结果卡提交失败」时回写状态与管家回复。
+       * 两者都只做参数收敛，业务与异常归一化全在 domain/dm-jobs/。
+       */
+      'employee/dmJobStart': async (args: Record<string, unknown>) => {
+        const employeeId = typeof args.employeeId === 'string' ? args.employeeId.trim() : ''
+        const jobKind = typeof args.jobKind === 'string' ? args.jobKind.trim() : ''
+        const userText = typeof args.userText === 'string' ? args.userText : ''
+        if (employeeId === '' || jobKind === '' || userText.trim() === '') {
+          throw new Error('启动本地任务缺少 employeeId / jobKind / userText')
+        }
+        return dmJobRunner.start({
+          employeeId,
+          chatKind: args.chatKind === 'task' ? 'task' : 'dm',
+          taskId: typeof args.taskId === 'string' ? args.taskId : '',
+          jobKind,
+          userText,
+        })
+      },
+      'employee/dmJobUpdate': async (args: Record<string, unknown>) => {
+        const id = typeof args.id === 'string' ? args.id.trim() : ''
+        if (id === '') throw new Error('更新本地任务缺少 id')
+        const patch: {
+          replyText?: string
+          jobStatus?: 'pending' | 'done' | 'failed' | 'consumed'
+          resultJson?: string | null
+          errorDetail?: string | null
+        } = {}
+        if (typeof args.replyText === 'string') patch.replyText = args.replyText
+        if (args.jobStatus === 'pending' || args.jobStatus === 'done' || args.jobStatus === 'failed' || args.jobStatus === 'consumed') {
+          patch.jobStatus = args.jobStatus
+        }
+        if (args.resultJson === null || typeof args.resultJson === 'string') patch.resultJson = args.resultJson
+        if (args.errorDetail === null || typeof args.errorDetail === 'string') patch.errorDetail = args.errorDetail
+        return dmJobRunner.update(id, patch)
+      },
       // IM 通道状态与「立即对齐」（2026-11-01）：通道实例活在 apply 里、不在 employee-rpc 的
       // 依赖里，所以这两个方法只能在这里挂（闭包读 module 级 qqChannel，调用时才是最新值）。
       // 设置页保存凭据后调 sync 就能立刻连上，不必等 60s 巡检。

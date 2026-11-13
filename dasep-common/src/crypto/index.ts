@@ -2,3 +2,4 @@
 export * from './errors.ts'
 export * from './envelope.ts'
 export * from './aead.ts'
+export * from './vault.ts'

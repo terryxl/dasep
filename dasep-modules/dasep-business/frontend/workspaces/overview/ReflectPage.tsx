@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { findView, REFLECT_SYSTEMS, viewIdOfRef, type RfActive } from "./data/reflect";
+import type { ReflectSystemNode } from "@dasep-ai/common";
+import { findView, loadRealCatalog, reflectSystems, viewIdOfRef, type RfActive } from "./data/reflect";
 import ReflectSidebar from "./components/ReflectSidebar";
 import ReflectMain from "./components/ReflectMain";
 import { requestQuoteAsk, type QuoteAskPayload, consumeReflectLocate, useReflectLocateRequest, toast } from '@dasep-ai/component';
 
 /** 收起状态表：展开第一级（业务系统），模块与叶子默认收起。 */
-function defaultCollapsed(expandAll: boolean): Record<string, boolean> {
+function defaultCollapsed(systems: readonly ReflectSystemNode[], expandAll: boolean): Record<string, boolean> {
   const c: Record<string, boolean> = {};
-  for (const sys of REFLECT_SYSTEMS) {
+  for (const sys of systems) {
     c[sys.connectorId] = false;
     for (const mod of sys.modules) c[mod.moduleId] = expandAll ? false : true;
   }
@@ -44,8 +45,30 @@ export default function Reflect({
 }) {
   const [active, setActive] = useState<RfActive>({});
   const [search, setSearch] = useState("");
+  /** 左树数据源：真实目录（P3）优先，后端空目录时回落 mock。 */
+  const [systems, setSystems] = useState<readonly ReflectSystemNode[]>(() => reflectSystems());
   // 默认展开第一级（业务系统），模块与叶子默认收起
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => defaultCollapsed(false));
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => defaultCollapsed(reflectSystems(), false));
+
+  /**
+   * ★ 挂载时拉一次真实目录（`dasep-business/business/reflectCatalog`）：
+   * 系统清单来自 `dasep_business_system`、表单来自**已提交契约**编译的 `ResourceSpec`。
+   * 返回 false（没登记系统 / 没有 committed 契约 / RPC 失败）→ 保持 mock 目录不变，页面照旧可用。
+   */
+  useEffect(() => {
+    let alive = true;
+    void loadRealCatalog().then(() => {
+      if (!alive) return;
+      const next = reflectSystems();
+      setSystems(next);
+      // 目录换了：折叠表重建；旧选区若已不在新树里则清空（否则右侧停在空态）
+      setCollapsed(defaultCollapsed(next, false));
+      setActive((prev) => (prev.viewId !== undefined && findView(prev.viewId) === undefined ? {} : prev));
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   /**
    * 定位请求要展开的祖先（系统 / 模块）。搜索变化会把折叠表整体重置（见下），
    * 若定位恰好同时清了搜索，展开意图得跟着那次重置一起落地 —— 否则刚展开又被收回去。
@@ -56,11 +79,11 @@ export default function Reflect({
   useEffect(() => {
     const expand = pendingExpandRef.current;
     pendingExpandRef.current = null;
-    const next = defaultCollapsed(search.trim() !== "");
+    const next = defaultCollapsed(systems, search.trim() !== "");
     if (expand?.systemId !== undefined) next[expand.systemId] = false;
     if (expand?.moduleId !== undefined) next[expand.moduleId] = false;
     setCollapsed(next);
-  }, [search]);
+  }, [search, systems]);
 
   /**
    * ★ 聊天里点**外部引用卡**回到这里定位（交接见 `store/reflectLocate.ts`）。
@@ -124,7 +147,7 @@ export default function Reflect({
   return (
     <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "row", maxWidth: "none", overflow: "hidden" }}>
       <ReflectSidebar
-        systems={REFLECT_SYSTEMS}
+        systems={systems}
         active={active}
         onSelect={onSelect}
         search={search}

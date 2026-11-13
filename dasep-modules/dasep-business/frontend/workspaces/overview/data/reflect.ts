@@ -29,22 +29,28 @@
 import {
     buildReflectTree,
     countTree,
+    createDshRpc,
     evalAssets,
     locateView,
     viewAccess,
+    type AuthorizationEntry,
+    type ConnectorDescriptor,
     type DataScope,
     type LocatedView,
     type ReflectSystemNode,
     type ReflectTreeDto,
     type ReflectTreeInput,
     type ReflectViewNode,
+    type ResourceSpec,
     type ViewAccess,
+    type ViewDescriptor,
 } from '@dasep-ai/common'
 import {
     ASSETS,
     ASSETS_REVISION,
     businessOfViewId,
     CONNECTORS,
+    specOfViewId as mockSpecOfViewId,
     VIEWS,
     viewOfBusiness,
 } from './permission-catalog.ts'
@@ -53,8 +59,19 @@ import { fixtureOfBusiness, type RfFormFixture } from './reflect-forms/index.ts'
 /** 能力闸门的展示文案（左树提示 / 按钮标题共用）—— 从目录透出，组件不必直接依赖 catalog。 */
 export { capabilityLabel } from './permission-catalog.ts'
 
-/** `viewId` → 该表单的 `ResourceSpec`（右侧渲染的唯一契约来源）。 */
-export { specOfViewId } from './permission-catalog.ts'
+/**
+ * `viewId` → 该表单的 `ResourceSpec`（右侧渲染的唯一契约来源）。
+ *
+ * ★ P3：真实目录优先（后端 `reflectCatalog` 下发的已提交契约），mock 作兜底。
+ */
+export function specOfViewId(viewId: string | undefined): ResourceSpec | undefined {
+    if (viewId === undefined) return undefined
+    if (REAL !== null) {
+        const spec = REAL.specs.get(viewId)
+        if (spec !== undefined) return spec
+    }
+    return mockSpecOfViewId(viewId)
+}
 
 /**
  * ★★ **表单检索** —— 「全域数映」左树过滤 与 聊天输入框 `#` 检索**共用的唯一方法**。
@@ -112,6 +129,93 @@ export const REFLECT_COUNTS = {
     businesses: TREE_COUNTS.views,
 } as const
 
+/* ────────────────────────────────────────────── 真实目录（P3：本次会话新增） */
+
+/**
+ * ★★ **真实目录覆盖层** —— 后端 `reflectCatalog` 有成数据时，整页改吃真表，mock 退为兜底。
+ *
+ * 真源（后端 `backend/src/openapi-forge/reflect-catalog.ts`）：
+ *   `dasep_business_system`（系统）→ 契约行 `module_scope`（模块）→ 已提交契约编译的
+ *   `ResourceSpec`（表单）。前端这里**只做 `buildReflectTree()` + `evalAssets()`**，
+ *   与 mock 走同一条派生链 —— 树仍然只有一份。
+ *
+ * 为什么放模块级变量而不是 React state：`findView()` / `specOfViewId()` / `formRefs()` 这些
+ * 纯函数被页面、聊天 `#` 弹层、引用卡多处调用，签名不能变成 async。加载完成后整页重渲染一次即可。
+ */
+interface ReflectCatalogDto {
+    revision: string
+    connectors: ConnectorDescriptor[]
+    views: ViewDescriptor[]
+    assets: AuthorizationEntry[]
+    specs: ResourceSpec[]
+}
+
+interface RealCatalog {
+    tree: ReflectTreeDto
+    counts: { systems: number; modules: number; businesses: number }
+    views: readonly ViewDescriptor[]
+    evaled: ReturnType<typeof evalAssets>
+    /** `viewId` → 契约（后端已把 `spec.id` 对齐成 viewId） */
+    specs: Map<string, ResourceSpec>
+}
+
+/** 与 backend BUSINESS_METHODS 同源（模块内约定，不跨包共享）。 */
+const REFLECT_CATALOG_RPC = 'dasep-business/business/reflectCatalog'
+
+let REAL: RealCatalog | null = null
+
+/** 当前是否吃的是真实目录（false = mock 兜底）。 */
+export function hasRealCatalog(): boolean {
+    return REAL !== null
+}
+
+/**
+ * 拉真实目录并切换（返回是否切换成真实数据）。
+ *
+ * - 后端空目录（没登记系统 / 没有 committed 契约）→ 保持 mock，页面照旧有东西看；
+ * - RPC 失败（模块未装配等）→ 同样回落 mock，不白屏。
+ */
+export async function loadRealCatalog(): Promise<boolean> {
+    try {
+        const res = await createDshRpc().call<ReflectCatalogDto>(REFLECT_CATALOG_RPC)
+        const views = res?.views ?? []
+        if (views.length === 0) {
+            REAL = null
+            return false
+        }
+        const assets = res.assets ?? []
+        const input: ReflectTreeInput = {
+            connectors: res.connectors ?? [],
+            views,
+            assets,
+            revision: res.revision ?? 'rev-local',
+        }
+        const tree = buildReflectTree(input)
+        const counts = countTree(tree)
+        REAL = {
+            tree,
+            counts: { systems: counts.systems, modules: counts.modules, businesses: counts.views },
+            views,
+            evaled: evalAssets(assets),
+            specs: new Map((res.specs ?? []).map((spec) => [spec.id, spec])),
+        }
+        return true
+    } catch {
+        REAL = null
+        return false
+    }
+}
+
+/** 左树数据源：真实目录优先，否则 mock。 */
+export function reflectSystems(): readonly ReflectSystemNode[] {
+    return REAL?.tree.systems ?? REFLECT_SYSTEMS
+}
+
+/** 头部卡片计数：真实目录优先，否则 mock。 */
+export function reflectCounts(): { systems: number; modules: number; businesses: number } {
+    return REAL?.counts ?? REFLECT_COUNTS
+}
+
 /** 数据范围的人话（页面顶栏提示用）。★ 本地文案，**不属于契约**。 */
 export function scopeLabel(scope: DataScope | undefined): string | undefined {
     if (scope === undefined) return undefined
@@ -133,7 +237,7 @@ export function scopeLabel(scope: DataScope | undefined): string | undefined {
  * 直接复用 common 的 `locateView()`，页面不必自己遍历树。
  */
 export function findView(viewId: string | undefined): LocatedView | undefined {
-    return locateView(REFLECT_TREE, viewId)
+    return locateView(REAL?.tree ?? REFLECT_TREE, viewId)
 }
 
 /** 当前选区标题（右侧顶部长条）。 */
@@ -158,7 +262,7 @@ export function viewIdOfRef(ref: {
     readonly form?: string
     readonly businessId?: string
 }): string | undefined {
-    for (const sys of REFLECT_SYSTEMS) {
+    for (const sys of reflectSystems()) {
         if (ref.system !== undefined && sys.connectorId !== ref.system) continue
         const leaves: { leaf: ReflectViewNode; moduleId: string | undefined }[] = [
             ...sys.modules.flatMap((mod) => mod.views.map((leaf) => ({ leaf, moduleId: mod.moduleId }))),
@@ -167,6 +271,11 @@ export function viewIdOfRef(ref: {
         ]
         for (const { leaf, moduleId } of leaves) {
             if (ref.module !== undefined && ref.module !== '' && (moduleId ?? '') !== ref.module) continue
+            // ★ 真实目录：`#` 引用写出去的 `form` 就是 viewId（没有 mock 的 businessId 一层）
+            if (REAL !== null) {
+                if (ref.form !== undefined && leaf.viewId !== ref.form) continue
+                return leaf.viewId
+            }
             const businessId = businessOfViewId(leaf.viewId)
             if (ref.businessId !== undefined && businessId !== ref.businessId) continue
             if (ref.form !== undefined) {
@@ -192,8 +301,28 @@ export function reflectFormOf(viewId: string | undefined): RfFormFixture | undef
     return viewId === undefined ? undefined : fixtureOfBusiness(businessOfViewId(viewId))
 }
 
+/**
+ * ★ 真实目录的表单件（P3）：契约来自 `reflectCatalog` 的 `specs`，本件只提供「空首帧 + 默认布局」，
+ * 行数据由 `reflectQuery` 拉（见 `ReflectFormView` 的取数分支）。
+ *
+ * mock 有 fixture 时优先用 mock 那份（`ReflectMain` 的 `reflectFormOf() ?? realFormOf()`）——
+ * 接真表后 mock 仍然只在「后端空目录」时出现，两者不会同时在树上。
+ */
+export function realFormOf(viewId: string | undefined): RfFormFixture | undefined {
+    if (viewId === undefined || REAL === null || !REAL.specs.has(viewId)) return undefined
+    return {
+        businessId: viewId,
+        // 真实契约在 `specs` 里（`specOfViewId` 取），fixture.openapi 不参与编译
+        openapi: {} as RfFormFixture['openapi'],
+        // 全默认布局：列 / 搜索 / 表单都由 `compose()` 按契约自动出
+        layout: {},
+        rows: [],
+    }
+}
+
 /** 某张表单的授权读面（右侧渲染按钮 / 字段策略用）—— 与左树同源同版。 */
 export function businessAccess(viewId: string | undefined): ViewAccess {
+    if (REAL !== null) return viewAccess(viewId ?? '', REAL.views, REAL.evaled)
     return viewAccess(viewId ?? '', VIEWS, EVALUATED)
 }
 
@@ -220,6 +349,27 @@ export interface ReflectFormRef {
 
 /** 全部可引用的表单（按树的显示顺序）。 */
 export function formRefs(): readonly ReflectFormRef[] {
+    // ★ 真实目录：`form` 直接写 viewId（后端 `reflectQuery` 就按它找回契约），与 mock 分支各自自洽
+    if (REAL !== null) {
+        const out: ReflectFormRef[] = []
+        const pushReal = (view: ReflectViewNode, sys: ReflectSystemNode, moduleId?: string): void => {
+            out.push({
+                title: view.title,
+                sourceLabel: `全域数映·${sys.instanceName}·${view.title}`,
+                data: {
+                    system: sys.connectorId,
+                    kind: 'mcp',
+                    ...(moduleId === undefined ? {} : { module: moduleId }),
+                    form: view.viewId,
+                },
+            })
+        }
+        for (const system of reflectSystems()) {
+            for (const mod of system.modules) for (const view of mod.views) pushReal(view, system, mod.moduleId)
+            for (const view of system.views ?? []) pushReal(view, system)
+        }
+        return out
+    }
     const out: ReflectFormRef[] = []
     const push = (view: ReflectViewNode, systemDisplay: string): void => {
         const businessId = businessOfViewId(view.viewId)

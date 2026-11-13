@@ -22,36 +22,40 @@ export default defineBundle({
       load: () => import('./workspaces/overview'),
     })
     // `#` 弹窗候选源：由本模块注入（壳合并多源）。searchViews 检索左树（=授权投影），
-    // formRefs 供 `#表单名` 引用编解码 —— 与桌面原 data/reflect.ts 同源，随模块归位。
+    // formRefs 供 `#表单名` 引用编解码 —— 树真源见 `data/reflect.ts`（真实目录优先，
+    // 后端空目录时回落 mock；加载由 ReflectPage 挂载时的 loadRealCatalog() 完成）。
     ctx.registerRefSource({
       id: 'dasep.business.reflect',
       label: '全域数映',
       load: () =>
         import('./workspaces/overview/data/reflect.ts').then((mod) => ({
-          search: (keyword: string) => mod.searchViews(mod.REFLECT_SYSTEMS, keyword),
+          search: (keyword: string) => mod.searchViews(mod.reflectSystems(), keyword),
           formRefs: () => mod.formRefs(),
         })),
     })
     // 首页桌面块：审批中心。任何模块都能注册 HomeBlock，壳按注册顺序（order 升序）纵向渲染。
-    ctx.registerHomeBlock({
-      id: 'biz.approval-center',
-      module: 'business',
-      order: 1,
-      load: () => import('./blocks/approval-center/approval-center'),
-    })
+    // ctx.registerHomeBlock({
+    //   id: 'biz.approval-center',
+    //   module: 'business',
+    //   order: 1,
+    //   load: () => import('./blocks/approval-center/approval-center'),
+    // })
     // 以下 5 个为「建设中」空占位 workspace（各自独立文件，逻辑后续实现）。
-    ctx.registerWorkspace({ id: 'biz.approval',     caption: '业务审批',     module: 'business', icon: 'filecheck', load: () => import('./workspaces/approval') })
-    ctx.registerWorkspace({ id: 'biz.form-assist',  caption: '业务辅助填报', module: 'business', icon: 'filetext',  load: () => import('./workspaces/form-assist') })
-    ctx.registerWorkspace({ id: 'biz.risk-control', caption: '交叉风控',     module: 'business', icon: 'shield',    load: () => import('./workspaces/risk-control') })
-    ctx.registerWorkspace({ id: 'biz.pre-audit',    caption: '单据预审',     module: 'business', icon: 'eye',       load: () => import('./workspaces/pre-audit') })
-    ctx.registerWorkspace({ id: 'biz.process',      caption: '流程治理',     module: 'business', icon: 'merge',     load: () => import('./workspaces/process') })
-    // 设置弹窗「业务审批」页：由本模块经 registerSetting 贡献（壳不再内置写死）。
+    // ctx.registerWorkspace({ id: 'biz.approval',     caption: '业务审批',     module: 'business', icon: 'filecheck', load: () => import('./workspaces/approval') })
+    // ctx.registerWorkspace({ id: 'biz.form-assist',  caption: '业务辅助填报', module: 'business', icon: 'filetext',  load: () => import('./workspaces/form-assist') })
+    // ctx.registerWorkspace({ id: 'biz.risk-control', caption: '交叉风控',     module: 'business', icon: 'shield',    load: () => import('./workspaces/risk-control') })
+    // ctx.registerWorkspace({ id: 'biz.pre-audit',    caption: '单据预审',     module: 'business', icon: 'eye',       load: () => import('./workspaces/pre-audit') })
+    // ctx.registerWorkspace({ id: 'biz.process',      caption: '流程治理',     module: 'business', icon: 'merge',     load: () => import('./workspaces/process') })
+    // 设置页「业务系统」：一级菜单 + 页内二级导航（业务审批 / 契约生成）。
+    // 两项同属「系统 → 契约 → 可用工具 → 审批闭环」一件事，平铺两个一级项会让设置菜单
+    // 散落同一主题的两页，故收成一层（结构同壳的「系统管理」页）。
+    // 随模块启停：dasep-business 不注入 → 本页连同 openapi-forge 的 10 个工具一起消失。
     ctx.registerSetting({
-      id: 'approval',
-      label: '业务审批',
-      subtitle: '业务审批 · 待我审批与我发起的审批',
-      icon: 'bell',
-      load: () => import('./workspaces/approval/settings'),
+      id: 'business-system',
+      label: '业务系统',
+      subtitle: '业务系统 · 已接入系统、业务审批与契约生成',
+      icon: 'layers',
+      load: () => import('./workspaces/business-system/BusinessSystemSettings'),
     })
   },
 })

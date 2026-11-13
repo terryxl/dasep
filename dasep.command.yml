@@ -3,12 +3,17 @@
 # 排除项 name 规范：直接用命令/技能的**原始名**（不加任何前缀）——
 #   内置办公技能 = 技能 SKILL.md 的 `name`：doc-summary / doc-write / docx / pdf-tool
 #       / xlsx-analyze / ppt-maker / meeting-minutes / kb-qa / office-translate
-#   可选技能（可插拔）= openapi-forge（`/openapi`，契约生产端）
+#   模块技能 = dasep-modules/<module>/skills/<skill>/SKILL.md 的 `name`（如 openapi-forge）
 #   vendor 命令（DSH 官方）= 命令名：permission / plan / compact / goal / feedback
 # 出现在此 → 该项不显示（不加载）。
-# ⚠️ openapi-forge 的特殊性：它同时决定**工具是否上 wire** —— 被排除后
-#    openapi_probe_source / openapi_record_start 等 6 个工具不再注册，
-#    不是「隐藏了按钮但模型还能调」。
+#
+# 模块技能的显示前提（两条都要满足）：
+#   ① 该模块已在 dasep.modules.yml 中注入（如 `- id: dasep.business`，注释掉即模块不存在）；
+#   ② 它的技能名**没有**出现在本文件的 excludes 里。
+# ⚠️ openapi-forge 的特殊性：排除后不止 `/openapi` 从菜单消失，它那批模块工具
+#    （openapi_probe_source … openapi_remove_local_connector）也不再注册 —— 注册侧用
+#    「本会话是否引用了该技能」作准入谓词，技能不被引用则工具恒不可见，不是
+#    「隐藏了按钮但模型还能调」。
 # 模块注入的命令（如 video-hub 的 /视频下载 /视频信息 /视频摘要，pluginId 非内置）不受本文件控制。
 excludes:
   # - doc-summary
@@ -26,4 +31,4 @@ excludes:
   - goal
   - feedback
   # - dasep-employee-team-builder
-  # - openapi-forge   # 去掉注释 → /openapi 从菜单消失，且 6 个工具不再注册（技能可插拔）
+  # - openapi-forge   # 去掉注释 → /openapi 与 10 个契约工具一起下线（模块技能，前提见上）

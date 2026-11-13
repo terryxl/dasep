@@ -385,3 +385,27 @@ export function useModelCatalog(active = true): UseModelCatalog {
     applyError,
   }
 }
+
+/** 投影层记录的模型选择最小面（`TurnModel` 同形，避免循环依赖投影模块）。 */
+interface TurnModelRef {
+  readonly provider: string
+  readonly model: string
+}
+
+/**
+ * 把「provider + 模型 id」映射成目录里的**显示名**（如 `doubao:0` → 「豆包·快速」）。
+ *
+ * 为什么需要：执行块徽标（`TurnProjection.model`）来自 `request/header` 事件，
+ * 只有裸 id（"0" / "doubao-seed-1-6" 这种），直接上屏用户看不懂（2026-11-13 用户实报
+ * 「历史回复显示 0 不显示中文名字」）。目录（`session/modelCatalog`）里才有显示名。
+ *
+ * 找不到（目录未加载 / 模型已下架）时回退裸 id —— 宁可显示 "0" 也不显示空。
+ */
+export function useModelDisplayName(): (sel: TurnModelRef | null | undefined) => string | null {
+  const { rows } = useModelCatalog(true)
+  return useCallback((sel) => {
+    if (!sel || sel.provider === '' || sel.model === '') return null
+    const row = rows.find((r) => r.provider === sel.provider && r.model.id === sel.model)
+    return row?.model.name ?? sel.model
+  }, [rows])
+}

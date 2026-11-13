@@ -14,8 +14,10 @@
  * 内容型技能（summary/write/translate/minutes）需要调模型。DSH 调工具 execute 时只传
  * `{ signal, callId, name, arguments }`，工具拿不到 ctx —— 故这里在 apply 时用
  * `ctx.get('llm')` 解析 llm 服务（递进读法同 dasep-meta）并 `configureLlm` 配置默认模型。
- * 默认 provider/model 解析优先级：env（DASEP_OFFICE_LLM_PROVIDER/_MODEL）→ DSH config
- * 最佳努力 → 留空（工具调用时抛清晰错误，技能层可在参数显式传 provider/model）。
+ * 默认 provider/model 解析优先级（2026-11-13）：DSH `agentDefaultModel` 服务（动态真源）
+ * → config 最佳努力 → env 启动快照兜底。每次 generateText 都重新解析，设置页改主模型即时生效。
+ * 数字员工侧的后台调用还会按「员工设置 > 主模型」显式传 provider/model，优先级高于这里的默认。
+ * 全都解析不到时留空（工具调用时抛清晰错误，技能层可在参数显式传 provider/model）。
  *
  * ## 契约（不引 vendor 类型）
  * 对齐 dasep-connector-core/tool-bridge 与 DSH core/tools register 校验：工具必带
@@ -26,6 +28,9 @@ import { officeTools, officeToolGroups } from '../tools/office/index.ts'
 import type { OfficeToolDefinition } from '../tools/office/index.ts'
 import { skillToolWhen } from './dasep-skill-pack-index.ts'
 import { configureLlm, llmReady, type LlmStreamCall } from '../tools/office/llm.ts'
+// 2026-11-13：把「设置 · 模型与智能」主模型注册给数字员工模块，供员工未设模型时回落。
+// 与 registerDistillLlm 同款 globalThis symbol，跨「源码实例 / 编译产物实例」共享。
+import { registerGlobalDefaultModelResolver } from '../../dasep-modules/dasep-employee/backend/src/domain/employee-model.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -179,11 +184,17 @@ function probeDefaultModel(config: unknown): { provider: string; model: string }
   return { provider: '', model: '' }
 }
 
-/** 解析默认 provider/model：env 覆盖 → DSH `agentDefaultModel` 服务 → config 最佳努力 → 留空。 */
+/**
+ * 解析默认 provider/model（2026-11-13 调整优先级）：
+ *   DSH `agentDefaultModel` 服务（动态真源）→ config 最佳努力 → env 启动快照 → 留空。
+ *
+ * env 由 dev-all 在启动时注入（当时为绕开「装配期服务未就绪」），过去排在第一位，
+ * 结果把设置页运行时改的主模型**永久挡住**了：后台链路永远打启动那一刻的模型。
+ * 现在服务优先、env 只作服务尚未 provide 时的兜底，两者在稳态下取值一致。
+ */
 function resolveDefaultModel(ctx: PluginContext): { provider: string; model: string } {
   const envProvider = process.env.DASEP_OFFICE_LLM_PROVIDER ?? ''
   const envModel = process.env.DASEP_OFFICE_LLM_MODEL ?? ''
-  if (envProvider !== '' && envModel !== '') return { provider: envProvider, model: envModel }
   // 2026-11-09 实跑：DSH 官方服务 `agentDefaultModel`（`@deepseek-ai/dsh-agent-default-model`
   // 在 `super(ownerContext, 'agentDefaultModel')` 注册），`currentSelection()` 直接返回
   // {provider, model}，正是 `settings/describe` 里 ns=agent-default-model 的 value。
@@ -214,7 +225,10 @@ function resolveDefaultModel(ctx: PluginContext): { provider: string; model: str
   } catch {
     config = undefined
   }
-  return probeDefaultModel(config)
+  const probed = probeDefaultModel(config)
+  if (probed.provider !== '' && probed.model !== '') return probed
+  // 服务与 config 都读不到（装配早期 / 服务未 provide）→ 用 dev-all 注入的启动快照兜底。
+  return { provider: envProvider, model: envModel }
 }
 
 /** 把全部 office 工具注册进 ctx.tools；registry 缺失时安全 no-op。 */
@@ -271,13 +285,25 @@ export function apply(ctx?: PluginContext): void {
     if (llm === undefined) return false
     wiredLlm = llm
     const { provider, model } = resolveDefaultModel(scope)
+    /**
+     * 2026-11-13：主模型动态解析器。`resolveDefaultModel` 优先读 DSH
+     * `agentDefaultModel.currentSelection()`（设置页「模型与智能」改主模型即时生效），
+     * 不再让 apply 时的快照把后台链路锁死在启动那刻的模型上。
+     * 同一份解析器注册给数字员工模块：员工没设置模型时，其会话装配与后台任务都回落到这里。
+     */
+    const defaultModelRef = (): { provider: string; model: string } | null => {
+      const r = resolveDefaultModel(scope)
+      return r.provider !== '' && r.model !== '' ? r : null
+    }
     // ⚠️ 必须包一层箭头：DSH `LlmRuntime.stream` 内部走 `this.streamWithRegistration`，
     //    直接把方法解绑挂到 call 上会丢 this，调用时必崩。
     configureLlm({
       call: { stream: (options) => llm.stream(options) },
       defaultProvider: provider,
       defaultModel: model,
+      defaultModelRef,
     })
+    registerGlobalDefaultModelResolver(defaultModelRef)
     log().info('office tools: 已注入 LLM 服务' + (provider ? `（默认模型 ${provider}/${model}）` : '（未解析到默认模型，内容型工具需参数显式传 provider/model）'), {
       where: `${WHERE.file}#apply`,
     })

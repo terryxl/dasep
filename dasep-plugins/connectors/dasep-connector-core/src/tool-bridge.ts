@@ -96,13 +96,22 @@ export interface ConnectorAction {
   disableRetry?: boolean
   /** 并发安全分类器（vendor `isConcurrencySafe` 同语义；返回 true 视为无副作用）。 */
   isConcurrencySafe?: (args: unknown) => boolean
+  /**
+   * ★ **每轮准入谓词**（2026-11-13 用户铁律：「技能/引用类工具严禁默认上 wire」）。
+   *
+   * 透传给 DSH `ctx.tools.register(def, { when })` —— resolve 阶段每轮实时调用，
+   * 返回 false 则本回合模型不可见（不进 wire）。引用类工具（如业务表四工具）必须挂：
+   * 本轮未引用对应来源（全域数映表单 `<mcp>` 块）时一律 false。
+   * 缺省 = 不传 when（始终 admitted）——仅限真正的平台常驻工具。
+   */
+  when?: (context: { agent?: unknown }) => boolean
   /** 真实执行体（args 已按 `parameters` 解析；exec 含 `callId` / `signal` / `agent`）。 */
   execute(args: unknown, exec: ToolExecLike): Promise<unknown>
 }
 
 /** 结构化 DSH 工具注册表（ctx.tools 的最小面）。 */
 interface ConnectorToolRegistry {
-  register(tool: ConnectorToolDefinition): void
+  register(tool: ConnectorToolDefinition, options?: { when?: (context: { agent?: unknown }) => boolean }): void
 }
 
 /** 结构化 ToolDefinition（DSH 接收的最小面，不引 vendor 类型）。 */
@@ -193,7 +202,11 @@ export function registerConnectorTools(
       ...(action.isConcurrencySafe !== undefined ? { isConcurrencySafe: action.isConcurrencySafe } : {}),
     }
     // 结构化转接：DSH 运行时接受此形状（name/description/parameters/output/execute/timeoutMs）。
-    registry.register(def as unknown as ConnectorToolDefinition)
+    // action.when 存在 ⇒ 透传 `{ when }`（DSH resolve 每轮实时准入；2026-11-13 用户铁律）。
+    registry.register(
+      def as unknown as ConnectorToolDefinition,
+      action.when !== undefined ? { when: action.when } : undefined,
+    )
     registered += 1
   }
 

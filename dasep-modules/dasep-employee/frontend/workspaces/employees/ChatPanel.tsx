@@ -67,6 +67,7 @@ import { parseEmployeeModuleSettings, classifyIntent, GREETING_REPLY } from '@do
 import type { EmployeeDetail, TeamDraft, TeamProvisionResult } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import { TeamDraftCard } from './TeamDraftCard'
+import { useDmJobTurns } from './useDmJobTurns'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { useEmployeeComposerDraft } from './composerDraft'
 import { ChatComposer } from './ChatComposer'
@@ -90,6 +91,27 @@ const LEAD_CHAT_PLACEHOLDER =
   '我可以帮你创建员工与团队，也能给员工派活儿…（可拖文件到这里，或点右侧回形针上传）'
 
 /**
+ * 结果卡「确认创建」阶段的异常归一化（2026-11-13）。
+ * 与后端 domain/dm-jobs/errors.ts 同口径：能识别的错误给明确描述（发生了什么 + 下一步），
+ * 其余一律给通用描述；原始异常只在卡片内展示，不进管家气泡，也不把技术黑话糊给用户。
+ * 草案生成阶段的异常已由后台任务框架归一化，这里只管「点确认之后」这一段。
+ */
+const PROVISION_GENERIC_ERROR = '创建团队失败，遇到未预期的错误。请稍后重试；若反复失败，请查看日志或检查数字员工模块配置。'
+const PROVISION_KNOWN_ERRORS: ReadonlyArray<{ test: RegExp; message: string }> = [
+  { test: /内置管家尚未装配|请重启后再试/, message: '内置管家还没装配好，暂时无法创建团队。请重启应用后再试。' },
+  { test: /名称.*(重复|已存在)|already exists|UNIQUE constraint/i, message: '团队或员工名称与现有的重复了。请在卡片里改一个团队名，再点确认创建。' },
+  { test: /权限|permission|denied|danger-full-access/i, message: '当前权限不足以创建团队或写入数据。请检查「设置 · 权限」的档位后重试。' },
+  { test: /校验|不合格|草案.*过期|缺少团队|缺少员工/i, message: '这份草案没能通过服务端校验。请重新发送一次业务描述，生成一份新草案再确认。' },
+  { test: /数据库|database|sqlite|SQLITE_/i, message: '写入数据时出错，团队没有建成。请稍后重试；若反复失败请检查本地数据目录是否可写。' },
+]
+function normalizeProvisionError(raw: string): string {
+  for (const rule of PROVISION_KNOWN_ERRORS) {
+    if (rule.test.test(raw)) return `创建团队失败：${rule.message}`
+  }
+  return PROVISION_GENERIC_ERROR
+}
+
+/**
  * 桌面配置桥（读 config.yml 的 employeeModule.chat.followupMode，见 sendMessage）。
  * 模块级单例，与壳侧 store 的 createRpcClient() 同一条桥。
  */
@@ -110,17 +132,6 @@ const TASK_PLAN_TOOL = 'task_assign'
  * 正则带 g，复用前必须把 lastIndex 归零（否则第二次调用会从上次位置继续扫）。
  */
 const TASK_ID_IN_RESULT = /taskId\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi
-
-/**
- * 单聊「零模型」一轮（问候类本地回执）：user 原话 + 本地应答 + 时间。
- * 与后端 `dasep_dm_reply` 行同形（id 用后端行 id），渲染时按 at 与 DSH 消息交错插入。
- */
-interface ZeroModelReply {
-  id: string
-  userText: string
-  replyText: string
-  at: number
-}
 
 function extractAssignedTaskIds(resultText: string): string[] {
   if (resultText === '') return []
@@ -478,26 +489,17 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   }, [planBatches, planTasks, empNameById, teamNameById])
 
   /**
-   * 问候类（零模型）的本地回执：命中 `classifyIntent` 的 greeting 时不走 `chat.submit`（不烧模型），
-   * 直接渲染「用户消息 + 通用回复」两条气泡。
-   *
-   * ⚠️ 2026-11-12 修复（用户口径「切走再回来这轮就没了」）：这类轮次 **DSH 里没有事件**
-   * （没提交 session/prompt），单聊渲染又完全由 DSH 事件流驱动 —— 只放本地 state，组件一重挂载
-   * 就清空。现在改成 **落库 + 读回**：写走 `rpc.dmReplyAppend`（员工维度 dasep_dm_reply），
-   * 挂载时 `rpc.dmReplyList` 取回，再按 created_at 与 DSH 消息交错插回消息流（见 messageList）。
+   * 2026-11-13：所有「不进 DSH 事件流」的本地轮次统一交给 `useDmJobTurns` 管理。
+   * 真源是后端 `dasep_dm_reply`：问候类即时回执、一句话建团队的后台任务（pending → done/failed）
+   * 都落库；切页/刷新/换设备回来读回，管家回复（含明确/通用报错）与结果卡都还在。
+   * 原来这里放着 `zeroModelReplies` / `teamEcho`（瞬态，切走即丢）与 `teamDraftBusy`，已全部移除。
    * 声明置于 messageList 之前，供下面的 useMemo 依赖引用。
    */
-  const [zeroModelReplies, setZeroModelReplies] = useState<ZeroModelReply[]>([])
-  /**
-   * 一句话建团队的草案生成过程提示：纯瞬态（下一步会被替换、草案确认卡才是结果），**不入库** ——
-   * 把「正在生成…」这类过程话术写进历史会误导（且同一轮会出现两条互相覆盖的回执）。
-   */
-  const [teamEcho, setTeamEcho] = useState<{ user: string; reply: string; at: number } | null>(null)
-  /** 2026-11-09：一句话建团队的草案确认卡。未点「确认创建」之前不写任何库。 */
-  const [teamDraft, setTeamDraft] = useState<TeamDraft | null>(null)
-  /** 触发草案的原始业务描述：点「再改改」时放回输入框。 */
-  const [teamDraftOrigin, setTeamDraftOrigin] = useState('')
-  const [teamDraftBusy, setTeamDraftBusy] = useState(false)
+  const dm = useDmJobTurns(rpc, employeeId, taskId)
+  /** 待确认的团队草案：从库里 done 且未消费的任务行恢复，不再是组件内瞬态 state。 */
+  const teamDraft = dm.restoredDraft === null ? null : (dm.restoredDraft.draft as TeamDraft)
+  const teamDraftOrigin = dm.restoredDraft?.userText ?? ''
+  const teamDraftJobId = dm.restoredDraft?.jobId ?? null
 
   /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
   const messageList = useMemo(() => {
@@ -516,18 +518,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           }
           return m
         })
-    // 零模型本地回执（问候类）：按时间插进真实消息流 —— 切页/刷新后加载回来的也在其中。
-    // 卡片/工具事件都挂在 DSH 消息上，这里只补「user 原话 + 本地应答」两条，不参与 mockUi 装配。
-    // reasoning / attachments 按 ChatMessage 的必填位给空值（本地回执没有思考过程、也不带文件）。
+    // 本地轮次（问候回执 / 后台任务）：全部来自后端 dasep_dm_reply，切页/刷新回来也在其中。
+    // 后台任务失败时 r.replyText 就是给真人看的明确/通用报错，直接作为管家气泡渲染 ——
+    // 报错绝不只落在卡片或日志里。卡片/工具事件挂在 DSH 消息上，这里只补 user + ai 两条。
     const echoes: ChatMessage[] = []
-    for (const r of zeroModelReplies) {
+    for (const r of dm.turns) {
       echoes.push({ id: `zm-${r.id}-u`, messageId: null, role: 'user' as const, text: r.userText, reasoning: null, at: new Date(r.at), seq: null, attachments: [] })
       echoes.push({ id: `zm-${r.id}-a`, messageId: null, role: 'ai' as const, text: r.replyText, reasoning: null, at: new Date(r.at + 1), seq: null, attachments: [] })
-    }
-    // 团队草案的瞬态提示（不入库）：只在本次会话内可见，结束后被草案卡 / 下一次回执顶掉。
-    if (teamEcho !== null) {
-      echoes.push({ id: 'team-echo-u', messageId: null, role: 'user' as const, text: teamEcho.user, reasoning: null, at: new Date(teamEcho.at), seq: null, attachments: [] })
-      echoes.push({ id: 'team-echo-a', messageId: null, role: 'ai' as const, text: teamEcho.reply, reasoning: null, at: new Date(teamEcho.at + 1), seq: null, attachments: [] })
     }
     if (echoes.length === 0) return base
     const merged = [...base]
@@ -544,7 +541,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       merged.splice(insertAt, 0, userRow, aiRow)
     }
     return merged
-  }, [chat.messages, mockUiByAiSeq, planHtmlBySeq, zeroModelReplies, teamEcho])
+  }, [chat.messages, mockUiByAiSeq, planHtmlBySeq, dm.turns])
 
   /**
    * 「复制元数据」的本次模型请求摘要（2026-11-08）：单聊直接从 DSH 会话事件流里
@@ -574,8 +571,8 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     let alive = true
     setChatError(null)
     setChatSession(null)
-    setZeroModelReplies([])
-    setTeamEcho(null)
+    // 本地轮次 / 后台任务的历史由 useDmJobTurns 自己读回（后端 dasep_dm_reply 为真源），
+    // 这里**不清空**：切页回来必须接着显示，且不能干扰仍在 DSH 后台跑的任务。
     // S37：任务模式开「每任务独立会话」（子键 = taskId），与单聊主线隔离。
     const open$ = taskId !== undefined
       ? rpc.taskChatOpen(employeeId, taskId)
@@ -586,27 +583,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         setChatSession(session)
       })
       .catch((err) => { if (alive) setChatError(err instanceof Error ? err.message : String(err)) })
-    return () => { alive = false }
-  }, [employeeId, rpc, taskId])
-
-  /**
-   * 读回「零模型本地回执」历史（2026-11-12）。
-   *
-   * 问候类轮次没有提交 session/prompt，DSH 事件流里没有它们，历史只能从 `dasep_dm_reply` 取；
-   * 与会话打开**并行**、互不依赖（会话重建或打开失败都不影响历史回显）。失败只记日志不挡聊天。
-   */
-  useEffect(() => {
-    let alive = true
-    const chatKind: 'dm' | 'task' = taskId !== undefined ? 'task' : 'dm'
-    rpc
-      .dmReplyList(employeeId, { chatKind, taskId: taskId ?? '' })
-      .then((rows) => {
-        if (!alive) return
-        setZeroModelReplies(rows.map((r) => ({ id: r.id, userText: r.userText, replyText: r.replyText, at: r.createdAt })))
-      })
-      .catch((err) => {
-        logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'dmReplyList' }, err)
-      })
     return () => { alive = false }
   }, [employeeId, rpc, taskId])
 
@@ -713,63 +689,27 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const sendMessage = async (explicit?: string) => {
     const text = explicit ?? draft
     /**
-     * 2026-11-09：建团队意图在**本地**拦截，不投喂 DSH 员工会话。
-     * 两个原因：① 它不需要模型回复；②「帮我创建一个团队」含动词，后端会判成 task
-     * 先落一条 dasep_task 再派给管家。这里只调 teamDraft 生成草案（零写库），
-     * 确认卡点「确认创建」才是唯一写库入口。
+     * 2026-11-13：建团队意图仍是**本地**拦截（不投喂 DSH 员工会话、不改任务板），
+     * 但不再是「await 一次 RPC + 瞬态 state」——改成提交一个本地后台任务：
+     *   - dmJobStart 立刻落一条 pending 轮次（用户原话 + 「正在按你的业务生成团队方案…」）并返回；
+     *   - DSH 后台跑草案生成，成功回写 done + 草案 JSON，失败回写 failed + 明确/通用报错；
+     *   - 前端切页/刷新都不影响后台执行，回来从库里读回终态并恢复确认卡。
+     * 报错一律进管家回复气泡（reply_text），不吞、不只留在日志或卡片里。
      */
     if (classifyIntent(text.trim()).intent === 'createTeam') {
-      if (teamDraftBusy) return
+      if (dm.hasPending) return
       const business = text.trim()
       setDraft('')
-      setTeamDraft(null)
-      setTeamDraftOrigin(business)
-      setTeamDraftBusy(true)
-      setTeamEcho({ user: business, reply: '正在按你的业务生成团队方案…', at: Date.now() })
-      try {
-        const next = await rpc.teamDraft(business)
-        setTeamDraft(next)
-        setTeamEcho({
-          user: business,
-          reply: '团队草案已生成，请在输入框上方过目后点「确认创建」。未确认前不会创建任何员工或团队。',
-          at: Date.now(),
-        })
-      } catch (err) {
-        setTeamEcho({
-          user: business,
-          reply: `生成团队草案失败：${err instanceof Error ? err.message : String(err)}`,
-          at: Date.now(),
-        })
-      } finally {
-        setTeamDraftBusy(false)
-      }
+      await dm.startJob({ jobKind: 'team-draft', userText: business })
       return
     }
     if (chatSession === null) return
-    /**
-     * 问候类（零模型）：不走模型，直接给通用话术 —— 但**要落一份记录**（2026-11-12）。
-     * 只渲染本地气泡的话，页面切走再回来（组件重挂载 + 只从 DSH 事件流重放）这一轮就整轮消失。
-     * 顺序：先乐观上屏（不等 RPC，点击即有反馈）→ 落库成功换成后端行 id；失败只记日志，
-     * 这一轮仍留在本次会话里可见，只是下次重挂载不再回显。
-     */
+    /** 问候类（零模型）：通用话术 + 落库，切页回来照样在（详见 useDmJobTurns）。 */
     if (classifyIntent(text.trim()).intent === 'greeting') {
-      const userText = text.trim()
-      const at = Date.now()
       setDraft('')
-      setTeamEcho(null)
-      setZeroModelReplies((prev) => [...prev, { id: `tmp-${at}`, userText, replyText: GREETING_REPLY, at }])
-      const chatKind: 'dm' | 'task' = taskId !== undefined ? 'task' : 'dm'
-      rpc
-        .dmReplyAppend({ employeeId, chatKind, taskId: taskId ?? '', intent: 'greeting', userText, replyText: GREETING_REPLY })
-        .then((row) => {
-          setZeroModelReplies((prev) => prev.map((r) => (r.id === `tmp-${at}` ? { ...r, id: row.id, at: row.createdAt } : r)))
-        })
-        .catch((err) => {
-          logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'dmReplyAppend' }, err)
-        })
+      dm.appendGreeting(text.trim(), GREETING_REPLY)
       return
     }
-    setTeamEcho(null)
     const body = composeFileRefs(attachments.fileRefs(), text.trim())
     if (body.trim() === '' && attachments.items.length === 0) return
     // 引用只在发送时并入 payload：`<quote …>` + 提示行 + 正文（与新建任务 Chat 页同一编解码器）
@@ -1019,21 +959,35 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         <TeamDraftCard
           draft={teamDraft}
           onCancel={() => {
-            setTeamDraft(null)
             setDraft(teamDraftOrigin)
-            setTeamEcho({
-              user: teamDraftOrigin,
-              reply: '已取消创建。把需求改一改再发一次就行，团队和员工都还没建。',
-              at: Date.now(),
-            })
+            // 标 consumed + 写收尾文案：确认卡消失（不再恢复），且这一轮的历史气泡留下最终答复。
+            if (teamDraftJobId !== null) {
+              void dm.updateJob(teamDraftJobId, {
+                jobStatus: 'consumed',
+                resultJson: null,
+                replyText: '已取消创建。把需求改一改再发一次就行，团队和员工都还没建。',
+              })
+            }
           }}
           onConfirmed={(result: TeamProvisionResult) => {
-            setTeamDraft(null)
-            setTeamEcho({
-              user: teamDraftOrigin,
-              reply: `团队「${result.teamName}」已创建：${result.employees.length} 名员工 + 内置管家，共 ${result.memberCount} 名成员（团队 id=${result.teamId}）。左栏列表在下次打开工作台或刷新页面后可见；群聊会话与 TEAM.md 会在首次群聊时自动生成。`,
-              at: Date.now(),
+            if (teamDraftJobId !== null) {
+              void dm.updateJob(teamDraftJobId, {
+                jobStatus: 'consumed',
+                resultJson: null,
+                replyText: `团队「${result.teamName}」已创建：${result.employees.length} 名员工 + 内置管家，共 ${result.memberCount} 名成员（团队 id=${result.teamId}）。左栏列表在下次打开工作台或刷新页面后可见；群聊会话与 TEAM.md 会在首次群聊时自动生成。`,
+              })
+            }
+          }}
+          onError={(message) => {
+            // 提交失败：保留 done + resultJson（卡片还在可重试），但把报错写进管家回复气泡。
+            // 能识别的给明确描述，其余统一兜底；原始文本只留卡片内 + 日志，绝不静默。
+            log().warn('团队草案确认创建失败', {
+              where: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx#teamDraft.onError',
+              fields: { raw: message },
             })
+            if (teamDraftJobId !== null) {
+              void dm.updateJob(teamDraftJobId, { replyText: normalizeProvisionError(message) })
+            }
           }}
         />
       )}

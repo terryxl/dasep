@@ -19,6 +19,8 @@ import { buildCoverageReport } from './coverage.ts'
 import { summarizeCorpus } from './corpus.ts'
 import { writeDraft, forgeBaseDir } from './contract.ts'
 import { getForgeConfig } from './config.ts'
+import { getForgeDb } from './connector.ts'
+import { BusinessSystemStore } from './schema.ts'
 
 const str = (description: string) => ({ type: 'string', description })
 const obj = (description: string) => ({ type: 'object', additionalProperties: true, description })
@@ -260,16 +262,20 @@ const coverageTool: ForgeToolDefinition = {
 const writeContractTool: ForgeToolDefinition = {
   name: 'openapi_write_contract',
   description:
-    '把编译后的契约写成 draft.yaml 与 contract-manifest.json（含 specHash、corpusHash、风险分布、覆盖摘要）。只写 draft，approve 必须由人工完成。',
+    '把编译后的契约写成 draft.yaml 与 contract-manifest.json（含 specHash、corpusHash、风险分布、覆盖摘要）。只写 draft，approve 必须由人工完成。写盘成功后自动把这份 draft 登记到业务系统表（dasep_business_system_openapi，status=draft），系统接入页即可看到「所属系统 + 模块 + 状态」。',
   parameters: {
     type: 'object',
-    properties: { systemId: str('系统标识'), systemName: str('可选：系统中文名，写入契约 info.title') },
+    properties: {
+      systemId: str('系统标识'),
+      systemName: str('可选：系统中文名，写入契约 info.title'),
+      moduleScope: str('可选：模块作用域（分模块多次生成时用，如 auth / crm；缺省 = default）'),
+    },
     required: ['systemId'],
   },
   output: textOutput(),
   timeoutMs: READ_TIMEOUT_MS,
   execute: async (args) => {
-    const a = args as { systemId: string; systemName?: string }
+    const a = args as { systemId: string; systemName?: string; moduleScope?: string }
     const base = forgeBaseDir(a.systemId)
     const buildPath = join(base, 'build.json')
     if (!existsSync(buildPath)) {
@@ -307,7 +313,7 @@ const writeContractTool: ForgeToolDefinition = {
       // 没跑覆盖报告就落盘：manifest 里如实写 0（交付时由 SKILL 拦）
     }
 
-    return writeDraft({
+    const result = await writeDraft({
       systemId: a.systemId,
       systemName: a.systemName,
       spec: build.spec,
@@ -315,6 +321,51 @@ const writeContractTool: ForgeToolDefinition = {
       corpusText,
       coverage,
     })
+    if (!result.ok || !result.manifest) return result
+
+    // ★ P1 挂接点：draft 落盘成功 → 自动登记到 dasep_business_system_openapi（status=draft）。
+    //   系统归属解析：id 精确命中 → systemCode 命中（forge 的 systemId 常等于业务系统编码）；
+    //   都没有则跳过登记（不替用户凭空造系统行），并在结果里如实说明。
+    const moduleScope = (a.moduleScope ?? '').trim()
+    const db = getForgeDb()
+    if (db !== null) {
+      try {
+        const store = new BusinessSystemStore(db)
+        let systemId: string | null = null
+        if ((await store.getSystem(a.systemId)) !== null) {
+          systemId = a.systemId
+        } else {
+          const byCode = (await store.listSystems()).find((r) => r.system_code === a.systemId)
+          if (byCode !== undefined) systemId = byCode.id
+        }
+        if (systemId !== null) {
+          await store.recordDraftOpenApi({
+            systemId,
+            moduleScope,
+            version: result.manifest.version,
+            draftPath: result.dir !== undefined ? join(result.dir, 'draft.yaml') : '',
+            specHash: result.manifest.specHash,
+            endpoints: countOperations(build.spec),
+            coverageRatio: coverage?.ratio ?? 0,
+            coverageGaps: coverage?.gaps ?? 0,
+          })
+          return { ...result, recorded: true, recordedSystemId: systemId, moduleScope }
+        }
+        return {
+          ...result,
+          recorded: false,
+          recordNote: `未找到 id 或编码为「${a.systemId}」的业务系统，draft 未登记（请先在 设置→业务系统→系统接入 登记系统，再重跑 openapi_write_contract）`,
+        }
+      } catch (err) {
+        // 登记失败不吞契约本身：draft 已落盘，仅提示
+        return {
+          ...result,
+          recorded: false,
+          recordNote: `draft 已落盘但登记业务系统表失败：${err instanceof Error ? err.message : String(err)}`,
+        }
+      }
+    }
+    return { ...result, recorded: false, recordNote: '业务库未注入（模块 backend 未完成 apply），draft 未登记' }
   },
 }
 

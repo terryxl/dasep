@@ -497,8 +497,15 @@ export const DM_REPLY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_dm_reply (
     task_id     TEXT,                                      -- chat_kind='task' 时的任务子键（否则 NULL）
     intent      TEXT    NOT NULL,                          -- 命中的意图（greeting / createTeam / …）
     user_text   TEXT    NOT NULL,                          -- 真人原话
-    reply_text  TEXT    NOT NULL,                          -- 本地应答正文（零模型产出）
+    reply_text  TEXT    NOT NULL,                          -- 本地应答正文（含后台任务报错，直接进管家气泡）
     created_at  INTEGER NOT NULL,                          -- 毫秒
+    -- 2026-11-13：本地轮次升级为通用后台任务。默认值让历史行（问候类即时回执）天然是 done，
+    -- 不需要数据迁移；新任务由 dm-jobs/runner 落 pending，DSH 后台跑完回写 done/failed。
+    job_kind    TEXT    NOT NULL DEFAULT '',               -- 任务类型（team-draft / …）；空 = 无后台任务的即时回执
+    job_status  TEXT    NOT NULL DEFAULT 'done',           -- pending / done / failed / consumed
+    result_json TEXT,                                      -- 成功结果 JSON（前端据此恢复草案确认卡等结果 UI）
+    error_detail TEXT,                                     -- 原始异常（只进日志/排查，绝不展示给用户）
+    updated_at  INTEGER,                                   -- 最后一次状态变更（毫秒）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -1157,6 +1164,24 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
     if (dmReplyTables.length === 0) {
         await db.exec(DM_REPLY_SCHEMA_SQL)
         changed = true
+    } else {
+        // 2026-11-13：老库的 dasep_dm_reply 是 8 列（无任务状态）。逐列幂等补，缺哪列补哪列，
+        // 都带 DEFAULT 让存量行自动视作「已完成的即时回执」，不影响已有问候类历史。
+        const dmReplyCols = await db.query<{ name: string }>('PRAGMA table_info(dasep_dm_reply)')
+        const dmReplyNames = new Set(dmReplyCols.map((c) => c.name))
+        const dmReplyAdd: Array<[string, string]> = [
+            ['job_kind', "TEXT NOT NULL DEFAULT ''"],
+            ['job_status', "TEXT NOT NULL DEFAULT 'done'"],
+            ['result_json', 'TEXT'],
+            ['error_detail', 'TEXT'],
+            ['updated_at', 'INTEGER'],
+        ]
+        for (const [col, ddl] of dmReplyAdd) {
+            if (!dmReplyNames.has(col)) {
+                await db.exec(`ALTER TABLE dasep_dm_reply ADD COLUMN ${col} ${ddl}`)
+                changed = true
+            }
+        }
     }
     // P1-2：历史库升级补建检索 FTS5 虚拟表（独立幂等；虚拟表同样支持 IF NOT EXISTS，老库走
     // 不到首建分支必须独立补建，与 S18/P0-2/P1-0 同款坑）。

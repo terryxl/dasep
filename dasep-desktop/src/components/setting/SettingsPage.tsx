@@ -24,7 +24,6 @@ const PAGES: Record<string, ComponentType> = {
   general: lazy(() => import("../../pages/setting/GeneralSettings")),
   model: lazy(() => import("../../pages/setting/ModelSettings")),
   prompt: lazy(() => import("../../pages/setting/PromptSettings")),
-  "openapi-forge": lazy(() => import("../../pages/setting/OpenapiForgeSettings")),
   skill: lazy(() => import("../../pages/setting/SkillSettings")),
   connector: lazy(() => import("../../pages/setting/ConnectorSettings")),
   preference: lazy(() => import("../../pages/setting/PreferenceSettings")),
@@ -44,7 +43,7 @@ export default function SettingsPage({
   // 内置菜单排除项（层次一：dasep.modules.yml 的 builtin.excludes，排除则该项不显示/不加载）。
   const [excludes, setExcludes] = useState<readonly string[]>([]);
   // 斜杠命令/技能排除（dasep.command.yml 的 excludes，原始名）：只影响显式绑定 `command`
-  // 的设置页 —— 例如「契约生成」页与 openapi-forge 技能共用一个开关。
+  // 的设置页 —— 声明了 command 的项，其技能从 `/` 菜单下线时本页一并消失。
   const [cmdExcludes, setCmdExcludes] = useState<readonly string[]>([]);
   useEffect(() => {
     let on = true;

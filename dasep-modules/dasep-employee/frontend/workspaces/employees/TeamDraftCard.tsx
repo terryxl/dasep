@@ -16,6 +16,11 @@ export interface TeamDraftCardProps {
   /** 取消 = 把原文放回输入框，让用户改需求重新生成（不写库）。 */
   onCancel: () => void
   onConfirmed: (result: TeamProvisionResult) => void
+  /**
+   * 2026-11-13：提交（teamProvision）失败时除了卡片内红字，还要把报错写进管家回复气泡，
+   * 让这一轮在历史里也留下明确/通用描述（用户口径：所有报错都要捕捉并输出）。
+   */
+  onError?: (message: string) => void
 }
 
 const box: CSSProperties = {
@@ -45,7 +50,7 @@ const btn: CSSProperties = {
   fontSize: 13,
 }
 
-export function TeamDraftCard({ draft, onCancel, onConfirmed }: TeamDraftCardProps) {
+export function TeamDraftCard({ draft, onCancel, onConfirmed, onError }: TeamDraftCardProps) {
   const rpc = useEmployeeRpc()
   const [teamName, setTeamName] = useState(draft.teamName)
   const [submitting, setSubmitting] = useState(false)
@@ -59,7 +64,10 @@ export function TeamDraftCard({ draft, onCancel, onConfirmed }: TeamDraftCardPro
       const result = await rpc.teamProvision({ ...draft, teamName: teamName.trim() || draft.teamName })
       onConfirmed(result)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      setError(message)
+      // 卡片可以随时被关掉/切走，报错必须同步进持久化的管家回复气泡。
+      onError?.(message)
     } finally {
       setSubmitting(false)
     }

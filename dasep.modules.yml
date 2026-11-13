@@ -17,7 +17,7 @@
     - id: dasep.employee
     # - id: dasep.automation
     # - id: dasep.knowledge
-    # - id: dasep.business
+    - id: dasep.business
 - insert:
     # - id: video-hub
 

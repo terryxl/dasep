@@ -1,27 +1,27 @@
 import { useEffect, useState } from "react";
-import SettingsHeader from "../../components/setting/SettingsHeader";
-import Toggle from "../../components/setting/Toggle";
-import { settingsStyles as styles, createRpcClient } from "@dasep-ai/component";
+import { createDshRpc } from "@dasep-ai/common";
+import { settingsStyles as styles } from "@dasep-ai/component";
 
 /**
- * 设置 · 契约生成（openapi-forge 的配置面）
+ * 设置 · 契约生成（openapi-forge 的配置面，模块 dasep-business 自带）。
  *
- * ★ 显示条件：本页的菜单项声明了 `command: "openapi-forge"`，由 SettingsModal 按
- *   `dasep.command.yml` 的 excludes（commandsExcludes）过滤 —— 技能没启用就没有这个 tab。
- *   这与「技能可插拔」是同一个开关：`dasep.command.yml` 里 `# - openapi-forge`
- *   去注释 → `/openapi` 从菜单消失、6 个工具不再注册、本页也消失。
+ * ★ 显示条件：本页由 dasep-business/frontend/index.ts 经 `registerSetting` 贡献，
+ *   插入壳设置页左侧菜单。它随模块启停 —— dasep-business 不注入则整个配置页不出现，
+ *   与「技能及工具全量随模块走」是同一个开关（见模块 SKILL.md 的 openapi-forge 技能）。
  *
- * ★ 真源 = `~/.dasep/dasep-desktop/config.yml` 的顶层 `openapiForge` 键（与其它设置页
- *   同一条 config 桥）。消费方是宿主注册桥：它按调用时机读同一份文件再推给 core
- *   （core 只认 `ForgeConfig`，不认识文件路径 —— 守住 I10）。
+ * ★ 真源 = `~/.dasep/openapi-forge/config.json`（dasep-storage 的 forge-config，
+ *   与加密凭据库同级）。经模块 RPC `dasep-business/business/forgeConfigGet|Set` 读写；
+ *   后端再经 applyForgeConfig 钳制后喂给工具链（core 只认 ForgeConfig，不认识文件路径）。
  *
  * ★ 这里的值都带钳制：归属窗口决定「访问过但没请求」是否算缺口，脏值会让覆盖报告
- *   静默失真，所以 UI 与 core 各钳一次，任一处写坏都不会传导到报告。
+ *   静默失真，所以 UI 与后端各钳一次，任一处写坏都不会传导到报告。
  */
 
 export const name = "setting-openapi-forge";
 
-const CONFIG_KEY = "openapiForge";
+// 与 backend/src/business-rpc.ts 的 BUSINESS_METHODS 同源（模块内约定，不跨包共享）。
+const FORGE_CONFIG_GET = "dasep-business/business/forgeConfigGet";
+const FORGE_CONFIG_SET = "dasep-business/business/forgeConfigSet";
 
 interface ForgeUiConfig {
   /** 单个候选地址的探测超时（毫秒）。 */
@@ -59,6 +59,17 @@ function parseConfig(raw: unknown): ForgeUiConfig {
     mergeCorpus: typeof src.mergeCorpus === "boolean" ? src.mergeCorpus : DEFAULTS.mergeCorpus,
     llmEnhance: typeof src.llmEnhance === "boolean" ? src.llmEnhance : DEFAULTS.llmEnhance,
   };
+}
+
+function Toggle({ on, onChange }: { on: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      className={on ? `${styles.sw} ${styles.on}` : styles.sw}
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+    />
+  );
 }
 
 /**
@@ -124,10 +135,10 @@ export default function OpenapiForgeSettings() {
 
   useEffect(() => {
     let alive = true;
-    void createRpcClient()
-      .getDesktopConfig()
-      .then((raw) => {
-        if (alive) setCfg(parseConfig((raw as Record<string, unknown>)[CONFIG_KEY]));
+    void createDshRpc()
+      .call<{ config: Record<string, unknown> }>(FORGE_CONFIG_GET)
+      .then((res) => {
+        if (alive) setCfg(parseConfig(res.config));
       })
       .catch(() => {
         // 读失败保持默认值渲染：设置页不该因为桥抖动变空白
@@ -140,21 +151,19 @@ export default function OpenapiForgeSettings() {
     };
   }, []);
 
-  /** 一次写回（浅合并顶层键；写失败只提示「未保存」，控件保持用户刚选的值）。 */
+  /** 一次写回（整体覆盖；写失败只提示「未保存」，控件保持用户刚选的值）。 */
   const save = (next: ForgeUiConfig) => {
     setCfg(next);
-    void createRpcClient()
-      .setDesktopConfig({ [CONFIG_KEY]: next })
+    void createDshRpc()
+      .call(FORGE_CONFIG_SET, { args: { config: next } })
       .then(() => setFailed(false))
       .catch(() => setFailed(true));
   };
 
   return (
-    <>
-      <SettingsHeader title="契约生成" subtitle="openapi-forge · 采集参数与安全开关" />
-      <div className={styles.body}>
-        <div className={styles.card}>
-          <div className={styles.gt}>采集</div>
+    <div className={styles.body}>
+      <div className={styles.card}>
+        <div className={styles.gt}>采集</div>
 
           <SecRow
             label="页面归属窗口"
@@ -223,6 +232,5 @@ export default function OpenapiForgeSettings() {
           </div>
         )}
       </div>
-    </>
   );
 }

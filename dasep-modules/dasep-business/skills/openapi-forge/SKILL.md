@@ -1,8 +1,8 @@
 ---
 name: openapi-forge
-description: 契约生产端：只给一个业务系统地址即可——先自动探测它自带的 OpenAPI/Swagger（命中就直接用），确认没有文档才转浏览器旁观录制抓包，反向生成该系统的 OpenAPI 3.x 契约初稿（含路径模板归一、脱敏、风险建议、覆盖缺口报告）。全程用户无感，只读旁观，不代输账号密码，不上传任何数据，不做 MCP 运行时。
+description: 契约生产端：只给一个业务系统地址即可——先自动探测它自带的 OpenAPI/Swagger（命中就直接用），确认没有文档才转浏览器旁观录制抓包，反向生成该系统的 OpenAPI 3.x 契约初稿（含路径模板归一、脱敏、风险建议、覆盖缺口报告）。全程用户无感，只读旁观，不代输账号密码，不上传任何数据。契约生成后支持在本机闭环：用 openapi_deploy_local_connector 把契约直接注册成「本地可用」的 DSH 工具（落业务系统行 + 加密存用户凭据，无子进程），无需任何 SaaS。
 triggers: [/openapi]
-allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, openapi_build_spec, openapi_coverage_report, openapi_write_contract]
+allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, openapi_build_spec, openapi_coverage_report, openapi_write_contract, openapi_deploy_local_connector, openapi_set_local_credential, openapi_list_local_connectors, openapi_remove_local_connector]
 permission: workspace-write
 risk: high
 write_ops: true

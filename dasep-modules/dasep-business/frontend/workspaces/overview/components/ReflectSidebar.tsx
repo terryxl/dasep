@@ -1,7 +1,7 @@
 import { ICONS, systemIcon, useAutoScrollbar, type QuoteAskPayload } from '@dasep-ai/component'
 import styles from "../styles/library.module.scss";
 import type { LocatedView, ReflectModuleNode, ReflectSystemNode, ReflectViewNode } from "@dasep-ai/common";
-import { capabilityLabel, REFLECT_COUNTS, searchViews, type RfActive } from "../data/reflect";
+import { capabilityLabel, reflectCounts, searchViews, type RfActive } from "../data/reflect";
 import { businessOfViewId, viewOfBusiness } from "../data/permission-catalog"
 
 /**
@@ -115,6 +115,7 @@ export default function ReflectSidebar({
 }) {
   // ★ 匹配交给共用方法（`data/reflect.ts#searchViews`），本件只把结果分回三级结构
   const visible = groupHits(systems, searchViews(systems, search));
+  const counts = reflectCounts();
   const sbRef = useAutoScrollbar<HTMLDivElement>();
 
   return (
@@ -126,7 +127,7 @@ export default function ReflectSidebar({
           <span className={styles.lbHeroMain}>
             <span className={styles.lbHeroTitle}>全域数映</span>
             <span className={styles.lbHeroSub}>
-              {REFLECT_COUNTS.systems} 个系统 · {REFLECT_COUNTS.businesses} 个业务
+              {counts.systems} 个系统 · {counts.businesses} 个业务
             </span>
           </span>
         </div>

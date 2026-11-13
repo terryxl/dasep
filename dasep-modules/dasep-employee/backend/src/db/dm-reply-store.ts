@@ -1,21 +1,28 @@
 /**
- * 单聊「零模型本地应答」DAO（2026-11-12）。
+ * 单聊「本地轮次 / 后台任务」DAO（2026-11-12 建表，2026-11-13 升级为通用任务表）。
  *
  * 解决的事故：数字员工单聊里发「你好」这类问候，前端按 `classifyIntent` 判成 greeting
  * 后**不提交 session/prompt**（零模型，逻辑本身没错），回复只在 `ChatPanel` 的本地 state
  * 里回显 —— 页面切走再回来（组件重挂载、只从 DSH 事件流重放）就整轮消失。
  *
- * 本表把这类「没有 DSH 事件的轮次」落一份可查询记录，前端打开会话时读回并按时间插进消息流。
- * 边界：
- *   - 只记零模型轮次；走模型的轮次仍以 DSH 会话为唯一真源（不双写，避免两份历史）。
- *   - 归属按 employee_id + chat_kind（+ task_id）：单聊主线会被 DSH 自动重建（sessionId 变），
- *     按会话 id 存会丢历史。
- *   - 读接口只回「本员工本档位」的行，按 created_at 正序；前端自己按时间与 DSH 消息交错。
+ * 2026-11-13 二次事故：一句话建团队草案生成耗时（模型不可用 / 30s 超时 ×2），回复也只放
+ * 本地瞬态 state；切走后整轮（含报错）消失。现在把这类轮次升级为**后台任务**：
+ *   pending → 后台跑 → done（带 result_json）/ failed（reply_text 就是给真人看的明确报错）
+ *   → consumed（用户确认创建 / 取消后收尾）。整轮 user 原话 + 管家回复始终在库里，
+ *   切页、刷新、换设备回来都能按 created_at 交错插回消息流。
+ *
+ * 本表是「没有 DSH 事件的轮次」的唯一真源；走模型的轮次仍以 DSH 会话为准（不双写）。
+ * 归属按 employee_id + chat_kind（+ task_id）：单聊主线会被 DSH 自动重建（sessionId 变）。
+ *
+ * 边界：job_* 字段全部带 DEFAULT，历史行天然是「已完成的即时回执」，无需数据迁移。
  */
 import { randomUUID } from 'node:crypto'
 import type { IAppDb } from '@dasep-ai/common'
 
-/** 一条零模型应答轮次（user 原话 + 本地应答）。 */
+/** 后台任务状态：pending=执行中 / done=成功 / failed=失败 / consumed=结果已被用户处理。 */
+export type DmJobStatus = 'pending' | 'done' | 'failed' | 'consumed'
+
+/** 一条本地轮次（user 原话 + 本地应答，可能带后台任务状态与结果）。 */
 export interface DmReply {
     id: string
     employeeId: string
@@ -27,10 +34,26 @@ export interface DmReply {
     userText: string
     replyText: string
     createdAt: number
+    /** 任务类型（team-draft / …）；空串 = 无后台任务的即时回执。 */
+    jobKind: string
+    jobStatus: DmJobStatus
+    /** 成功结果 JSON（前端据此恢复草案确认卡）；失败/即时回执为 null。 */
+    resultJson: string | null
+    /** 原始异常，只进日志排查，绝不展示给真人。 */
+    errorDetail: string | null
+    updatedAt: number | null
+}
+
+/** 落一条本地轮次时的可选任务参数。 */
+export interface DmReplyJobInput {
+    jobKind?: string
+    jobStatus?: DmJobStatus
+    resultJson?: string | null
+    errorDetail?: string | null
 }
 
 export interface IDmReplyStore {
-    /** 落一条零模型轮次（user 原话 + 应答）；返回落库后的行。 */
+    /** 落一条本地轮次（user 原话 + 应答）；返回落库后的行。 */
     append(input: {
         employeeId: string
         chatKind?: 'dm' | 'task'
@@ -38,18 +61,34 @@ export interface IDmReplyStore {
         intent: string
         userText: string
         replyText: string
-    }): Promise<DmReply>
-    /** 取某员工某档位的全部零模型轮次（按 created_at 正序，默认上限 200 条）。 */
+    } & DmReplyJobInput): Promise<DmReply>
+    /**
+     * 回写一条任务的状态/回复/结果（后台任务完成、失败、用户确认后收尾都走这里）。
+     * 只认 id；找不到行返回 null，不抛错 —— 后台任务不能因为记录被删就二次炸掉。
+     */
+    update(id: string, patch: {
+        replyText?: string
+        jobStatus?: DmJobStatus
+        resultJson?: string | null
+        errorDetail?: string | null
+    }): Promise<DmReply | null>
+    /** 取某员工某档位的全部本地轮次（按 created_at 正序，默认上限 200 条）。 */
     list(employeeId: string, options?: { chatKind?: 'dm' | 'task'; taskId?: string; limit?: number }): Promise<DmReply[]>
+    /** 取全部仍在执行中的任务（DSH 重启后接管/兜底用）。 */
+    listPending(): Promise<DmReply[]>
 }
 
 /** 单条记录上限（原话/应答都按字符截断，防超长正文撑爆表）。 */
 const MAX_TEXT_CHARS = 4000
-/** 单次读取上限（单聊一条会话的零模型轮次不会多；上限只为兜底）。 */
+/** 单次读取上限（单聊一条会话的本地轮次不会多；上限只为兜底）。 */
 const MAX_LIST = 500
 
 export function createDmReplyStore(db: IAppDb): IDmReplyStore {
     function toWire(r: Record<string, unknown>): DmReply {
+        const rawStatus = String(r.job_status ?? 'done')
+        const jobStatus: DmJobStatus = rawStatus === 'pending' || rawStatus === 'failed' || rawStatus === 'consumed'
+            ? rawStatus
+            : 'done'
         return {
             id: String(r.id),
             employeeId: String(r.employee_id),
@@ -59,6 +98,11 @@ export function createDmReplyStore(db: IAppDb): IDmReplyStore {
             userText: String(r.user_text ?? ''),
             replyText: String(r.reply_text ?? ''),
             createdAt: Number(r.created_at),
+            jobKind: String(r.job_kind ?? ''),
+            jobStatus,
+            resultJson: r.result_json == null ? null : String(r.result_json),
+            errorDetail: r.error_detail == null ? null : String(r.error_detail),
+            updatedAt: r.updated_at == null ? null : Number(r.updated_at),
         }
     }
 
@@ -66,6 +110,9 @@ export function createDmReplyStore(db: IAppDb): IDmReplyStore {
         const s = typeof v === 'string' ? v : ''
         return s.length > MAX_TEXT_CHARS ? `${s.slice(0, MAX_TEXT_CHARS)}…` : s
     }
+
+    /** SELECT 列清单：新增列后所有查询共用一份，避免 toWire 拿到 undefined。 */
+    const COLS = 'id, employee_id, chat_kind, task_id, intent, user_text, reply_text, created_at, job_kind, job_status, result_json, error_detail, updated_at'
 
     return {
         async append(input) {
@@ -77,21 +124,40 @@ export function createDmReplyStore(db: IAppDb): IDmReplyStore {
                 : null
             const id = randomUUID()
             const createdAt = Date.now()
+            const jobKind = input.jobKind ?? ''
+            const jobStatus = input.jobStatus ?? 'done'
+            const resultJson = input.resultJson ?? null
+            const errorDetail = input.errorDetail ?? null
             await db.exec(
-                `INSERT INTO dasep_dm_reply (id, employee_id, chat_kind, task_id, intent, user_text, reply_text, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-                [id, employeeId, chatKind, taskId, clip(input.intent), clip(input.userText), clip(input.replyText), createdAt],
+                `INSERT INTO dasep_dm_reply
+                 (id, employee_id, chat_kind, task_id, intent, user_text, reply_text, created_at,
+                  job_kind, job_status, result_json, error_detail, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [id, employeeId, chatKind, taskId, clip(input.intent), clip(input.userText), clip(input.replyText), createdAt,
+                    jobKind, jobStatus, resultJson, errorDetail, jobStatus === 'pending' ? null : createdAt],
             )
             return {
-                id,
-                employeeId,
-                chatKind,
-                taskId,
-                intent: clip(input.intent),
-                userText: clip(input.userText),
-                replyText: clip(input.replyText),
-                createdAt,
+                id, employeeId, chatKind, taskId,
+                intent: clip(input.intent), userText: clip(input.userText), replyText: clip(input.replyText),
+                createdAt, jobKind, jobStatus, resultJson, errorDetail,
+                updatedAt: jobStatus === 'pending' ? null : createdAt,
             }
+        },
+
+        async update(id, patch) {
+            // 只更新传入的字段；updated_at 一律刷新，便于判断任务是否真的收尾。
+            const sets: string[] = ['updated_at = ?']
+            const vals: unknown[] = [Date.now()]
+            if (patch.replyText !== undefined) { sets.push('reply_text = ?'); vals.push(clip(patch.replyText)) }
+            if (patch.jobStatus !== undefined) { sets.push('job_status = ?'); vals.push(patch.jobStatus) }
+            if (patch.resultJson !== undefined) { sets.push('result_json = ?'); vals.push(patch.resultJson) }
+            if (patch.errorDetail !== undefined) { sets.push('error_detail = ?'); vals.push(patch.errorDetail) }
+            vals.push(id)
+            await db.exec(`UPDATE dasep_dm_reply SET ${sets.join(', ')} WHERE id = ?`, vals)
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${COLS} FROM dasep_dm_reply WHERE id = ?`, [id],
+            )
+            return rows.length > 0 ? toWire(rows[0]!) : null
         },
 
         async list(employeeId, options) {
@@ -101,13 +167,19 @@ export function createDmReplyStore(db: IAppDb): IDmReplyStore {
             // 任务档位按 task_id 精确取；单聊档位不带 task_id（任务会话行不串进主线）。
             const rows = await db.query<Record<string, unknown>>(
                 taskId !== null
-                    ? `SELECT id, employee_id, chat_kind, task_id, intent, user_text, reply_text, created_at
-                       FROM dasep_dm_reply WHERE employee_id = ? AND chat_kind = ? AND task_id = ?
+                    ? `SELECT ${COLS} FROM dasep_dm_reply WHERE employee_id = ? AND chat_kind = ? AND task_id = ?
                        ORDER BY created_at ASC, id ASC LIMIT ?`
-                    : `SELECT id, employee_id, chat_kind, task_id, intent, user_text, reply_text, created_at
-                       FROM dasep_dm_reply WHERE employee_id = ? AND chat_kind = ? AND task_id IS NULL
+                    : `SELECT ${COLS} FROM dasep_dm_reply WHERE employee_id = ? AND chat_kind = ? AND task_id IS NULL
                        ORDER BY created_at ASC, id ASC LIMIT ?`,
                 taskId !== null ? [employeeId, chatKind, taskId, limit] : [employeeId, chatKind, limit],
+            )
+            return rows.map(toWire)
+        },
+
+        async listPending() {
+            const rows = await db.query<Record<string, unknown>>(
+                `SELECT ${COLS} FROM dasep_dm_reply WHERE job_status = 'pending' ORDER BY created_at ASC LIMIT ?`,
+                [MAX_LIST],
             )
             return rows.map(toWire)
         },

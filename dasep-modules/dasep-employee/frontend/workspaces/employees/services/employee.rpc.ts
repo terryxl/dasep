@@ -147,6 +147,9 @@ export const EMPLOYEE_METHODS = {
   // 单聊零模型本地应答（2026-11-12，员工维度落库；问候类不落 DSH，只落本表）
   dmReplyAppend: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmReplyAppend`,
   dmReplyList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmReplyList`,
+  // 2026-11-13：本地后台任务（start 立即返回 pending 行，DSH 后台续跑；update 回写结果/报错）
+  dmJobStart: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmJobStart`,
+  dmJobUpdate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/dmJobUpdate`,
   // S37 任务会话：每个任务一条独立会话（子键 = taskId），与单聊主线隔离
   taskChatOpen: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatOpen`,
   taskChatGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskChatGet`,
@@ -366,7 +369,10 @@ export interface EmployeeChatSendResult {
   sessionId: string
 }
 
-/** 单聊零模型本地应答的一轮（user 原话 + 本地应答；后端 dasep_dm_reply 行）。 */
+/** 后台任务状态：pending=执行中 / done=成功 / failed=失败 / consumed=结果已处理。 */
+export type EmployeeDmJobStatus = 'pending' | 'done' | 'failed' | 'consumed'
+
+/** 单聊本地轮次的一行（user 原话 + 管家回复；后端 dasep_dm_reply 行）。 */
 export interface EmployeeDmReplyWire {
   id: string
   employeeId: string
@@ -375,8 +381,17 @@ export interface EmployeeDmReplyWire {
   /** 命中的意图键（greeting / createTeam …）。 */
   intent: string
   userText: string
+  /** 管家回复正文：后台任务失败时这里就是给真人看的明确/通用报错。 */
   replyText: string
   createdAt: number
+  /** 任务类型（team-draft / …）；空串 = 无后台任务的即时回执。 */
+  jobKind: string
+  jobStatus: EmployeeDmJobStatus
+  /** 成功结果 JSON（前端据此恢复草案确认卡等结果 UI）。 */
+  resultJson: string | null
+  /** 原始异常，只进日志排查，前端不渲染。 */
+  errorDetail: string | null
+  updatedAt: number | null
 }
 
 /**
@@ -837,6 +852,25 @@ export function useEmployeeRpc() {
         rpc.call<EmployeeDmReplyWire[]>(EMPLOYEE_METHODS.dmReplyList, {
           args: { employeeId, chatKind: opts?.chatKind ?? 'dm', taskId: opts?.taskId ?? '', limit: opts?.limit },
         }),
+      /**
+       * 2026-11-13：启动本地后台任务（不 await 耗时生成，DSH 后台跑完自己回写库）。
+       * 返回 pending 行，前端立刻按行渲染「用户原话 + 正在处理…」，之后靠 dmReplyList 轮询/重挂载读回终态。
+       */
+      dmJobStart: (input: {
+        employeeId: string
+        chatKind?: 'dm' | 'task'
+        taskId?: string
+        jobKind: string
+        userText: string
+      }) => rpc.call<EmployeeDmReplyWire>(EMPLOYEE_METHODS.dmJobStart, { args: input }),
+      /** 回写任务状态：确认创建 / 取消 → consumed 并写收尾文案；结果卡提交失败 → failed 并写报错。 */
+      dmJobUpdate: (input: {
+        id: string
+        replyText?: string
+        jobStatus?: EmployeeDmJobStatus
+        resultJson?: string | null
+        errorDetail?: string | null
+      }) => rpc.call<EmployeeDmReplyWire | null>(EMPLOYEE_METHODS.dmJobUpdate, { args: input }),
       // S37 任务会话（每任务独立会话，与单聊主线隔离）
       taskChatOpen: (employeeId: string, taskId: string) =>
         rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.taskChatOpen, { args: { employeeId, taskId } }),
@@ -871,8 +905,9 @@ export function useEmployeeRpc() {
        * 才调 teamProvision —— 后者是唯一写库入口，服务端还会再做一次校验与单事务落库。
        * 类型用内联 import() 引入，避免为两个方法动本文件顶部的 @domain 导入清单。
        */
-      teamDraft: (business: string) =>
-        rpc.call<import('@domain/index').TeamDraft>(EMPLOYEE_METHODS.teamDraft, { args: { business } }),
+      /** 第二参 = 当前员工 id：后端按该员工生效模型生成草案，缺省回落「设置·模型与智能」主模型。 */
+      teamDraft: (business: string, employeeId = '') =>
+        rpc.call<import('@domain/index').TeamDraft>(EMPLOYEE_METHODS.teamDraft, { args: { business, employeeId } }),
       teamProvision: (draft: import('@domain/index').TeamDraft) =>
         rpc.call<import('@domain/index').TeamProvisionResult>(EMPLOYEE_METHODS.teamProvision, { args: { draft } }),
       // S23 群聊构建器：upsert（新建不传 id / 编辑传 id 合并更新；服务端二次校验）/ remove

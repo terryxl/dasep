@@ -1,7 +1,7 @@
 import { ICONS, useAutoScrollbar, type QuoteAskPayload } from '@dasep-ai/component'
 import styles from "../styles/library.module.scss";
 import rf from "../styles/reflect-view.module.scss";
-import { findView, reflectFormOf, type RfActive } from "../data/reflect";
+import { findView, realFormOf, reflectFormOf, type RfActive } from "../data/reflect";
 import ReflectFormView from "./ReflectFormView.tsx";
 
 /**
@@ -28,7 +28,8 @@ export default function ReflectMain({
   const title = located?.view.title ?? "全域数映";
   const ic = located === undefined ? "book" : "filetext";
   const sbRef = useAutoScrollbar<HTMLElement>();
-  const fixture = reflectFormOf(active.viewId);
+  // mock 件优先（开发期三条演示数据）；真实目录（P3）用契约 spec 出页面、行数据由 reflectQuery 拉。
+  const fixture = reflectFormOf(active.viewId) ?? realFormOf(active.viewId);
 
   return (
     <section className={`${styles.lbMain} ${styles.lbMainAuto}`} ref={sbRef}>
@@ -58,7 +59,7 @@ export default function ReflectMain({
             </span>
             <span className={rf.emptyHint}>
               {active.viewId
-                ? "左树只列你有权查看的表单（树 = 授权的投影）。目前只为「凭证管理」「科目余额表」「资产卡片」备了契约件（见 dasep-desktop/data/reflect-forms/），点进去能出列表页；其余业务待补。"
+                ? "左树只列「已提交契约」的表单（树 = 授权的投影）。到「设置 → 业务系统 → 系统接入」登记系统并提交契约、点「生成工具」后，这里才会出真实列表页。"
                 : "在左侧三级树里点开「业务系统 → 业务模块 → 业务」，右侧会渲染该业务的表单列表页。"}
             </span>
           </div>

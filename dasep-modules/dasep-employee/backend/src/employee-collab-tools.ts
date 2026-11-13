@@ -147,7 +147,8 @@ export interface EmployeeCollabToolsDeps {
      * 服务端校验并在单事务里落库；工具层不知道 DB，也不自己校验，避免两套口径漂移。
      */
     teamProvision?: {
-        preview(business: string): Promise<import('./domain/team-provision/contract.ts').TeamDraft>
+        /** 第二参 = 当前员工 id（2026-11-13：草案模型跟随该员工设置，管家同样适用）。 */
+        preview(business: string, employeeId?: string): Promise<import('./domain/team-provision/contract.ts').TeamDraft>
         commit(draft: unknown): Promise<import('./domain/team-provision/contract.ts').TeamProvisionResult>
     }
 }
@@ -905,7 +906,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const business = typeof args.business === 'string' ? args.business.trim() : ''
                 if (business === '') return toolError('参数 business 必须为非空字符串：请给出业务描述。')
                 try {
-                    const draft = await deps.teamProvision.preview(business)
+                    // 带当前 Lead 员工 id：草案生成按管家自己的模型跑，没设置才用主模型。
+                    const draft = await deps.teamProvision.preview(business, emp.id)
                     auditLog({
                         actorKind: 'employee', employeeId: emp.id, userId,
                         action: 'team-provision/preview', target: draft.teamName,

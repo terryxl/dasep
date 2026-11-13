@@ -20,6 +20,8 @@ import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, get
 import type { IMessageStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
+// 2026-11-13：员工生效模型单一真源（员工显式模型 → 回落「设置·模型与智能」主模型）。
+import { resolveGlobalDefaultModel } from './domain/employee-model.ts'
 // P1-2b：重建交接「真摘要」（读旧会话档案 → LLM 中文摘要；失败回退锚点）。
 import { generateRebuildHandoverSummary } from './session-handover-summary.ts'
 import type { SessionMessageStore } from './db/session-message-store.ts'
@@ -881,7 +883,7 @@ export function createEmployeeSessionService(deps: {
             if (created === undefined || typeof created.sessionId !== 'string' || created.sessionId === '') return undefined
             await applySandboxMode(employee, created.sessionId)
             // S18b 员工模型装配（2026-11-12）：显式模型 → 装；空 → 回落全局主模型。
-            await applyEffectiveModel(created.sessionId, employee)
+            await applyEffectiveModel(created.sessionId, employee, true)
             // 覆盖映射（同维度+子键）：session_id 换新、status=active。
             // rebuildInfo 一并落库：重构常发生在后台投喂路径，UI 那会儿不在场，
             // 只有存下来用户下次打开才能看到「会话已归档重开」。
@@ -999,9 +1001,10 @@ export function createEmployeeSessionService(deps: {
         // 员工级沙箱档（2026-10-29）：不落这一步，员工会话就只能沿用「默认档」——
         // 一个员工切档别的会话跟着变（旧 store 是进程级单值）。
         await applySandboxMode(employee, created.sessionId)
-        // S18b 员工模型装配（2026-11-12）：员工显式设置 → 装该模型；未设置 → 回落全局主模型
-        // （DASEP_OFFICE_LLM_* env，由 dev-all 从「设置·模型与智能·主模型」注入）。
-        await applyEffectiveModel(created.sessionId, employee)
+        // 2026-11-13：新建会话强制装配生效模型（员工设置 > 设置页主模型，走单一真源）。
+        // force=true 是必需的：selectModel 会把选择持久化为 DSH 全局默认，所以复用会话不重装，
+        // 但新会话必须按员工设置装一次，否则「员工设置的模型」从来没真正进过会话。
+        await applyEffectiveModel(created.sessionId, employee, true)
         // cwd 落库（2026-10-29）：记下这条会话的沙箱可写根。解析不出（团队没配空间）→ 传 null
         // 显式记「未知」，而不是省略（省略=保持旧值，对新建槽位等价，但语义含糊）。
         const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, sessionKey, cwd ?? null)
@@ -1058,25 +1061,26 @@ export function createEmployeeSessionService(deps: {
     }
 
     /**
-     * 给员工会话装配「生效模型」（S18b 修正，2026-11-12）：
-     *   - 员工显式设置了模型（`<provider>:<modelId>`）→ 装该模型（原行为）；
-     *   - 员工未设置（model 空）→ 回落「设置·模型与智能·主模型」全局默认
-     *     （dev-all 以 `DASEP_OFFICE_LLM_PROVIDER/_MODEL` 注入 DSH 进程 env）；
+     * 给员工会话装配「生效模型」（S18b 修正 2026-11-12 / 口径统一 2026-11-13）：
+     *   - 员工显式设置了模型（`<provider>:<modelId>`）→ 装该模型（管家同样适用）；
+     *   - 员工未设置（model 空）→ 回落「设置·模型与智能·主模型」，走
+     *     `resolveGlobalDefaultModel()` 单一真源（动态读 agentDefaultModel，env 仅兜底），
+     *     不再直接读启动时的 env 快照 —— 这样设置页换主模型后新开会话立即跟随。
      *     不显式装配会让 DSH 用 `llm-pi-ai.providers` 第一个（intern-s1）兜底，与用户刚设的
      *     主模型脱节 —— 正是「管家回复失败：pi-ai provider "intern-s1" has no configured
      *     model "intern-s1"」的根因（管家/无显式模型员工的会话全部落到 intern-s1）。
-     *   显式模型员工靠 force=false 跳过每开必装；空 model 员工（如管家）每开必装，
-     *   确保全局主模型变更即时生效、且修复覆盖存量会话。装配失败一律 warn 降级，不阻断会话。
+     *   新建 / 重开会话传 force=true 装一次；复用会话 force=false 跳过（selectModel 会写 DSH
+     *   全局默认，不能每开必装）；空 model 员工（如管家）每开都回落主模型，确保主模型变更
+     *   即时生效、且修复覆盖存量会话。装配失败一律 warn 降级，不阻断会话。
      */
     async function applyEffectiveModel(sessionId: string, employee: EmployeeDetail, force = false): Promise<void> {
         if (typeof employee.model === 'string' && employee.model.trim() !== '') {
             if (force) await applyEmployeeModel(sessionId, employee.model)
             return
         }
-        const provider = (process.env.DASEP_OFFICE_LLM_PROVIDER ?? '').trim()
-        const model = (process.env.DASEP_OFFICE_LLM_MODEL ?? '').trim()
-        if (provider === '' || model === '') return // 无全局默认 → 沿用 DSH 默认，不强行装配
-        await applyEmployeeModelParts(sessionId, provider, model)
+        const fallback = resolveGlobalDefaultModel()
+        if (fallback === null) return // 无全局默认 → 沿用 DSH 默认，不强行装配
+        await applyEmployeeModelParts(sessionId, fallback.provider, fallback.model)
     }
 
     return {
@@ -1139,7 +1143,7 @@ export function createEmployeeSessionService(deps: {
             }
             await applySandboxMode(employee, created.sessionId)
             // S18b 员工模型装配（2026-11-12）：显式模型 → 装；空 → 回落全局主模型。
-            await applyEffectiveModel(created.sessionId, employee)
+            await applyEffectiveModel(created.sessionId, employee, true)
             // 覆盖映射：session_id 换新、status=active、interrupted_at 清空（见 store.record 注释）。
             const recorded = await deps.sessions.record(employeeId, created.sessionId, chatKind, key, cwd ?? null)
             markHeadlessSession(created.sessionId, true)

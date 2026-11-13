@@ -1,29 +1,68 @@
 /**
- * 全域数映业务客户端（mock 占位）。
+ * 全域数映业务客户端 —— 真实取数（P3）。
  *
- * mock 阶段数据全在本地 fixture（`../data/reflect-forms/*`），组件把 `fixture.rows`
- * 当首帧，并经 `tableQuery` 尝试向宿主取真实行 —— 取不到就保留本地行（fallback，
- * 见 ReflectFormView 的 useEffect）。这里先给一个返回空行的最小实现，保证 UI + mock
- * 完整搬进模块后能编译运行；真实 RPC 由「宿主 ↔ 模块」协议（稍后讨论）提供，
- * 届时替换本实现的 `tableQuery` 为真实调用即可，页面代码不动。
+ * 两条取数路径，页面不需要知道区别：
+ *
+ * | 场景 | 路径 |
+ * |---|---|
+ * | mock 目录（后端空目录兜底） | `tableQuery` → `dasep-business/business/tableQuery`（`queryTable` 转发） |
+ * | 真实目录（已提交契约 + 已部署连接器） | `reflectQuery` → 按 `viewId` 找回契约 list op，真发一次 HTTP |
+ *
+ * ★ 都能返回 `{ rows }`，`ReflectFormView` 只在 rows 非空时覆盖首帧（不白屏）。
+ * ★ `reflectQuery` 还会带 `deployed` / `error`：未部署时页面能给出「先去生成工具」的明确提示，
+ *   而不是静默空表。
  */
+import { createDshRpc } from '@dasep-ai/common'
 
 export interface TableQueryResult {
   rows: readonly Readonly<Record<string, unknown>>[]
 }
 
-/** 业务表查询（mock：空结果，触发组件 fallback 到本地 fixture 行）。 */
-export async function tableQueryMock(): Promise<TableQueryResult> {
-  return { rows: [] }
+/** 真实目录取数结果（`deployed:false` = 该系统还没生成工具）。 */
+export interface ReflectQueryResult extends TableQueryResult {
+  deployed: boolean
+  error?: string
 }
 
-/** 全域数映页面所需的宿主 RPC 面（当前仅业务表查询）。 */
 export interface BusinessClient {
+  /** mock 目录的表格取数（`<connectorId>.<entity>` 坐标）。 */
   tableQuery(table: string, opts?: { limit?: number }): Promise<TableQueryResult>
+  /** 真实目录取数（按 `viewId`；走已部署连接器的真实 HTTP）。 */
+  reflectQuery(viewId: string, opts?: { limit?: number; page?: number; search?: string }): Promise<ReflectQueryResult>
 }
+
+const RPC = {
+  tableQuery: 'dasep-business/business/tableQuery',
+  reflectQuery: 'dasep-business/business/reflectQuery',
+} as const
 
 export function createRpcClient(): BusinessClient {
   return {
-    tableQuery: tableQueryMock,
+    tableQuery: async (table, opts) => {
+      const res = await createDshRpc().call<{ rows?: unknown[] }>(RPC.tableQuery, {
+        args: { table, ...(opts?.limit !== undefined ? { limit: opts.limit } : {}) },
+      })
+      const rows = Array.isArray(res?.rows) ? (res.rows as Record<string, unknown>[]) : []
+      return { rows }
+    },
+    reflectQuery: async (viewId, opts) => {
+      const res = await createDshRpc().call<{ deployed?: boolean; rows?: unknown[]; error?: string }>(
+        RPC.reflectQuery,
+        {
+          args: {
+            viewId,
+            ...(opts?.limit !== undefined ? { size: opts.limit } : {}),
+            ...(opts?.page !== undefined ? { page: opts.page } : {}),
+            ...(opts?.search !== undefined && opts.search !== '' ? { search: opts.search } : {}),
+          },
+        },
+      )
+      const rows = Array.isArray(res?.rows) ? (res.rows as Record<string, unknown>[]) : []
+      return {
+        deployed: res?.deployed === true,
+        rows,
+        ...(typeof res?.error === 'string' && res.error !== '' ? { error: res.error } : {}),
+      }
+    },
   }
 }

@@ -120,6 +120,13 @@ import {
   // 数字员工意图分类（2026-11-09）：模块 domain/intent.ts 的 isAcknowledgement/classifyIntent
   // 从裸名 '@dasep-ai/common' 取 normalizeForMatch（问候类零模型直回链路）。
   normalizeForMatch,
+  // 统一异常日志（2026-11-13）：ChatPanel / useTeamChat / useDmJobTurns 都按名取 logCatch。
+  // 之前只 import 了 getDefaultLogger 没补这一行，实测生产 dist/vendor-shim.js 的
+  // export{...} 里根本没有 logCatch —— 模块 chunk 一旦加载就会报
+  // `does not provide an export named 'logCatch'`。必须在这里造一个真实消费者。
+  logCatch,
+  // 群聊消息状态标记解析（TeamPanel）—— 2026-11-13 产物核对时发现同批被摇掉。
+  parseAgentStatus,
 } from "./vendor-shim";
 
 /**
@@ -167,6 +174,10 @@ import {
   // 生产报 `does not provide an export named 'toast'`，整个模块加载失败。
   toast,
   ICONS,
+  // 删除确认弹层（dasep-business「系统接入」页删系统用，2026-11-13）
+  ConfirmDialog,
+  // 通用蒙层底座（dasep-business「系统接入」页 编辑/凭据/契约详情 弹出框用，2026-11-13）
+  Overlay,
   // 数字员工侧栏头像行的「正在回复中 / 未查看消息」（2026-11-01）：判定逻辑与主程序会话行
   // 共用同一份 store（component/chat-view/store/sessionActivityStore.ts），模块前端按名取用。
   useSessionActivity,
@@ -196,6 +207,13 @@ import {
   pickUserQuestion,
   submitUserQuestion,
   skipUserQuestion,
+  // 2026-11-13 产物级核对：下列 4 个是模块前端按名取的运行时值，壳自身不消费，
+  // 之前全部被 Rollup 从 vendor-shim 的 export{...} 里摇掉（打开对应页面即整块加载失败）。
+  // 清单来自 dist/modules/dasep-employee/*.js 的裸说明符 import 与 dist/vendor-shim.js 导出逐一比对。
+  CompactionDivider,
+  getWorkspaceHost,
+  IconRobot,
+  MarkdownTaskLinkContext,
 } from "./vendor-shim";
 
 /**
@@ -262,6 +280,15 @@ import {
   encodeQuotes,
   modelRequestIndexBySeq,
   normalizeForMatch,
+  // 统一异常日志（2026-11-13，缺它整个数字员工模块加载失败）
+  logCatch,
+  // 群聊消息状态标记解析
+  parseAgentStatus,
+  // 2026-11-13 产物级核对补齐的 4 个 component 运行时值
+  CompactionDivider,
+  getWorkspaceHost,
+  IconRobot,
+  MarkdownTaskLinkContext,
   // dasep-component 运行时值（模块前端经 import map 消费，见上方 import 处的注释）
   DataListView,
   ViewActions,
@@ -291,6 +318,10 @@ import {
   // 顶部 toast + 图标（数字员工设置页 / 团队编辑页，2026-10-31）
   toast,
   ICONS,
+  // 删除确认弹层（dasep-business「系统接入」页删系统用，2026-11-13）
+  ConfirmDialog,
+  // 通用蒙层底座（dasep-business「系统接入」页 编辑/凭据/契约详情 弹出框用，2026-11-13）
+  Overlay,
   // 数字员工侧栏活动标志（2026-11-01，与主程序会话行共用判定）
   useSessionActivity,
   setActiveSession,

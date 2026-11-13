@@ -38,6 +38,75 @@ function resolveModulesRoot(): string {
   return join(process.cwd(), 'dasep-modules')
 }
 
+/** 仓库根（= 模块根的上一级，dasep.modules.yml / dasep.command.yml 所在处）；可用环境变量覆盖。 */
+function resolveRepoRoot(modulesRoot: string): string {
+  const fromEnv = process.env.DASEP_REPO_ROOT
+  if (typeof fromEnv === 'string' && fromEnv.length > 0) return fromEnv
+  return join(modulesRoot, '..')
+}
+
+/**
+ * 读取 dasep.modules.yml 里**已启用**的模块 id（`- id: xxx`，注释行忽略）。
+ *
+ * ★ 为什么技能注册要看这份清单：模块技能的显示前提是「模块被注入」——
+ *   dasep.modules.yml 里把 `- id: dasep.business` 注释掉，等价于该模块不存在，
+ *   其 skills/ 目录下的技能不该再被注册（否则会出现「模块没加载、技能却还在菜单里」
+ *   的半死状态：技能能进上下文，但它依赖的工具/页面全没装配）。
+ *
+ * @returns `undefined` = 没有清单文件（不限制，兼容旧环境）；`Set`（含空集）= 严格按清单。
+ */
+function readEnabledModuleIds(repoRoot: string): Set<string> | undefined {
+  const file = join(repoRoot, 'dasep.modules.yml')
+  if (!existsSync(file)) return undefined
+  const ids = new Set<string>()
+  try {
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const t = line.trim()
+      if (t === '' || t.startsWith('#')) continue
+      const m = /^-\s*id\s*:\s*([\w.-]+)\s*$/.exec(t)
+      if (m !== null) ids.add(m[1])
+    }
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'readEnabledModuleIds' }, error, { file })
+    return undefined
+  }
+  return ids
+}
+
+/**
+ * 读取 dasep.command.yml 顶层 excludes（斜杠命令/技能**原始名**）。
+ *
+ * ★ 技能的第二道开关：出现在 excludes 里的技能不显示、不注册。逐行解析
+ *   （`- 项` 收集；注释 / 空行跳过不中断段，与 vite.config 的 resolveCommandExcludes 同规则）。
+ *   openapi-forge 这类「技能 + 工具」组合还有连带效果：技能不被 session 引用时，
+ *   模块侧按 `skillToolWhen` 注册的那批工具也不会进 wire。
+ */
+function readCommandExcludes(repoRoot: string): Set<string> {
+  const file = join(repoRoot, 'dasep.command.yml')
+  if (!existsSync(file)) return new Set()
+  const out = new Set<string>()
+  let inSec = false
+  try {
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      if (/^\s*excludes\s*:\s*$/.test(line)) {
+        inSec = true
+        continue
+      }
+      if (!inSec) continue
+      const m = /^\s*-\s*([\w.-]+)\s*$/.exec(line)
+      if (m !== null) {
+        out.add(m[1])
+        continue
+      }
+      if (/^\s*(#|$)/.test(line)) continue // 注释 / 空行：跳过不中断
+      inSec = false // 其他内容 → 段结束
+    }
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'readCommandExcludes' }, error, { file })
+  }
+  return out
+}
+
 /** 极简 YAML frontmatter 解析（本扫描只需 name/description 标量；与 dasep-skill-pack 同款）。 */
 function parseFrontmatter(raw: string): { data: Record<string, unknown>; body: string } | undefined {
   const firstLineEnd = raw.indexOf('\n')
@@ -118,6 +187,13 @@ function buildCandidates(root: string): SkillCandidate[] {
     log().warn(NAME + ': 模块根不存在，跳过模块技能注册', { where: FILE + '#buildCandidates', root })
     return []
   }
+  const repoRoot = resolveRepoRoot(root)
+  // 前提一：模块必须被注入（dasep.modules.yml）。undefined = 无清单 → 不限制。
+  const enabledIds = readEnabledModuleIds(repoRoot)
+  const enabledDirs =
+    enabledIds === undefined ? undefined : new Set([...enabledIds].map((id) => id.replace(/\./g, '-')))
+  // 前提二：技能名不在 dasep.command.yml 的 excludes 里。
+  const cmdExcludes = readCommandExcludes(repoRoot)
   const candidates: SkillCandidate[] = []
   let modules: string[]
   try {
@@ -130,6 +206,11 @@ function buildCandidates(root: string): SkillCandidate[] {
     return candidates
   }
   for (const mod of modules) {
+    // 前提一：模块没在 dasep.modules.yml 里启用 → 它的技能一律不注册（模块不存在）。
+    if (enabledDirs !== undefined && !enabledDirs.has(mod)) {
+      log().debug(NAME + ': ' + mod + ' 未在 dasep.modules.yml 启用，跳过其技能')
+      continue
+    }
     const skillsDir = join(root, mod, 'skills')
     if (!existsSync(skillsDir)) continue
     let skillDirs: string[]
@@ -157,6 +238,11 @@ function buildCandidates(root: string): SkillCandidate[] {
           log().warn(NAME + ': ' + mod + '/' + skillId + ' frontmatter 缺 name/description，跳过', {
             where: FILE + '#buildCandidates',
           })
+          continue
+        }
+        // 前提二：技能被 dasep.command.yml 排除 → 不注册（`/` 菜单不显示，模块工具随之不上 wire）。
+        if (cmdExcludes.has(nm)) {
+          log().info(NAME + ': ' + nm + ' 在 dasep.command.yml excludes 中，跳过', { where: FILE + '#buildCandidates' })
           continue
         }
         candidates.push({
