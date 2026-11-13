@@ -30,7 +30,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ensureDigitalEmployeeSchema, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
 import { createAppDbAt, ensureMetaSchema, createSessionMetaStore, createMessageMetaStore, readDesktopConfig } from '@dasep-ai/storage'
 import { type IEmployeeSessionStore, type EmployeeSession } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
-import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, normalizeChatMode, setSessionChatMode, setSessionFormRef } from '@dasep-ai/common'
+import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, addSessionSkillRef } from '@dasep-ai/common'
+import { parseSkillRefFromText } from './dasep-skill-pack-index.ts'
 
 export const name = 'dasep-meta'
 
@@ -683,6 +684,28 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 })
                 return { sessionId, active }
             }
+            /**
+             * 「本轮显式 `/技能` 引用」前置写入会话技能激活集（进程内镜像，不入库）。
+             *
+             * 与 setFormRef 同款时序：前端在 `prompt()` 之前算一次写进来。技能工具注册时挂的
+             * `when` 准入条件在本轮 `tools.resolve` 准入阶段实时读这份镜像 —— 前置写入后当轮
+             * admitted 快照即包含已引用技能的工具，不必等到下一轮 resolve 重建。
+             * 优先显式 skillId；否则从本轮文本解析 `/<skill-id>` 或 slash 短名；未命中 → no-op。
+             */
+            case 'setSkillRef': {
+                const sessionId = argString(args, 'sessionId')
+                let skillId = typeof args.skillId === 'string' ? args.skillId.trim() : ''
+                if (skillId === '') {
+                    skillId = parseSkillRefFromText(typeof args.text === 'string' ? args.text : '') ?? ''
+                }
+                if (skillId !== '') addSessionSkillRef(sessionId, skillId)
+                log().info('技能引用状态已更新', {
+                    ...WHERE,
+                    fn: 'sessionMeta/setSkillRef',
+                    fields: { sessionId, skillId: skillId || null },
+                })
+                return { sessionId, skillId: skillId || null }
+            }
             case 'setTitle': {
                 const title = args.userTitle
                 const sessionId = argString(args, 'sessionId')
@@ -706,6 +729,7 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 // 模式镜像同步清掉（会话真删除；归档不调这里，撤销归档后模式仍在）。
                 forgetSessionChatMode(argString(args, 'sessionId'))
                 forgetSessionFormRef(argString(args, 'sessionId'))
+                forgetSessionSkillRefs(argString(args, 'sessionId'))
                 return undefined
             default:
                 throw new Error(`未知会话元数据方法：${fn}`)

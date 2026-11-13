@@ -6,6 +6,8 @@ import {
   filterAssemblyTools,
   filterBusinessTools,
   filterSkillTools,
+  skillDenyNames,
+  parseInvokedPackSkillIds,
   MAX_CONSECUTIVE_NOT_FOUND,
   NOT_FOUND_SENTINEL,
   slimSchemas,
@@ -275,6 +277,26 @@ test('filterSkillTools: officeNames 空集（无技能包）→ 原样返回等�
   assert.notEqual(kept, all)
 })
 
+// ── 技能轴独立于任务档：strong 档未激活技能工具仍摘（2026-11-13 用户口径）─────────
+
+test('skillDenyNames: 未激活技能工具进 deny，非技能工具不进', () => {
+  const deny = skillDenyNames(['read', 'skill', 'summarize_documents', 'ppt_slides', 'pwsh'], OFFICE, new Set())
+  assert.deepEqual(deny.sort(), ['ppt_slides', 'summarize_documents'].sort())
+})
+
+test('skillDenyNames: 已激活技能的 allow_tools 豁免，不进 deny', () => {
+  const deny = skillDenyNames(
+    ['summarize_documents', 'word_create', 'pdf_split'],
+    OFFICE,
+    new Set(['summarize_documents']),
+  )
+  assert.deepEqual(deny, ['word_create', 'pdf_split'])
+})
+
+test('skillDenyNames: 技能包全集为空 → deny 空集（fail-open 不裁）', () => {
+  assert.deepEqual(skillDenyNames(['read', 'summarize_documents'], new Set(), new Set()), [])
+})
+
 // ── 任务档轴给技能轴让路（2026-10-19）：已激活技能的 allow_tools 必须从 light 摘除集豁免 ──
 // 否则「引用技能 → skill 激活成功 → 工具仍被 light 当非核心摘掉」= 引用白引。
 
@@ -301,4 +323,39 @@ test('filterAssemblyTools: light 补刀豁免已激活技能的工具（两轴�
   const kept = filterAssemblyTools(all, 'light', new Set(['summarize_documents'])) as { name: string }[]
   // read / skill 是核心集，summarize_documents 是豁免项；ppt_slides / pwsh 仍摘。
   assert.deepEqual(kept.map((t) => t.name), ['read', 'skill', 'summarize_documents'])
+})
+
+// ── 显式 `/技能` 引用补登 skillRef（2026-11-13 回归：/ 引用走 tool-skill 注入正文，
+// 不经 skill 工具、不触发 post-execute 登记，技能工具被全 deny → 引用后无响应）──
+
+const PACK_IDS = new Set(['doc-summary', 'docx'])
+
+test('parseInvokedPackSkillIds: 行首 `/技能` 命中技能包 id', () => {
+  const messages = [
+    { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '/doc-summary  你好' }] },
+  ]
+  assert.deepEqual(parseInvokedPackSkillIds(messages, PACK_IDS), ['doc-summary'])
+})
+
+test('parseInvokedPackSkillIds: 非技能命令名 / 文件路径 / 分数不命中', () => {
+  const messages = [
+    { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '看下 /plan 这个任务，路径 /usr/bin，比例 5/8' }] },
+  ]
+  assert.deepEqual(parseInvokedPackSkillIds(messages, PACK_IDS), [])
+})
+
+test('parseInvokedPackSkillIds: 非直接用户消息（技能注入 / 目录）不扫描', () => {
+  const messages = [
+    { source: { kind: 'skill-invocation', name: 'doc-summary' }, content: [{ type: 'text', text: '/doc-summary' }] },
+    { source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: '/docx' }] },
+  ]
+  assert.deepEqual(parseInvokedPackSkillIds(messages, PACK_IDS), [])
+})
+
+test('parseInvokedPackSkillIds: 多个手势去重保序；空包 fail-open 返回空', () => {
+  const messages = [
+    { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '/docx 先看 /docx 再 /doc-summary' }] },
+  ]
+  assert.deepEqual(parseInvokedPackSkillIds(messages, PACK_IDS), ['docx', 'doc-summary'])
+  assert.deepEqual(parseInvokedPackSkillIds(messages, new Set()), [])
 })

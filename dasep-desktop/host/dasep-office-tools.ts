@@ -22,8 +22,9 @@
  * name/description/parameters/output{schema,render}/execute，timeoutMs 为正有限数。
  * `ctx.tools` 缺失（host MiniContext）→ 安全 no-op，不阻断启动。
  */
-import { officeTools } from '../tools/office/index.ts'
+import { officeTools, officeToolGroups } from '../tools/office/index.ts'
 import type { OfficeToolDefinition } from '../tools/office/index.ts'
+import { skillToolWhen } from './dasep-skill-pack-index.ts'
 import { configureLlm, llmReady, type LlmStreamCall } from '../tools/office/llm.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { appendFileSync, mkdirSync } from 'node:fs'
@@ -86,9 +87,9 @@ function withAudit(tool: OfficeToolDefinition): OfficeToolDefinition {
   }
 }
 
-/** DSH `ctx.tools` 的最小面（register 即注册入口）。 */
+/** DSH `ctx.tools` 的最小面（register 即注册入口；options.when = 步骤准入条件）。 */
 interface OfficeToolRegistry {
-  register(tool: OfficeToolDefinition): unknown
+  register(tool: OfficeToolDefinition, options?: { when?: (context: { agent?: unknown }) => boolean }): unknown
 }
 
 /** apply 收到的 cordis 上下文（只声明用到的面；`get`/`root`/`llm` 用于解析 llm 服务）。 */
@@ -227,12 +228,17 @@ function registerAll(ctx: PluginContext): void {
   }
   const tools = officeTools()
   let registered = 0
-  for (const tool of tools) {
-    try {
-      registry.register(withAudit(tool))
-      registered += 1
-    } catch (error) {
-      logCatch(log(), { ...WHERE, fn: 'register' }, error, { tool: tool.name })
+  // 按技能分组注册：每个工具绑所属技能的 `when` 准入条件——仅本会话激活了该技能才 admitted。
+  // 未激活 → when=false，不进 admitted 快照，模型看不到（等效隐藏，且不受 restrict 快照时序限制）。
+  for (const [skillId, group] of Object.entries(officeToolGroups)) {
+    const when = skillToolWhen(skillId)
+    for (const tool of group) {
+      try {
+        registry.register(withAudit(tool), { when })
+        registered += 1
+      } catch (error) {
+        logCatch(log(), { ...WHERE, fn: 'register' }, error, { tool: tool.name })
+      }
     }
   }
   log().info(`office tools: 已注册 ${registered}/${tools.length} 个基础办公工具`, {

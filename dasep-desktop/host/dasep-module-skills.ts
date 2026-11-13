@@ -99,6 +99,7 @@ interface SkillProviderLike {
 
 interface PluginContext {
   get?: (name: string, strict?: boolean) => unknown
+  inject?: (deps: string[], cb: (scoped: PluginContext) => void) => void
 }
 
 function skillsService(ctx: PluginContext): SkillsLike | undefined {
@@ -179,20 +180,16 @@ function buildCandidates(root: string): SkillCandidate[] {
 }
 
 /**
- * apply：扫描模块技能目录并注册到 `ctx.skills`（modelInvocable=true / userInvocable=true）。
- * 失败容忍：skills 服务缺失 / 无模块技能 → 记日志，不阻断 DSH 启动。
+ * 在给定作用域上注册模块技能 provider。
+ * @returns true = 已完成注册（或确认无模块技能，无需再等）；false = skills 服务尚未就绪，可挂懒注入重试。
  */
-export function apply(ctx?: PluginContext): void {
-  if (ctx === undefined) return
-  const skills = skillsService(ctx)
-  if (skills === undefined || typeof skills.registerProvider !== 'function') {
-    log().warn(NAME + ': skills 服务不可用，模块技能未注册（不影响 DSH 其他能力）', { where: FILE + '#apply' })
-    return
-  }
+function registerModulePack(scope: PluginContext): boolean {
+  const skills = skillsService(scope)
+  if (skills === undefined || typeof skills.registerProvider !== 'function') return false
   const candidates = buildCandidates(resolveModulesRoot())
   if (candidates.length === 0) {
     log().info(NAME + ': dasep-modules/*/skills 下未发现模块技能')
-    return
+    return true
   }
   const provider: SkillProviderLike = {
     name: NAME,
@@ -212,5 +209,27 @@ export function apply(ctx?: PluginContext): void {
     log().info(NAME + ': 已注册 ' + candidates.length + ' 个模块技能（modelInvocable=true / userInvocable=true）')
   } catch (error) {
     logCatch(log(), { ...WHERE, fn: 'registerProvider' }, error, { count: candidates.length })
+  }
+  return true
+}
+
+/**
+ * apply：扫描模块技能目录并注册到 `ctx.skills`（modelInvocable=true / userInvocable=true）。
+ * 失败容忍：skills 服务缺失 / 无模块技能 → 记日志，不阻断 DSH 启动。
+ * 时序：apply 时 skills 服务常常尚未 provide（与 dasep-skill-pack / office-tools 同口径），
+ * 先即时尝试一次；未就绪则按 cordis 懒注入等 skills 就绪后补注册。
+ */
+export function apply(ctx?: PluginContext): void {
+  if (ctx === undefined) return
+  if (registerModulePack(ctx)) return
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['skills'], (scoped) => { registerModulePack(scoped) })
+      log().warn(NAME + ': apply 时 skills 服务未就绪，已挂懒注入等待就绪后注册模块技能', { where: FILE + '#apply' })
+    } catch (error) {
+      log().warn(NAME + ': skills 服务不可用，模块技能未注册（不影响 DSH 其他能力）', { where: FILE + '#apply', error: String(error) })
+    }
+  } else {
+    log().warn(NAME + ': skills 服务不可用，模块技能未注册（不影响 DSH 其他能力）', { where: FILE + '#apply' })
   }
 }

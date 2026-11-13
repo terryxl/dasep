@@ -184,6 +184,9 @@ import {
   hitPasteSlotAt,
   syncPasteCaret,
   PASTE_BUBBLE_INSET,
+  // 输入框随内容自适应高度（2026-11-13）：数字员工单聊/群聊/会议室的 ChatComposer
+  // 从 barrel 按名取用，与主程序 Chat 页共用同一实现（最多 12 行）。
+  useAutoResizeTextarea,
   // 模型任务中途询问确认弹层（主程序 Chat / 数字员工群聊·单聊共用，2026-11-10）
   QuestionOverlay,
   // 2026-11-11：通用接入层（三处页面只传 scopes），必须随 vendor-shim 一起保留导出。
@@ -303,6 +306,8 @@ import {
   hitPasteSlotAt,
   syncPasteCaret,
   PASTE_BUBBLE_INSET,
+  // 输入框随内容自适应高度（2026-11-13，三处输入框共用）
+  useAutoResizeTextarea,
   // 模型任务中途询问确认弹层（2026-11-10）
   QuestionOverlay,
   // 2026-11-11：通用接入层（三处页面只传 scopes），必须随 vendor-shim 一起保留导出。

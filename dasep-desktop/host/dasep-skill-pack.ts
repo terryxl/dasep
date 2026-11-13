@@ -129,6 +129,7 @@ interface SkillProviderLike {
 /** 插件 apply 收到的 cordis 上下文（只声明用到的面）。 */
 interface PluginContext {
   get?: (name: string, strict?: boolean) => unknown
+  inject?: (deps: string[], cb: (scoped: PluginContext) => void) => void
 }
 
 /** 取 `skills` 服务；未挂载返回 undefined（不抛、不告警）。 */
@@ -182,23 +183,17 @@ function buildCandidates(assetRoot: string): SkillCandidate[] {
 }
 
 /**
- * apply：读取 asset 并注册 9 个技能到 `ctx.skills`（user-only）。
- * 失败容忍：skills 服务缺失 / 资产缺失 → 记日志，不阻断 DSH 启动。
+ * 在给定作用域上注册内置技能 provider。
+ * @returns true = 已完成注册（或确认资产为空，无需再等）；false = skills 服务尚未就绪，可挂懒注入重试。
  */
-export function apply(ctx?: PluginContext): void {
-  if (ctx === undefined) return
-  const skills = skillsService(ctx)
-  if (skills === undefined || typeof skills.registerProvider !== 'function') {
-    log().warn(`${NAME}: skills 服务不可用，内置办公技能未注册（不影响 DSH 其他能力）`, {
-      where: `${WHERE.file}#apply`,
-    })
-    return
-  }
+function registerPack(scope: PluginContext): boolean {
+  const skills = skillsService(scope)
+  if (skills === undefined || typeof skills.registerProvider !== 'function') return false
   const assetRoot = resolveAssetRoot()
   const candidates = buildCandidates(assetRoot)
   if (candidates.length === 0) {
-    log().warn(`${NAME}: 未发现任何内置技能（assetRoot=${assetRoot}）`, { where: `${WHERE.file}#apply` })
-    return
+    log().warn(`${NAME}: 未发现任何内置技能（assetRoot=${assetRoot}）`, { where: `${WHERE.file}#registerPack` })
+    return true
   }
   const provider: SkillProviderLike = {
     name: NAME,
@@ -220,5 +215,34 @@ export function apply(ctx?: PluginContext): void {
     log().info(`${NAME}: 已注册 ${candidates.length} 个内置办公技能（modelInvocable=false / userInvocable=true，仅用户 / 引用才加载）`)
   } catch (error) {
     logCatch(log(), { ...WHERE, fn: 'registerProvider' }, error, { count: candidates.length })
+  }
+  return true
+}
+
+/**
+ * apply：读取 asset 并注册 9 个技能到 `ctx.skills`（user-only）。
+ * 失败容忍：skills 服务缺失 / 资产缺失 → 记日志，不阻断 DSH 启动。
+ * 时序：apply 时 skills 服务常常尚未 provide（与 office-tools 的 llm/tools 同口径），
+ * 先即时尝试一次；未就绪则按 cordis 懒注入等 skills 就绪后补注册，避免内置技能一直漏挂。
+ */
+export function apply(ctx?: PluginContext): void {
+  if (ctx === undefined) return
+  if (registerPack(ctx)) return
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['skills'], (scoped) => { registerPack(scoped) })
+      log().warn(`${NAME}: apply 时 skills 服务未就绪，已挂懒注入等待就绪后注册内置技能`, {
+        where: `${WHERE.file}#apply`,
+      })
+    } catch (error) {
+      log().warn(`${NAME}: skills 服务不可用，内置办公技能未注册（不影响 DSH 其他能力）`, {
+        where: `${WHERE.file}#apply`,
+        error: String(error),
+      })
+    }
+  } else {
+    log().warn(`${NAME}: skills 服务不可用，内置办公技能未注册（不影响 DSH 其他能力）`, {
+      where: `${WHERE.file}#apply`,
+    })
   }
 }

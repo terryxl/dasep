@@ -20,6 +20,7 @@
  * timeoutMs 为正有限数。`ctx.tools` 缺失（host MiniContext）→ 安全 no-op，不阻断启动。
  */
 import { forgeTools } from '../tools/openapi-forge/index.ts'
+import { skillToolWhen } from './dasep-skill-pack-index.ts'
 import { setLlmPort } from '../tools/openapi-forge/llm.ts'
 import { applyForgeConfig } from '../tools/openapi-forge/config.ts'
 import { generateText } from '../tools/office/llm.ts'
@@ -87,9 +88,9 @@ function withAudit(tool: ForgeToolDefinition): ForgeToolDefinition {
   }
 }
 
-/** DSH `ctx.tools` 的最小面（register 即注册入口）。 */
+/** DSH `ctx.tools` 的最小面（register 即注册入口；options.when = 步骤准入条件）。 */
 interface ForgeToolRegistry {
-  register(tool: ForgeToolDefinition): unknown
+  register(tool: ForgeToolDefinition, options?: { when?: (context: { agent?: unknown }) => boolean }): unknown
 }
 
 /** apply 收到的 cordis 上下文（只声明用到的面）。 */
@@ -213,9 +214,11 @@ function registerAll(ctx: PluginContext): void {
 
   const tools = forgeTools()
   let registered = 0
+  // 绑 `openapi-forge` 技能的 when 准入条件：仅本会话激活该技能才 admitted（其余技能工具同口径）。
+  const when = skillToolWhen('openapi-forge')
   for (const tool of tools) {
     try {
-      registry.register(withAudit(withConfig(tool)))
+      registry.register(withAudit(withConfig(tool)), { when })
       registered += 1
     } catch (error) {
       logCatch(log(), { ...WHERE, fn: 'register' }, error, { tool: tool.name })

@@ -712,6 +712,27 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     setShowDown(dist > 24)
   }
 
+  /**
+   * 容器自身高度变化补底（2026-11-13）：输入框随内容长到 12 行会把消息区压矮 200+px，
+   * 浏览器不会为此发 scroll 事件，上面的 handleScroll 与「消息变化才滚底」的 effect
+   * 都不会触发 → scrollTop 停在旧位置，看着像「滚不到最下面」。
+   * 盯容器尺寸：贴底态补底，并顺手刷新按钮与 nearBottom。
+   */
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (nearBottomRef.current && el.scrollTop + el.clientHeight < el.scrollHeight - 1) {
+        el.scrollTop = el.scrollHeight
+      }
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+      nearBottomRef.current = dist < 60
+      setShowDown(dist > 24)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   /** 点「回到底部」= 平滑滚回底部，并恢复贴底跟随。 */
   const toBottom = () => {
     const el = scrollRef.current
@@ -804,9 +825,9 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             {loadingMore ? '加载中…' : '加载更早'}
           </button>
         )}
-        {messages.length === 0 && status === 'ready' && (
+        {/* {messages.length === 0 && status === 'ready' && (
           <div className={styles.empty}>暂无消息</div>
-        )}
+        )} */}
         {/* 消息流 + 行内压缩 checkpoint 分隔线：compactions 按 seq 与可见消息交错，
             渲染在「seq 之后第一条消息」之前；落在末尾则追加到最后。不显示释放 token 数。 */}
         {(() => {

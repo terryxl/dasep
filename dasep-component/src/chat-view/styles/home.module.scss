@@ -611,11 +611,14 @@
   resize: none;
   font-family: inherit;
   line-height: 1.6;
-  // 固定两行高度，超出内容出现内滚动条；
-  // 上内边距给足呼吸感（4px 时首行文字几乎贴着上沿，视觉发挤），
-  // 高度：10 + 6（上下 padding）+ 2 × 23.2（行高）≈ 62，正好两行不滚条。
-  height: 62px;
-  overflow-y: auto;
+  // 高度与滚动条由 useAutoResizeTextarea 在 layout 阶段写进 inline style：按实际行数
+  // 1 行起、最多 12 行，超过 12 行才出现竖滚动条；12 行以内 overflow:hidden，一条槽都不留。
+  // 下面两条只是脚本没跑时的兜底（1.6em = 一行，16px = 上下 padding 10 + 6）。
+  // 上内边距给足呼吸感（4px 时首行文字几乎贴着上沿，视觉发挤）。
+  height: auto;
+  min-height: calc(1.6em + 16px);
+  max-height: calc(1.6em * 12 + 16px);
+  overflow-y: hidden;
   padding: 10px 2px 6px;
 }
 .c-input::placeholder {

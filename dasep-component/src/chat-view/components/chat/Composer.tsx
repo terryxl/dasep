@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { ReactNode, RefObject } from "react";
 import QuickChips from "./QuickChips";
 // 弹层 / 扩展类组件懒加载：独立 chunk，首屏不进主包（P1 性能优化）。
@@ -48,6 +48,7 @@ import {
 } from "../../../components/PasteFold";
 import paste from "../../../components/PasteFold.module.scss";
 import home from "../../styles/home.module.scss";
+import { useAutoResizeTextarea } from "../../../hooks/useAutoResizeTextarea.ts";
 
 /** 输入框里一枚还活着的 slash 触发符（`/` 或 `、`）+ 当前高亮项。 */
 interface SlashState {
@@ -266,16 +267,11 @@ export default function Composer({
   }, [text, refSpans, slashSpans, promptSpans, pasteSpans, pastePreview]);
   const mirrorRef = useRef<HTMLDivElement>(null);
   /**
-   * 把滚动条宽度量给镜像层：textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会
-   * 折行错位、标签底色飘到别的字上。`offsetWidth - clientWidth` = 边框 + 滚动条，本件无边框
-   * ⇒ 就是滚动条宽度。随文本重量（滚动条来去只由内容高度决定）。
+   * 输入框随内容长高：1 行起、最多 12 行，超过 12 行才出现竖滚动条。
+   * `--sb`（滚动条宽度，供镜像层让位）也由这个 hook 一并维护 —— 必须在高度/overflow
+   * 写完之后量，否则拿到的是上一帧的滚动条状态，标签底色会错一行。
    */
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    // 变量落在 .c-area 上（textarea 的父节点）：镜像层是它的兄弟，只能从这里继承到
-    if (el === null || el.parentElement === null) return;
-    el.parentElement.style.setProperty("--sb", `${el.offsetWidth - el.clientWidth}px`);
-  }, [text, inputRef]);
+  useAutoResizeTextarea(inputRef, text);
   const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId);
   // 会话模式（仅聊天 / 任务）：仅聊天时工具条上的授权档位换成不可点的「仅聊天」。
   const { mode: chatMode, setMode: setChatMode } = useSessionChatMode(sessionId);
@@ -755,7 +751,7 @@ export default function Composer({
             <textarea
             className={home.cInput}
             id="cInput"
-            rows={3}
+            rows={1}
             ref={inputRef}
             value={text}
             placeholder="我们一起工作吧！  # 引用业务系统表单，/ 调用指令与技能，@ 引用工作空间下文件"

@@ -929,6 +929,11 @@ export function TeamChat(props: TeamChatProps) {
             el.scrollTop = el.scrollHeight
         })
         roRef.current = ro
+        // 同时盯滚动容器自身（2026-11-13）：输入框随内容长到 12 行会把消息区压矮，
+        // 容器尺寸变化**不发 scroll 事件**，只盯子元素会漏掉这次 → 表现为「滚不到最下面」。
+        // 观察容器本身不会因写 scrollTop 而回环（改 scrollTop 不改变元素尺寸）。
+        const box = scrollRef.current
+        if (box !== null) ro.observe(box)
         return () => {
             ro.disconnect()
             roRef.current = null
@@ -1109,9 +1114,9 @@ export function TeamChat(props: TeamChatProps) {
             ) : (
             <div className={styles.scroll} ref={scrollRef} onScroll={onScroll}>
                 {chat.loading && chat.messages.length === 0 && <TeamHistorySkeletonBlock />}
-                {!chat.loading && chat.messages.length === 0 && (
+                {/* {!chat.loading && chat.messages.length === 0 && (
                     <div className={styles.hint}>暂无消息，群聊讨论从这里开始。</div>
-                )}
+                )} */}
                 {chat.hasMore && chat.messages.length > 0 && (
                     <button
                         type="button"

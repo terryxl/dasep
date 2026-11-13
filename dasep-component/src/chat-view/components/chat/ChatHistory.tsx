@@ -267,13 +267,39 @@ export default function ChatHistory({
     nearBottomRef.current = dist < 80;
   }, []);
 
+  /**
+   * 滚动容器**自身尺寸**的观察器（2026-11-13）：输入框随内容长高到 12 行时，历史区会被
+   * flex 压矮 200+px，但浏览器**不会**为此发 scroll 事件 —— 只盯 sizer（内容高度）的
+   * VirtualTurnList RO 也不会触发。结果 scrollTop 停在旧位置、底部内容要更大的 scrollTop
+   * 才够得着，表现为「滚动条滚不到最下面 / 回到底部按钮一直挂着」。
+   * 这里在容器尺寸变化后按贴底态补底，并顺手刷新按钮与 nearBottom。
+   */
+  const boxResizeRoRef = useRef<ResizeObserver | null>(null);
   const setBox = useCallback(
     (el: HTMLDivElement | null) => {
       boxRef.current?.removeEventListener("scroll", onScroll);
+      boxResizeRoRef.current?.disconnect();
+      boxResizeRoRef.current = null;
       boxRef.current = el;
       if (el) {
         el.addEventListener("scroll", onScroll, { passive: true });
         onScroll();
+        if (typeof ResizeObserver !== "undefined") {
+          const ro = new ResizeObserver(() => {
+            const node = boxRef.current;
+            if (node === null) return;
+            // 写 scrollTop 会触发 scroll 事件 → onScroll 会再刷新一次 showDown / nearBottom；
+            // 这里仍显式重算一次，覆盖「用户翻历史、不补底但按钮该出现」的情况。
+            if (nearBottomRef.current && node.scrollTop + node.clientHeight < node.scrollHeight - 1) {
+              node.scrollTop = node.scrollHeight;
+            }
+            const dist = node.scrollHeight - node.scrollTop - node.clientHeight;
+            setShowDown(dist > 24);
+            nearBottomRef.current = dist < 80;
+          });
+          ro.observe(el);
+          boxResizeRoRef.current = ro;
+        }
       }
       sbRef(el);
     },
@@ -959,9 +985,12 @@ export default function ChatHistory({
 
   const toBottom = () => {
     const el = boxRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    // 同步到底，不用 smooth：虚拟列表的 scrollHeight 是估算值，平滑滚动途中测量更新会把
+    // 目标位置继续往下推，容易出现「点了还是没到最下面」。落定后由容器 RO 持续补底。
+    if (el) el.scrollTop = el.scrollHeight;
     // 点「回到底部」= 重新回到贴底态：此后内容撑高继续自动补底。
     nearBottomRef.current = true;
+    setShowDown(false);
   };
 
   return (
@@ -1001,9 +1030,9 @@ export default function ChatHistory({
                   )}
                 </div>
               )}
-              {status === "ready" && messages.length === 0 && !mayHaveHistory && (
+              {/* {status === "ready" && messages.length === 0 && !mayHaveHistory && (
                 <div className={chat.histState}>暂无消息，开始你的第一句对话吧</div>
-              )}
+              )} */}
             </>
           }
         />

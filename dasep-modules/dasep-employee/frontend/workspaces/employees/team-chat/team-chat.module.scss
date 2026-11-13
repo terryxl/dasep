@@ -52,8 +52,8 @@
 
 /* 消息滚动区。
    gap 40px / 内边距与单聊 .scroll 同口径（对齐「新建任务」对话窗口的消息间距）。
-   ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距 12px，
-   滚动条若占位会让气泡边缘比输入盒内收 8~15px，两栏看起来就不等宽了。 */
+   ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距 8px
+   （2026-11-13 由 12px 调小），滚动条若占位会让气泡边缘比输入盒内收 8~15px，两栏就不等宽了。 */
 .scroll {
   box-sizing: border-box;
   flex: 1;
@@ -62,7 +62,7 @@
   display: flex;
   flex-direction: column;
   gap: 40px;
-  padding: 16px 12px 18px;
+  padding: 16px 8px 18px;
   scrollbar-width: none;
 }
 .scroll::-webkit-scrollbar {
@@ -399,7 +399,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 12px 18px;
+  /* 与 .scroll / 输入盒同步收窄左右留白（2026-11-13） */
+  padding: 14px 8px 18px;
 }
 
 .chainCard {

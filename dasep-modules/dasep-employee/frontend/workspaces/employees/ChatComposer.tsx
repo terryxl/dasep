@@ -22,9 +22,9 @@
  * 发送可行性（canSend）由外层通过 sendDisabled 全权控制——组件不猜业务规则
  * （比如「有附件无正文也可发」只有单聊知道）。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import {
-  ICONS, useFoldedPastes, scanMarkers, PasteMirrorContent, PasteDelButton,
+  ICONS, useAutoResizeTextarea, useFoldedPastes, scanMarkers, PasteMirrorContent, PasteDelButton,
   hitPasteSlotAt, syncPasteCaret, PASTE_BUBBLE_INSET,
 } from '@dasep-ai/component'
 import styles from './employees.module.scss'
@@ -154,13 +154,10 @@ export function ChatComposer(props: ChatComposerProps) {
   const areaRef = useRef<HTMLTextAreaElement>(null)
   /** 镜像层（占位气泡画在这里）：滚动随 textarea 同步。 */
   const mirrorRef = useRef<HTMLDivElement>(null)
-  // textarea 出现竖滚动条后内容区窄掉一条，镜像层不跟着窄就会错位 ——
-  // 把滚动条宽度量给 --sb（镜像层 padding-right 消费），随 value 变化重算。
-  useLayoutEffect(() => {
-    const el = areaRef.current
-    if (el === null || el.parentElement === null) return
-    el.parentElement.style.setProperty('--sb', `${el.offsetWidth - el.clientWidth}px`)
-  }, [value])
+  // 输入框随内容长高：1 行起、最多 12 行，超过 12 行才出现竖滚动条。
+  // `--sb`（滚动条宽度，供镜像层让位）也由 hook 在写完高度/overflow 后一并量好，
+  // 否则镜像层拿的是上一帧的滚动条状态，占位气泡底色会错行。
+  useAutoResizeTextarea(areaRef, value)
   const canSend = disabled !== true && sendDisabled !== true
   // 粘贴长文本（>100 行 / >2000 字）→ 折叠占位气泡（v5 内联：正文只落 nbsp 占位串，
   // 镜像层 chatInputMirror 在占位处画气泡，与正文同行）；发送时 compose 原位替换成全文。
@@ -404,6 +401,7 @@ export function ChatComposer(props: ChatComposerProps) {
             <textarea
             ref={areaRef}
             className={styles.chatInput}
+            rows={1}
             value={value}
             placeholder={placeholder}
             disabled={disabled}

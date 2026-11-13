@@ -41,6 +41,7 @@ import { MultiSelectDropdown, getWorkspaceHost, toast } from '@dasep-ai/componen
 import type { EmployeeDetail, TeamDetail, TeamQuota } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { GROUP_AVATAR_CHOICES } from './market/employeeAvatars'
+import { TeamBuilderPromptSamples } from './TeamBuilderPromptSamples'
 import styles from './employees.module.scss'
 
 /** 团队创建/编辑表单的状态 + 动作（两种载体共用；按钮位置由载体决定）。 */
@@ -403,6 +404,11 @@ export function TeamCreateFields({ state, employees }: {
           </div>
         </div>
       )}
+
+      {/* ③ 页面最底部：六个行业的「和管家对话建团队」示例，默认全部展开、不折叠。
+          只在新建模式显示；编辑已有群聊时不需要再引导去和管家对话。
+          独立页与弹窗版共用本字段区，所以两个新建入口都能看到（各自外层容器可滚动）。 */}
+      {state.editTeam === null && <TeamBuilderPromptSamples />}
     </>
   )
 }

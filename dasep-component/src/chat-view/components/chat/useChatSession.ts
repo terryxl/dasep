@@ -67,6 +67,32 @@ async function syncFormRefToSession(sid: string, text: string): Promise<void> {
   }
 }
 
+/**
+ * 把「本轮显式 `/技能` 引用」前置写入 DSH 进程内镜像（`sessionMeta/setSkillRef`）。
+ *
+ * 与 syncFormRefToSession 同款时序：必须在 `prompt()` 之前 await。技能工具注册时挂的 `when`
+ * 准入条件在本轮 `tools.resolve` 准入阶段实时读这份镜像 —— 前置写入后当轮 admitted 快照即
+ * 包含已引用技能的工具，不必等下一轮 resolve 重建。后端解析首段 `/<skill-id>` / slash 短名，
+ * 未命中 no-op；失败只 warn、不阻断发送（残留只是「少给工具」，不误伤其它能力）。
+ */
+async function syncSkillRefToSession(sid: string, text: string): Promise<void> {
+  if (!text.trim().startsWith("/")) return;
+  try {
+    await client.setSessionSkillRef(sid, text);
+    log.debug("技能引用状态已下发", {
+      op: "apply",
+      where: "useChatSession.ts#syncSkillRefToSession",
+      fields: { sessionId: sid },
+    });
+  } catch (error: unknown) {
+    log.warn("技能引用状态下发失败（本轮技能工具可能沿用上一轮）", {
+      op: "apply",
+      where: "useChatSession.ts#syncSkillRefToSession",
+      fields: errorFields(error, { sessionId: sid }),
+    });
+  }
+}
+
 /** 发起聊天后等待模型首次回复的超时（ms）：超时未收到任何 assistant 帧/事件 → 前端兜底提示，
  * 避免模型配置异常 / 网络不可用时界面静默无反应。 */
 const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
@@ -2042,6 +2068,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     async (text: string, opts?: { requestId?: string; mode?: FollowupMode }): Promise<boolean> => {
       const trimmed = text.trim();
       if (!trimmed) return false;
+      // 会话 id：命令分支内若新建会话会回填到这里，下方普通 prompt 路径复用，避免重复建会话。
+      let sid: string | null = activeId;
       // ★ 执行中追加「压缩上下文」→ 直接拦截（不排队、不建乐观气泡、不占并发槽位）。
       //   压缩是整段历史重发的命令轮，本轮未结束就追加只会排在当前轮后面空等，
       //   而当前轮往往正因上下文满而濒临失败（2026-11-05 实测 166s 才报 PI_AI_ERROR）。
@@ -2056,12 +2084,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         });
         return false;
       }
-      // ★ Slash 命令拦截：以 / 开头的输入不是发给模型的消息，而是 DSH 命令轮。
-      //   直接走 commands/execute（不建乐观气泡、不占 prompt 槽位）。
-      //   已知命令：/compact /goal /plan /permission 等——DSH 侧 commands/list 注册的命令。
-      //   这里不做命令白名单（避免命令新增时漏配），凡是 / 开头且非空的都走 execute。
+      // ★ Slash 命令拦截：先尝试把以 / 开头的输入当 DSH 命令走 commands/execute
+      //   （不建乐观气泡、不占 prompt 槽位）。已知命令：/compact /goal /plan /permission
+      //   等——DSH 侧 commands/list 注册的命令。execute 解析不到命令（返回空）时，
+      //   说明这是技能 `/<skill-id>` 引用（如 /doc-summary）或未登记 slash，不能吞掉，
+      //   交回下方普通 prompt 路径发给模型（见分支内 commandId 判定）。
       if (trimmed.startsWith("/")) {
-        let sid = activeId;
         if (!sid) {
           sid = await createSessionOnce();
           if (!sid) return false;
@@ -2090,12 +2118,24 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
               sourceEventSeq: resp?.result?.sourceEventSeq ?? null,
             },
           });
-          if (cmdName === "/compact") {
-            // 不自动清除——行内分隔线作为永久标记保留在聊天流中。
-            // compaction/summary 事件到达时也会 setCompactionStatus("done")，保持一致。
-            setCompactionStatus("done");
+          // 只有真正解析到注册命令（vendor commands/service 返回 commandId）才是命令轮，
+          // 到此结束、不发模型。命令未解析（resp 为空 / 无 commandId）多为技能 `/<skill-id>`
+          // 引用（如 /doc-summary）或未登记 slash —— 不能吞掉，交回下方普通 prompt 路径：
+          // tool-skill pre-step 识别手势注入技能正文，模型据此激活对应技能。
+          if (resp?.commandId === undefined) {
+            log.info("slash 未命中注册命令，按普通消息发送", {
+              op: "slash-execute",
+              where: "useChatSession.ts#submit",
+              fields: { sessionId: sid, command: cmdName },
+            });
+          } else {
+            if (cmdName === "/compact") {
+              // 不自动清除——行内分隔线作为永久标记保留在聊天流中。
+              // compaction/summary 事件到达时也会 setCompactionStatus("done")，保持一致。
+              setCompactionStatus("done");
+            }
+            return true;
           }
-          return true;
         } catch (err) {
           log.error("slash 命令执行失败", {
             op: "slash-execute",
@@ -2126,10 +2166,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       //   且窗口内一条消息都没有（durable 为空）才算「空会话」。
       //   ⚠️ cursorRef / durableRef 都在 snapshot 分支里**同步**赋值（不经过 RAF），
       //      所以「重开一个已有一轮对话的老会话」在这里必然 durable 非空 → 绝不触发。
-      const createdNow = activeId === null;
+      if (!sid) sid = activeId;
+      const createdNow = sid === null;
       const snapshotApplied = cursorRef.current >= 0;
       const isFirstQuestion = createdNow || (snapshotApplied && durableRef.current.length === 0);
-      let sid = activeId;
       // ★ 每次提问前都按「输入框下面选定的档」重推一次 Node 侧 store。
       // 提示词里的 `Current permission:` 与 skill-guard 的拦截都读这个**进程级单例**，
       // 别的窗口/会话切档、DSH 重启都会让它漂移；只在建会话时推一次不够 —— 那种做法会让
@@ -2162,6 +2202,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // `<quote>` 块，决定业务表四工具与 `dasep:business-forms` 说明段进不进场。
       // 必须在 prompt() 之前完成（wire 工具在装配时定死）。
       await syncFormRefToSession(sid, trimmed);
+      // ★ 技能引用状态（每轮都推）：本轮文本首段 `/<skill-id>` 决定该技能工具是否进本轮 wire。
+      // 必须在 prompt() 之前完成（when 准入在本轮 resolve 准入阶段实时读镜像）。
+      await syncSkillRefToSession(sid, trimmed);
       // ── T5 并发闸门：先过闸再发 ────────────────────────────────────────────
       // 超额是**排队**（不是拒绝）。这里可能挂住数十秒，直到被补位；用户点「取消排队」→
       // acquireSlot 返回 null → 本函数返回 false → Chat.tsx 把正文放回输入框。

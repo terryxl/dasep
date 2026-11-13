@@ -775,6 +775,11 @@ export interface DasepClient {
    * assemble 会把 `dasep_table_*` 从 wire 里摘掉。必须在 `prompt()` **之前** await。
    */
   setSessionFormRef(sessionId: string, active: boolean): Promise<{ sessionId: string; active: boolean }>
+  /**
+   * 声明「本轮显式 `/技能` 引用」——只写 DSH 进程内镜像（不落库）。后端解析首段
+   * `/<skill-id>` / slash 短名；未命中 no-op。必须在 `prompt()` **之前** await。
+   */
+  setSessionSkillRef(sessionId: string, text: string): Promise<{ sessionId: string; skillId: string | null }>
   /** 会话元数据列表；pinnedOnly=true 只取已置顶。 */
   listSessionMeta(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
   /** 读一条消息元数据（标签/收藏/上下文/摘要）；无记录返回 undefined。 */
@@ -1222,6 +1227,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<{ sessionId: string; active: boolean }>(
         `${DASEP_META_CHANNEL}/sessionMeta/setFormRef`,
         { args: { sessionId, active } },
+      ),
+    setSessionSkillRef: (sessionId: string, text: string) =>
+      caller.call<{ sessionId: string; skillId: string | null }>(
+        `${DASEP_META_CHANNEL}/sessionMeta/setSkillRef`,
+        { args: { sessionId, text } },
       ),
     listSessionMeta: (opts?: { pinnedOnly?: boolean }) =>
       caller.call<SessionMetaRow[]>(`${DASEP_META_CHANNEL}/sessionMeta/list`, { args: { pinnedOnly: !!opts?.pinnedOnly } }),

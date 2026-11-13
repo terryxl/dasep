@@ -16,13 +16,18 @@
  * 能力」（`reasoningEfforts` / `defaultEffort`），由前端读目录后随请求下发。host 侧读不到这份
  * 已保存的能力 → 按「不支持」处理，一个字都不发（详见文末 agent/request 处的说明）。
  *
- * ## 三个事件的分工（缺一不可）
- *  - `agent/pre-step`（payload 含 messages + agent，每个 step 一次）：算 profile + **restrict 工具**
- *    （restrict 需要 agent.ctx.tools，pre-step 里 agent 已就绪）。同时维护本 agent 的
+ * ## 四个事件的分工（缺一不可）
+ *  - `agent/created`（agent 构造完成、首轮 resolve 之前）：按会话模式 / 矩阵 pin / 默认 light
+ *    **预挂 restrict**。preStep() 顺序是「tools.resolve → assemble 采集工具 → 派发 pre-step」，
+ *    只在 pre-step 挂 restrict 会晚于本轮 resolve，首轮 wire 仍是全量快照；created 预挂后首轮
+ *    resolve / provider 采集即按裁剪后的可见集走。
+ *  - `agent/pre-step`（payload 含 messages + agent，每个 step 一次）：按用户文本重算 profile +
+ *    **restrict 工具**（restrict 需要 agent.ctx.tools，pre-step 里 agent 已就绪）。同时维护本 agent 的
  *    `hiddenByUs`（我们藏掉的本地工具名）与 `availableByUs`（保留的本地工具名）。
- *  - `system-prompt/assemble`（装配完成后的水瀑）：**补刀裁 wire tools**——preStep() 是先
- *    assemble（采集工具定义）再派发 pre-step，所以档位刚生效的那一步（典型：会话第一轮）
- *    请求仍带全量工具快照；这里直接改写 assembly.tools，保证每次请求的工具清单与当前档一致。
+ *  - `system-prompt/assemble`（装配水瀑）：**补刀裁工具用法段落 + 兜底静态裁剪**。注意当前 vendor
+ *    契约里工具声明归 provider 所有、waterfall 产物不含 `tools`（返回值用外层采集集覆盖），所以在
+ *    这里回写 `result.tools` 不生效；真正决定 wire 的是 restrict（created / pre-step 挂载）。本层
+ *    仍保留：裁掉被隐藏工具自带的 `tool:<name>` 提示词段落，以及一档未挂上时的静态兜底。
  *  - `tools/pre-execute`（每次工具调用前）：**保守兜底**——若模型调用了 `hiddenByUs` 里的本地工具
  *    （即「当前会话不可用」的工具），直接 deny 并回灌合成结果「工具 X 不存在，当前会话可用工具：…」，
  *    让模型重新思考、只用现有工具继续。**绝不自动扩容到 strong**。
@@ -45,9 +50,6 @@
  * 由 host/dasep-frontend.patch.yml 的 insert 块挂载（与 dasep-prompt / dasep-skill-guard 同款）。
  */
 
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, getSessionSkillRefs, addSessionSkillRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode, CHAT_MODE_DENY_REASON } from '@dasep-ai/common'
 // 方案 B：员工协作工具名集不再静态 import 模块后端，改由模块 apply() 注册到 ctx
 // （ctx.dasepEmployeeCollabToolIds），host 从 ctx 取、undefined 降级（详见本文件后段）。
@@ -57,6 +59,7 @@ import {
   NO_SKILL_REF_DENY_REASON,
   sessionIdOf,
 } from './dasep-capability.ts'
+import { loadSkillPack, type SkillPackIndex } from './dasep-skill-pack-index.ts'
 import { selectToolProfile, toolsToHide, LIGHT_PROFILE, STRONG_PROFILE, type ToolProfileId } from '../src/lib/tool-profile.ts'
 import { readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源 → **dasep-component** `src/chat-view/lib/toolNotFound.ts`
@@ -147,6 +150,8 @@ interface ProfileState {
    *  turn 边界检测）。不按「成功调用归零」：实测模型会交替「todo_write 失败 / write 成功」，
    *  成功归零导致永远到不了上限、死循环到 loop-breaker 的 50 次硬顶才停（2026-10-16 实测）。 */
   consecutiveNotFound: number
+  /** 上次 light 档豁免集签名（已激活技能 keep + 员工 keep 工具名排序拼接）；豁免集未变才允许幂等短路。 */
+  lastKeepKey: string
   /** 上次见到 pre-step 的 turn 序号（检测新轮次用；-1 = 尚未见过）。 */
   lastTurn: number
   /** 硬停窗口截止（epoch ms）：本轮连续 not-found 达上限后置位，窗口内拒绝**一切**工具调用
@@ -354,45 +359,9 @@ export function filterBusinessTools(tools: readonly unknown[]): unknown[] {
  * pre-execute 兜底拒绝成对。
  * ──────────────────────────────────────────────────────────────────────────── */
 
-/** 技能包映射缓存：skillId → allow_tools；all = 全部技能工具名（用于「是不是技能工具」判定）。 */
-interface SkillPackIndex {
-  map: Map<string, readonly string[]>
-  all: ReadonlySet<string>
-}
-
-let skillPackCache: SkillPackIndex | undefined
-
-/**
- * 读技能包映射（`dasep-desktop/assets/skill-pack.json`，进程内只读一次）。
- * 路径解析同 `dasep-skill-pack.ts`（env `DASEP_SKILL_PACK_DIR` 可覆盖资产根）。
- * 读不到 / 结构不符 → `undefined`（消费方 fail-open 不裁，宁可多给工具）。
- */
+/** 技能包映射（委托共享读取层 `dasep-skill-pack-index`，进程内缓存）。 */
 function skillPack(): SkillPackIndex | undefined {
-  if (skillPackCache !== undefined) return skillPackCache
-  try {
-    const base = typeof process.env.DASEP_SKILL_PACK_DIR === 'string' && process.env.DASEP_SKILL_PACK_DIR !== ''
-      ? process.env.DASEP_SKILL_PACK_DIR
-      : join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
-    const raw: unknown = JSON.parse(readFileSync(join(base, 'skill-pack.json'), 'utf8'))
-    const skills = (raw as { skills?: unknown })?.skills
-    if (!Array.isArray(skills)) return undefined
-    const map = new Map<string, readonly string[]>()
-    const all = new Set<string>()
-    for (const s of skills) {
-      if (s === null || typeof s !== 'object') continue
-      const id = (s as { id?: unknown }).id
-      const tools = (s as { tools?: unknown }).tools
-      if (typeof id !== 'string' || id === '' || !Array.isArray(tools)) continue
-      const names = tools.filter((t): t is string => typeof t === 'string' && t !== '')
-      map.set(id, names)
-      for (const n of names) all.add(n)
-    }
-    if (map.size === 0) return undefined
-    skillPackCache = { map, all }
-    return skillPackCache
-  } catch {
-    return undefined
-  }
+  return loadSkillPack()
 }
 
 /** 该会话已激活技能的 allow_tools 并集（pack 读不到 → undefined = fail-open 不裁）。 */
@@ -532,6 +501,64 @@ export function filterSkillTools(
     const n = toolNameOf(t)
     return n === undefined || !officeNames.has(n) || allowed.has(n)
   })
+}
+
+/**
+ * 纯函数：技能轴 deny 名 = 注册名 ∩ 技能包全集 − 已激活豁免集。
+ *
+ * 与 {@link filterSkillTools} 同口径，但输入是工具名字符串列表（restrict deny 集用名即可），
+ * 便于单测回归「strong 档未激活技能工具仍摘、已激活技能工具豁免」这条独立于任务档轴的口径。
+ */
+export function skillDenyNames(
+  allToolNames: readonly string[],
+  packAll: ReadonlySet<string>,
+  keep: ReadonlySet<string>,
+): string[] {
+  return allToolNames.filter((n) => packAll.has(n) && !keep.has(n))
+}
+
+/**
+ * `/<kebab-name>` 手势正则，与 vendor `tool-skill` 的 `SKILL_GESTURE` 同形：
+ * 行首或空白后的 `/name`，后接空白或行尾；第二个 `/` 或非边界字符中断匹配，
+ * 避免把文件路径（`/usr/bin`）、分数（`5/8`）误判成技能引用。
+ */
+const SKILL_GESTURE_RE = /(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/g
+
+/**
+ * 纯函数：从直接用户消息里解析 `/<skill-id>` 显式引用手势，返回命中技能包 id 的内置技能（去重）。
+ *
+ * 与 vendor tool-skill 同口径：只扫 `source.kind==='user'`（或 `role==='user'`）的直接输入，
+ * 外部文本不能伪造；只认 `packIds` 里存在的技能 id，避免把 `/plan` 等命令短名误登记成技能。
+ *
+ * @param messages  pre-step 载荷的 messages
+ * @param packIds   技能包内全部技能 id
+ */
+export function parseInvokedPackSkillIds(
+  messages: unknown,
+  packIds: ReadonlySet<string>,
+): string[] {
+  if (packIds.size === 0 || !Array.isArray(messages)) return []
+  const re = new RegExp(SKILL_GESTURE_RE.source, 'g')
+  const out: string[] = []
+  for (const m of messages as Array<{ role?: unknown; source?: { kind?: unknown }; content?: unknown }>) {
+    const sourceKind = (m.source as { kind?: unknown })?.kind
+    if (sourceKind !== undefined && sourceKind !== 'user') continue
+    if (m.role !== undefined && m.role !== 'user') continue
+    const blocks = Array.isArray(m.content) ? m.content : []
+    for (const b of blocks) {
+      if (b == null || typeof b !== 'object') continue
+      if ((b as { type?: unknown }).type !== 'text') continue
+      const text = (b as { text?: unknown }).text
+      if (typeof text !== 'string') continue
+      re.lastIndex = 0
+      let mm: RegExpExecArray | null
+      while ((mm = re.exec(text)) !== null) {
+        const name = mm[2]
+        if (name !== undefined && packIds.has(name) && !out.includes(name)) out.push(name)
+      }
+    }
+  }
+  return out
 }
 
 /**
@@ -756,12 +783,46 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
   /**
    * 该 agent 当前档应当摘除的本地工具名（与真实注册名求交集，未注册名不摘）。
    * `extraKeep` = 已激活技能的 allow_tools（见 {@link skillKeepFor}）：light 档不得摘它们。
+   *
+   * ⚠️ 技能工具整体不进档位轴 restrict：可见性改由注册时挂的 `when` 准入条件按会话激活集
+   * 实时判定（见 `dasep-skill-pack-index#skillToolWhen`）。restrict 在挂载时固化 deny 集、且先于
+   * admitted 快照，当轮 pre-step 才补登引用时旧 restrict 已把技能工具剔出 visible，豁免加不回本轮；
+   * `when` 在 resolve 准入阶段逐工具实时读 store，前置写入后当轮 admitted 即可放行。
    */
   const denyFor = (agent: object, profileId: ToolProfileId, extraKeep: ReadonlySet<string> = NO_EXTRA_KEEP): string[] => {
     const tools = c.tools
     if (tools === undefined || typeof tools.schemas !== 'function') return []
     const names = tools.schemas(agent).map((s) => s.name)
-    return toolsToHide(names, profileId, extraKeep)
+    const hidden = toolsToHide(names, profileId, extraKeep)
+    const pack = skillPack()
+    if (pack === undefined) return hidden
+    return hidden.filter((n) => !pack.all.has(n))
+  }
+
+  /**
+   * 技能轴 restrict：**已停用**。技能工具的可见性交给注册时的 `when` 准入条件（见模块头注释），
+   * 不再由 restrict deny 集摘除。保留空实现与签名，避免调用点散落改动；pre-execute 兜底拒绝
+   * 仍在（未激活技能工具被幻觉调用时 deny）。
+   */
+  const skillDenyFor = (_agent: object, _skillKeep: ReadonlySet<string>): string[] => []
+
+  /**
+   * 扫描直接用户消息里的 `/<skill-id>` 显式引用手势，返回命中技能包的内置技能 id（去重）。
+   *
+   * 为什么必须补这一层：vendor tool-skill 对 `/<name>` 引用走 pre-step 直接注入技能正文
+   * （`source.kind='skill-invocation'`），**不调用内核 `skill` 工具**，因此不会触发
+   * `tools/post-execute` 的 skillRef 登记。技能轴若只认 post-execute 登记，这条「用户显式
+   * / 引用」路径上的技能工具会被全部 deny —— 模型收到技能正文却调不动对应工具，表现为
+   * 「发 `/技能 …` 后无响应、不引用技能就正常」。
+   *
+   * 手势正则与 vendor `tool-skill` 的 `SKILL_GESTURE` 同形（行首/空白后的 `/kebab-name`）；
+   * 只认 `source.kind==='user'`（或 role==='user'）的直接输入，外部文本不能伪造；只登记
+   * 技能包里存在的 id，避免把 `/plan` 等命令短名误登记成技能。
+   */
+  const invokedPackSkillIds = (messages: unknown): string[] => {
+    const pack = skillPack()
+    if (pack === undefined) return []
+    return parseInvokedPackSkillIds(messages, pack.ids)
   }
 
   /** 让单 agent 的隐藏集合与给定档一致（幂等：档没变就不动）。 */
@@ -773,6 +834,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       availableByUs: [],
       consecutiveNotFound: 0,
       lastTurn: -1,
+      lastKeepKey: '',
       hardStopUntil: null,
     }
     states.set(agent, state)
@@ -828,16 +890,8 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       return
     }
 
-    // 无档 / strong → 不隐藏：先 lift 旧限制（切回全工具），清状态。
-    if (profileId === null || profileId === 'strong') {
-      // ⚠️ strong 幂等 + 切换日志（2026-10-16 事故可观测性）：之前 light 预建/生效时
-      // strong 切换是静默的（无日志），导致「首轮 light 9 工具 → pre-step 判 strong →
-      // 第二轮 assemble 不裁 → 24 工具」无从排查。现在仅在「确实从 light 切回全量」时
-      // 打一条 info；已是 strong/null 且无残留隐藏 → 幂等直接返回，避免每轮噪音。
-      const wasRestricted =
-        (state.profileId === 'light' || state.profileId === 'chat') &&
-        (state.disposer !== null || state.hiddenByUs.size > 0)
-      if (profileId === state.profileId && !wasRestricted) return
+    // 无档（null）→ 不隐藏：lift 旧限制，全工具。
+    if (profileId === null) {
       if (state.disposer !== null) {
         try {
           state.disposer()
@@ -846,21 +900,63 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         }
         state.disposer = null
       }
-      state.profileId = profileId
+      state.profileId = null
       state.hiddenByUs.clear()
       state.availableByUs = []
       state.consecutiveNotFound = 0
       state.hardStopUntil = null
-      if (wasRestricted) {
-        log().info('工具档已放开：恢复全量工具（离开仅聊天 / 轻量档）', {
+      return
+    }
+
+    // strong → 放开任务档专属工具；技能工具可见性交注册时的 `when` 准入条件（按会话激活集
+    // 实时判定），本分支不再用 restrict deny 技能工具。
+    if (profileId === 'strong') {
+      const deny = skillDenyFor(agent, skillKeepFor(sessionIdOf(agent)))
+      // lift 旧限制（light / chat / 上一轮 strong 的技能 deny），避免叠加。
+      if (state.disposer !== null) {
+        try {
+          state.disposer()
+        } catch {
+          /* ignore */
+        }
+        state.disposer = null
+      }
+      state.profileId = 'strong'
+      state.consecutiveNotFound = 0
+      state.hardStopUntil = null
+      state.hiddenByUs.clear()
+      state.availableByUs = []
+      const agentTools = (agent as AgentLike).ctx?.tools
+      const restrict = agentTools?.restrict
+      if (deny.length === 0 || agentTools === undefined || typeof restrict !== 'function') {
+        // 无未激活技能工具 / restrict 不可用 → 全量放开（技能轴兜底交给 pre-execute）。
+        return
+      }
+      try {
+        state.disposer = restrict.call(agentTools, { deny: [...deny] })
+        state.hiddenByUs = new Set(deny)
+        const allNames = c.tools!.schemas(agent).map((s) => s.name)
+        state.availableByUs = allNames.filter((n) => !state.hiddenByUs.has(n))
+        log().info('strong 档：任务工具全量放开，未激活技能工具仍摘除', {
           where: 'dasep-auto-tool-profile/applyProfile',
-          fields: { previous: 'restricted', next: profileId ?? 'null' },
+          fields: { count: deny.length, tools: deny },
+        })
+      } catch (err) {
+        state.hiddenByUs.clear()
+        log().warn('strong 档技能轴 restrict 失败（退化全量，由既有策略兜底）', {
+          where: 'dasep-auto-tool-profile/applyProfile',
+          fields: { wanted: deny, error: String(err) },
         })
       }
       return
     }
-    // light 且已是 light → 幂等跳过（避免每个 step 重复 lift+restrict）。
-    if (state.profileId === 'light' && state.disposer !== null) return
+    // light 豁免集：已激活技能工具 + 员工协作工具。
+    const sid = sessionIdOf(agent)
+    const keep = mergeKeep(skillKeepFor(sid), employeeKeepForSync(sid))
+    const keepKey = [...keep].sort().join('|')
+    // light 且已是 light、豁免集未变 → 幂等跳过（避免每个 step 重复 lift+restrict）。
+    // 豁免集变了（如本轮 /技能 引用补登 skillRef）必须重挂，否则已引用技能工具仍被旧 restrict 摘掉。
+    if (state.profileId === 'light' && state.disposer !== null && state.lastKeepKey === keepKey) return
 
     // 先 lift 旧的（避免叠加）。
     if (state.disposer !== null) {
@@ -881,8 +977,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
 
     // ⚠️ light 档不得摘「已激活技能」的工具（2026-10-19）：否则引用了技能也调不动。
     // ⚠️ P2/S30：light 档同样不得摘员工协作工具（员工会话缓存命中时豁免，见 mergeKeep）。
-    const sid = sessionIdOf(agent)
-    const deny = denyFor(agent, 'light', mergeKeep(skillKeepFor(sid), employeeKeepForSync(sid)))
+    const deny = denyFor(agent, 'light', keep)
     if (deny.length === 0) {
       state.profileId = 'light'
       state.hiddenByUs.clear()
@@ -907,6 +1002,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
       const disposer = restrict.call(agentTools, { deny: [...deny] })
       state.disposer = disposer
       state.profileId = 'light'
+      state.lastKeepKey = keepKey
       // 记录「我们藏掉的本地工具」与「保留给模型的本地工具」——not-found 兜底只认这俩。
       state.hiddenByUs = new Set(deny)
       const allNames = c.tools!.schemas(agent).map((s) => s.name)
@@ -933,6 +1029,21 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         const agent = (payload as { agent?: object } | undefined)?.agent
         if (agent === undefined || agent === null) return typeof next === 'function' ? next() : undefined
         lastAgent = agent
+
+        // ⭐ 显式 `/技能` 引用补登：tool-skill 注入正文路径不经过 `skill` 工具、不会触发
+        // post-execute 登记，这里按同一个手势正则把引用到的内置技能补进 skill-ref-store，
+        // 使该技能 allow_tools 进入豁免集（否则技能工具全被 deny，引用后无响应）。幂等。
+        {
+          const refSid = sessionIdOf(agent)
+          const invoked = invokedPackSkillIds((payload as { messages?: unknown } | undefined)?.messages)
+          if (invoked.length > 0) {
+            for (const skillId of invoked) addSessionSkillRef(refSid, skillId)
+            log().info('显式 /技能 引用补登 skillRef', {
+              where: 'dasep-auto-tool-profile/pre-step#skill-ref',
+              fields: { sessionId: refSid, skills: invoked },
+            })
+          }
+        }
 
         // ⭐ 会话模式优先于一切（包括 auto/manual）：仅聊天 → 零工具，直接收工。
         // 放在 manual 分支之前 —— 否则手动档会整段跳过，仅聊天就失效了。
@@ -1025,6 +1136,46 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         })
       }
       return typeof next === 'function' ? next() : undefined
+    }) as never,
+  )
+
+  /**
+   * agent/created：在 agent 构造完成后、**首轮 `tools.resolve` 之前**预挂工具档 restrict。
+   *
+   * 为什么必须提前到这里：agent-loop 的 preStep() 顺序是
+   * 「tools.resolve(agent) → systemPrompt.assemble()（provider 采集 wire schemas）→ 派发
+   * agent/pre-step 瀑布」。本插件原先只在 pre-step 挂 restrict —— 晚于本轮 resolve，首轮
+   * toolSet admitted 集与 assemble 快照都还是全量（表现：日志记了「已摘除 N 个」，首轮请求
+   * 仍带全量 97 个工具）。`agent/created` 在 initializeAgent 收尾、首个 preStep 之前派发，
+   * 此时挂上 restrict，首轮 resolve / provider 采集即按裁剪后的可见集走。
+   *
+   * 档位预判（created 时还没有用户文本可判）：
+   *  - 会话模式 = 仅聊天 → chat（零工具）；
+   *  - 矩阵 pin = strong → strong；
+   *  - 其余 → light（auto 默认）。
+   * pre-step 随后按真实用户输入重算覆盖（light↔strong）；晚注册的工具由 `tools/change`
+   * 监听重放补挂。失败口径同全文：warn 退化，绝不打断创建流程。
+   */
+  c.on(
+    'agent/created',
+    ((payload: unknown) => {
+      try {
+        const agent = (payload as { agent?: object } | undefined)?.agent
+        if (agent === undefined || agent === null) return
+        const sid = sessionIdOf(agent)
+        if (getSessionChatMode(sid) === 'chat') {
+          applyProfile(agent, 'chat')
+          return
+        }
+        if (currentMode() === 'manual') return
+        const pin = profilePin(sid)
+        applyProfile(agent, pin === 'strong' ? 'strong' : 'light')
+      } catch (err) {
+        log().warn('agent/created 预挂工具档失败（退化全工具，由 pre-step 重算兜底）', {
+          where: 'dasep-auto-tool-profile/agent-created',
+          fields: { error: String(err) },
+        })
+      }
     }) as never,
   )
 
@@ -1263,16 +1414,24 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           if (agentEarly !== undefined) {
             const pack = skillPack()
             if (pack !== undefined) {
+              const assembleSid = sessionIdOf(agentEarly)
+              const allowed = allowedSkillTools(assembleSid) ?? new Set<string>()
               const beforeSkill = wire.length
-              wire = filterSkillTools(wire, pack.all, allowedSkillTools(sessionIdOf(agentEarly)) ?? new Set())
+              const wireSkillNames = wire.map(toolNameOf).filter((n): n is string => n !== undefined && pack.all.has(n))
+              wire = filterSkillTools(wire, pack.all, allowed)
               result.tools = wire
               const removedSkill = beforeSkill - wire.length
-              if (removedSkill > 0) {
-                log().info('assemble 裁掉未激活技能的工具', {
-                  where: 'dasep-auto-tool-profile/system-prompt-assemble/skill',
-                  fields: { before: beforeSkill, after: wire.length, removed: removedSkill },
-                })
-              }
+              log().info('assemble 技能轴裁剪', {
+                where: 'dasep-auto-tool-profile/system-prompt-assemble/skill',
+                fields: {
+                  sessionId: assembleSid,
+                  allowedTools: [...allowed],
+                  wireSkillTools: wireSkillNames,
+                  before: beforeSkill,
+                  after: wire.length,
+                  removed: removedSkill,
+                },
+              })
             }
           }
           if (currentMode() !== 'auto') return result
@@ -1309,6 +1468,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
               availableByUs: [],
               consecutiveNotFound: 0,
               lastTurn: -1,
+              lastKeepKey: '',
               hardStopUntil: null,
             }
             states.set(agentForAssemble, state)
@@ -1467,6 +1627,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
           availableByUs: [],
           consecutiveNotFound: 0,
           lastTurn: -1,
+          lastKeepKey: '',
           hardStopUntil: null,
         })
       }

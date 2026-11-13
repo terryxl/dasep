@@ -19,9 +19,10 @@
 
 /* 滚动区：消息从顶排到底，靠底部留白贴边。
    gap 40px 与壳 .msgList 同口径（新建任务消息间距）。
-   ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距同为 12px，
+   ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距同为 8px，
    滚动条若占位会让气泡右边缘比输入盒左收 8~15px，两栏宽度就「看起来不一致」。
-   隐藏视觉滚动条后仍可滚轮/触控板滚动，且左右 12px 与输入盒严格对齐。 */
+   隐藏视觉滚动条后仍可滚轮/触控板滚动，且左右 8px 与输入盒严格对齐
+   （2026-11-13 用户口径「左右边距调小」，与输入盒一起由 12px 收到 8px）。 */
 .scroll {
   box-sizing: border-box;
   flex: 1;
@@ -30,7 +31,7 @@
   display: flex;
   flex-direction: column;
   gap: 40px;
-  padding: 16px 12px 18px;
+  padding: 16px 8px 18px;
   scrollbar-width: none;
 }
 .scroll::-webkit-scrollbar {

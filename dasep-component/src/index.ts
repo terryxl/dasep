@@ -66,6 +66,10 @@ export type { MultiSelectOption, MultiSelectDropdownProps } from './components/m
 // ── 滚动条随滚动出现的通用 hook ──
 export { useAutoScrollbar } from './hooks/useAutoScrollbar.ts'
 
+// ── 聊天输入框随内容自适应高度（最多 12 行，超出才出滚动条；三处输入盒共用）──
+export { useAutoResizeTextarea, COMPOSER_MAX_LINES } from './hooks/useAutoResizeTextarea.ts'
+export type { AutoResizeOptions } from './hooks/useAutoResizeTextarea.ts'
+
 // ── Toast 全局提示层（store + hook + Toaster 挂载点）──
 export { toast, dismissToast, subscribeToasts, getToastSnapshot } from './store/toastStore.ts'
 export type { ToastKind, ToastAction, ToastItem, ToastOptions } from './store/toastStore.ts'

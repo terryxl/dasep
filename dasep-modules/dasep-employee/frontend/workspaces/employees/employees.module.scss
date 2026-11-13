@@ -1365,8 +1365,8 @@
 .chatComposerWrap {
   flex: none;
   position: relative;
-  /* 与消息流同宽（2026-10-30）：消息区 .scroll 的内边距是 12px（左/右），
-     所以输入盒也走 border-box + 100% 宽 + 左右 12px —— 两栏严格等宽对齐。
+  /* 与消息流同宽（2026-10-30）：消息区 .scroll 的内边距与这里同步（2026-11-13 由 12px
+     调小到 8px），所以输入盒也走 border-box + 100% 宽 + 左右 8px —— 两栏严格等宽对齐。
      ⚠️ 不再用 min(100%, 1180px) 封顶：消息区本身不封顶，一封顶宽窗口下输入盒就比消息区窄一截；
      且旧写法缺 box-sizing，content-box 下 width:100% + padding 会多出 32px 被面板裁掉（右侧贴边）。 */
   box-sizing: border-box;
@@ -1376,16 +1376,16 @@
   margin: 0 auto 12px;
   /* 待发送附件横条（公共 ComposerAttachments 的 .attachRail）对齐输入盒宽度（2026-11-12）。
      .attachRail 是**绝对定位**为 `left/right: var(--chat-pad)`，其包含块是 .chatComposerWrap
-     的 padding 盒 —— 这里 padding 是 0 12px、输入盒又占满内容区，所以 --chat-pad 必须等于
-     这个 padding（12px），横条左右边缘才与输入盒的左右边框严格重合；
-     旧值 0px 会让横条向两侧各外扩 12px，看起来比输入盒「胖一圈」。
+     的 padding 盒 —— 这里 padding 是 0 8px、输入盒又占满内容区，所以 --chat-pad 必须等于
+     这个 padding（8px），横条左右边缘才与输入盒的左右边框严格重合；
+     旧值 0px 会让横条向两侧各外扩一圈，看起来比输入盒「胖一圈」。
      底边仍贴输入盒上沿：--composer-pt 归零（.attachRail 的 bottom 走 100% - 该值）。 */
-  --chat-pad: 12px;
+  --chat-pad: 8px;
   --composer-pt: 0px;
-  // 内边距对齐消息区（.scroll 的 12px），输入盒与消息左右边缘严格对齐
-  padding: 0px 12px;
+  // 内边距对齐消息区（.scroll 的 8px），输入盒与消息左右边缘严格对齐
+  padding: 0px 8px;
   // 询问确认弹层（QuestionOverlay）的覆盖内边距：与输入盒等宽，不盖到 padding 外。
-  --ask-overlay-x: 12px;
+  --ask-overlay-x: 8px;
   --ask-overlay-y: 0px;
 }
 
@@ -1578,9 +1578,11 @@
 .chatInputArea {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
-  padding: 6px 12px 12px;
-  margin: 0 12px;
+  /* 2026-11-13 用户口径「左右边距都调小」：原来 margin 12 + padding 12 让 textarea
+     左右各缩进 24px，右侧再叠 gap + 34px 圆钮，整列显得特别空。统一收到 8/6/6。 */
+  gap: 6px;
+  padding: 6px 8px 12px;
+  margin: 0 6px;
 }
 
 /* textarea + 粘贴占位镜像层 + 悬停 ✕ 的内层壳（占位气泡的定位基准），
@@ -1614,20 +1616,22 @@
   pointer-events: none;
 }
 
-/* 输入框右侧竖排圆钮：上回形针（上传文件）、下发送（品牌渐变实心圆，尺寸与壳一致） */
+/* 输入框右侧竖排圆钮：上回形针（上传文件）、下发送（品牌渐变实心圆）。
+   2026-11-13 用户口径「两个图标统一变小」：34→28px、图标 14→12px、间距 8→6px，
+   两颗仍严格同径同轴，右侧整列随之收窄。 */
 .chatSideActions {
   flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding-bottom: 2px;
 }
 
 /* 回形针圆钮：中性底 + 细描边；与下面的发送键同径、同轴 */
 .chatPlusRound {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -1650,14 +1654,14 @@
 }
 
 .chatPlusRound svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
 
 /* 发送圆钮：与壳 .send-btn 同款 —— 实心品牌渐变圆 + 品牌光晕 */
 .chatSendRound {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   border: none;
   background: var(--brand-grad);
@@ -1683,8 +1687,8 @@
 }
 
 .chatSendRound svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
 }
 
 /* 系统文件选择器本体隐藏，只由回形针圆钮代为点击 */
@@ -1799,8 +1803,13 @@
   line-height: 1.6;
   resize: none;
   font-family: inherit;
-  height: 62px;
-  overflow-y: auto;
+  // 高度与滚动条由 useAutoResizeTextarea 在 layout 阶段写进 inline style：按实际行数
+  // 1 行起、最多 12 行，超过 12 行才出现竖滚动条；12 行以内 overflow:hidden，一条槽都不留。
+  // 下面两条只是脚本没跑时的兜底（1.6em = 一行，16px = 上下 padding 4 + 12）。
+  height: auto;
+  min-height: calc(1.6em + 16px);
+  max-height: calc(1.6em * 12 + 16px);
+  overflow-y: hidden;
   // 上 4px / 下 12px：与外层 .chatInputArea 的上下 padding 同向叠加，
   // 首行贴住上沿（收掉撑大的上边距）、尾行离下边框留足一档（6px → 12px）。
   padding: 4px 2px 12px;
@@ -3578,6 +3587,120 @@
   flex: none;
   color: var(--brand);
   font-size: 12px;
+}
+
+/* 2026-11-13：创建群聊页最底部「和管家对话建团队」示例区。
+   六段语料默认全部展开、不折叠、不收进「更多配置」；卡片正文完整可见，
+   外层 .pageForm / .dialog 自带 overflow-y:auto，内容变长由外层滚动承担。 */
+.promptSamples {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--card-2);
+}
+
+.promptSamplesHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.promptSamplesTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.promptSamplesBadge {
+  flex: none;
+  font-size: 11px;
+  color: var(--brand);
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.promptSamplesNote {
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--text-3);
+  padding: 8px 10px;
+  border-left: 2px solid var(--brand);
+  border-radius: 8px;
+  background: var(--strip-solid);
+}
+
+.promptSampleList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.promptSampleCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.promptSampleCardHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.promptSampleTag {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--brand-grad);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+.promptSampleSubject {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.promptSampleCopy {
+  margin-left: auto;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--card-2);
+  cursor: pointer;
+  transition: 0.12s;
+
+  &:hover {
+    border-color: var(--brand);
+    color: var(--brand);
+  }
+}
+
+.promptSampleText {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.75;
+  color: var(--text-2);
+  word-break: break-word;
+  user-select: text;
 }
 
 .pubPlanToggle {
