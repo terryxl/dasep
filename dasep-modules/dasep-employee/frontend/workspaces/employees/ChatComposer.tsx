@@ -154,7 +154,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const areaRef = useRef<HTMLTextAreaElement>(null)
   /** 镜像层（占位气泡画在这里）：滚动随 textarea 同步。 */
   const mirrorRef = useRef<HTMLDivElement>(null)
-  // 输入框随内容长高：1 行起、最多 12 行，超过 12 行才出现竖滚动条。
+  // 输入框随内容长高：2 行起（空态与 1 行文本等高，不跳变）、最多 12 行，超过才出滚动条。
   // `--sb`（滚动条宽度，供镜像层让位）也由 hook 在写完高度/overflow 后一并量好，
   // 否则镜像层拿的是上一帧的滚动条状态，占位气泡底色会错行。
   useAutoResizeTextarea(areaRef, value)

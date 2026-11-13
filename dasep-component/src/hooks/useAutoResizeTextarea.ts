@@ -1,5 +1,6 @@
 /**
- * 聊天输入框 textarea 随内容自适应高度：最高 maxLines 行，超过才出现竖滚动条。
+ * 聊天输入框 textarea 随内容自适应高度：最少 minLines 行、最多 maxLines 行，
+ * 超过 maxLines 才固定高度并出现竖滚动条。
  *
  * 三处输入盒共用：主程序 Chat 页（`chat-view/components/chat/Composer.tsx`）、
  * 数字员工单聊 / 群聊 / 会议室（`dasep-employee` 的 `ChatComposer.tsx`）。
@@ -16,21 +17,28 @@
  *
  * 使用前提：textarea 的 `rows` 必须是 1（测量时临时把 height 置 auto，
  * rows 会作为最小高度参与计算，写 2/3 会让「1 行」永远量不出来）。
+ * 最小高度由下面的 minLines 在 JS 里控制，不靠 rows。
  */
 import { useCallback, useLayoutEffect, type RefObject } from 'react'
 
 /** 输入框最多显示的行数，超过则固定在这个高度并出现内滚动条。 */
 export const COMPOSER_MAX_LINES = 12
 
+/** 输入框最少显示的行数：空态与「刚敲第一个字」必须等高，见 minLines 注释。 */
+export const COMPOSER_MIN_LINES = 2
+
 export interface AutoResizeOptions {
   /** 最多显示几行，默认 12。 */
   maxLines?: number
   /**
-   * 空内容（只有 placeholder）时保留几行，默认 2。
-   * 主程序的 placeholder 是一长串 `# / @` 用法提示，压到 1 行会被裁掉；
-   * 一旦有真实输入就按实际行数（最小 1 行）走，不浪费垂直空间。
+   * 最少显示几行，默认 2。空态与有内容时共用同一个下限，绝不能「空态 2 行、一有输入
+   * 就降到 1 行」—— 早期版本这么做过，两个可见 bug：
+   * - 主程序：敲第一个字时输入框突然矮一行（长 placeholder 撑出的空态更明显）；
+   * - 员工单聊/群聊：`.chatInputArea` 是 `align-items: flex-end`，右侧竖排圆钮列有
+   *   64px 高，textarea 缩到 1 行后被推到容器底部，刚输入的文字直接「掉到下一行」。
+   * 统一 2 行起：1~2 行同高，第 3 行才开始长，12 行封顶。
    */
-  emptyLines?: number
+  minLines?: number
 }
 
 export function useAutoResizeTextarea(
@@ -39,7 +47,7 @@ export function useAutoResizeTextarea(
   options: AutoResizeOptions = {},
 ): void {
   const maxLines = options.maxLines ?? COMPOSER_MAX_LINES
-  const emptyLines = options.emptyLines ?? 2
+  const minLines = options.minLines ?? COMPOSER_MIN_LINES
 
   /** 量一次 → 写回高度 / overflow / --sb。不闭包 value，保证引用稳定（ResizeObserver 只挂一次）。 */
   const measure = useCallback(() => {
@@ -55,7 +63,6 @@ export function useAutoResizeTextarea(
       (Number.parseFloat(cs.borderTopWidth) || 0) +
       (Number.parseFloat(cs.borderBottomWidth) || 0)
 
-    const minLines = el.value === '' ? emptyLines : 1
     const min = Math.ceil(lineHeight * minLines + extra)
     const max = Math.ceil(lineHeight * maxLines + extra)
 
@@ -79,7 +86,7 @@ export function useAutoResizeTextarea(
     if (parent !== null) {
       parent.style.setProperty('--sb', `${el.offsetWidth - el.clientWidth}px`)
     }
-  }, [ref, maxLines, emptyLines])
+  }, [ref, maxLines, minLines])
 
   // 文本变化（打字、粘贴折叠 chip 展开、发送后清空）→ layout 阶段重算，不闪一下
   useLayoutEffect(() => {

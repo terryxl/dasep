@@ -1577,7 +1577,10 @@
    下 12px（壳 6px 的 2 倍 —— 文字与下边框要留够呼吸感，否则两行满时尾行贴边）。 */
 .chatInputArea {
   display: flex;
-  align-items: flex-end;
+  /* 顶部对齐：早期 flex-end + textarea 缩到 1 行时，右侧 64px 高的竖排圆钮列会把
+     textarea 整块推到容器底部，刚输入的文字看上去「掉到下一行」。圆钮列自己用
+     margin-top:auto 贴底，textarea 永远从顶部起 —— 输入前后文字位置不动。 */
+  align-items: flex-start;
   /* 2026-11-13 用户口径「左右边距都调小」：原来 margin 12 + padding 12 让 textarea
      左右各缩进 24px，右侧再叠 gap + 34px 圆钮，整列显得特别空。统一收到 8/6/6。 */
   gap: 6px;
@@ -1586,7 +1589,7 @@
 }
 
 /* textarea + 粘贴占位镜像层 + 悬停 ✕ 的内层壳（占位气泡的定位基准），
-   右侧竖排按钮是 chatInputArea 的直接子节点、贴底对齐 */
+   右侧竖排按钮是 chatInputArea 的直接子节点，靠自身 margin-top:auto 贴底 */
 .chatInputShell {
   position: relative;
   flex: 1;
@@ -1626,6 +1629,9 @@
   align-items: center;
   gap: 6px;
   padding-bottom: 2px;
+  /* 父级 .chatInputArea 改成 flex-start 后，靠 auto 上边距把自己推到底部：
+     textarea 长到多行时发送键仍贴着输入框下沿，短内容时也不会把文字挤下去。 */
+  margin-top: auto;
 }
 
 /* 回形针圆钮：中性底 + 细描边；与下面的发送键同径、同轴 */
@@ -1804,10 +1810,12 @@
   resize: none;
   font-family: inherit;
   // 高度与滚动条由 useAutoResizeTextarea 在 layout 阶段写进 inline style：按实际行数
-  // 1 行起、最多 12 行，超过 12 行才出现竖滚动条；12 行以内 overflow:hidden，一条槽都不留。
+  // 2 行起（空态与刚输入 1 行文本同高，不会突然矮一行）、最多 12 行，
+  // 超过 12 行才出现竖滚动条；12 行以内 overflow:hidden，一条槽都不留。
   // 下面两条只是脚本没跑时的兜底（1.6em = 一行，16px = 上下 padding 4 + 12）。
+  // min-height 必须与 hook 的 minLines=2 一致，否则首帧会先闪一下 1 行高。
   height: auto;
-  min-height: calc(1.6em + 16px);
+  min-height: calc(1.6em * 2 + 16px);
   max-height: calc(1.6em * 12 + 16px);
   overflow-y: hidden;
   // 上 4px / 下 12px：与外层 .chatInputArea 的上下 padding 同向叠加，

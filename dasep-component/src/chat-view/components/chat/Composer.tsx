@@ -267,7 +267,8 @@ export default function Composer({
   }, [text, refSpans, slashSpans, promptSpans, pasteSpans, pastePreview]);
   const mirrorRef = useRef<HTMLDivElement>(null);
   /**
-   * 输入框随内容长高：1 行起、最多 12 行，超过 12 行才出现竖滚动条。
+   * 输入框随内容长高：2 行起（空态与刚输入 1 行文本同高，不跳变）、
+   * 最多 12 行，超过 12 行才出现竖滚动条。
    * `--sb`（滚动条宽度，供镜像层让位）也由这个 hook 一并维护 —— 必须在高度/overflow
    * 写完之后量，否则拿到的是上一帧的滚动条状态，标签底色会错一行。
    */
