@@ -44,6 +44,14 @@ export interface IApprovalTaskStore {
     /** 全部 pending 单据（前端任务中心汇总；读时惰性置过期）。 */
     listPending(): Promise<readonly ApprovalTask[]>
 
+    /**
+     * 最近单据（**全部状态**，按发起时刻倒序取前 `limit` 条）。
+     *
+     * 审批清单页「最近处理」段用：待办之外还要能看到刚批过 / 刚驳回 / 已过期的单，
+     * 否则用户批完就再也找不到那张单。读时同样惰性置过期。
+     */
+    listRecent(limit: number): Promise<readonly ApprovalTask[]>
+
     /** 按 id 取单。 */
     get(taskId: string): Promise<ApprovalTask | undefined>
 

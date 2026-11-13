@@ -103,6 +103,15 @@ export interface ApprovalTaskBusiness {
     id?: string
     /** 单据标题（人可读） */
     title?: string
+    /**
+     * 所属业务系统（`dasep_business_system.id`）—— 审批清单按系统过滤用。
+     *
+     * 从被拦工具的 `table` 坐标（`<connectorId>.<entity>`）反查得到；反查不到时缺省
+     * （本地模式不建单，此字段主要服务 SaaS 多系统场景）。
+     */
+    systemId?: string
+    /** 所属业务系统显示名（快照当时的 `name`，避免系统改名后历史单据失真）。 */
+    systemName?: string
 }
 
 /**

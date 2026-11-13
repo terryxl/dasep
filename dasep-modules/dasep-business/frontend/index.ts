@@ -46,14 +46,15 @@ export default defineBundle({
     // ctx.registerWorkspace({ id: 'biz.risk-control', caption: '交叉风控',     module: 'business', icon: 'shield',    load: () => import('./workspaces/risk-control') })
     // ctx.registerWorkspace({ id: 'biz.pre-audit',    caption: '单据预审',     module: 'business', icon: 'eye',       load: () => import('./workspaces/pre-audit') })
     // ctx.registerWorkspace({ id: 'biz.process',      caption: '流程治理',     module: 'business', icon: 'merge',     load: () => import('./workspaces/process') })
-    // 设置页「业务系统」：一级菜单 + 页内二级导航（业务审批 / 契约生成）。
-    // 两项同属「系统 → 契约 → 可用工具 → 审批闭环」一件事，平铺两个一级项会让设置菜单
-    // 散落同一主题的两页，故收成一层（结构同壳的「系统管理」页）。
+    // 设置页「业务系统」：一级菜单 + 页内二级导航（系统接入 / 业务审批 / 契约生成）。
+    // 系统与契约属同一件事（系统 → 契约 → 可用工具），故收成一层（结构同壳的「系统管理」页）。
+    // ★「业务审批」二级页只在 SaaS 部署出现（本地单机不做人工审批），由页内按
+    //   `business/deployment` 决定是否渲染 —— 注册项的副标题因此不提审批（两模式都成立）。
     // 随模块启停：dasep-business 不注入 → 本页连同 openapi-forge 的 10 个工具一起消失。
     ctx.registerSetting({
       id: 'business-system',
       label: '业务系统',
-      subtitle: '业务系统 · 已接入系统、业务审批与契约生成',
+      subtitle: '业务系统 · 已接入系统、登录凭据与契约生成',
       icon: 'layers',
       load: () => import('./workspaces/business-system/BusinessSystemSettings'),
     })

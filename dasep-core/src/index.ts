@@ -23,6 +23,13 @@ export { compressDir, decompressArchive, archiveFileName } from './archive/compr
 export { uploadDayLogsToSaaS } from './logs/upload.ts'
 export { refreshMerchantGlobalConfig, getMerchantGlobalConfig, getMerchantConfigUpdatedAt } from './config/merchant-config.ts'
 export { resolveSaasBaseUrl } from './config/saas-base.ts'
+export {
+    resolveDeploymentMode,
+    isSaasDeployment,
+    DEPLOYMENT_MODE_ENV,
+    DEFAULT_DEPLOYMENT_MODE,
+} from './config/deployment-mode.ts'
+export type { DeploymentMode } from './config/deployment-mode.ts'
 export { createDasepToolsController } from './tools/dasep-tools-controller.ts'
 export type { DasepToolsController, DasepToolsControllerOptions } from './tools/dasep-tools-controller.ts'
 export { resolveInside, readTextFile, writeTextFile, statOf } from './fs/text-file.ts'

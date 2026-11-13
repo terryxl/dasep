@@ -4,6 +4,13 @@
  * 把原桌面 `host/dasep-mock-connector.ts#passWriteGate` 的「判定 + 建单」逻辑整体重构为
  * **返回裁决**（`ApprovalDispatchResult`），供模块审核注册表 `dispatchForTool` 调用：
  *
+ * ★ **部署形态先说**（`dasep-core#resolveDeploymentMode`）：
+ * - **本地（local，缺省）**：非写工具放行；写工具**整条判定直接放行**（不建单、不做云端
+ *   授权目录判定）。本地没有 SaaS 下发的 policy / assets，留着的 mock 目录会把真实业务系统
+ *   误判成「无契约」；本地真正的边界是沙箱档位 + 连接器凭据。
+ * - **SaaS（`deployment.mode = saas`）**：下面的完整链路（授权 → 策略 → 建单 → 人工裁决）。
+ *
+ * SaaS 分支：
  * - 非写工具（list/export / 业务只读 capability）⇒ `{ ok:true, verdict:'allow' }`；
  * - `unauthorized` ⇒ `{ ok:false, verdict:'block', reason:'[unauthorized] …' }`；
  * - `block`      ⇒ `{ ok:false, verdict:'block', reason:'[blocked] …' }`；
@@ -18,10 +25,49 @@
  * @module backend/src/approval/dispatch
  */
 
-import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, type ApprovalDispatchInput, type ApprovalDispatchResult, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
-import { getApprovalCenter } from '@dasep-ai/core'
+import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, getDefaultLogger, logCatch, type ApprovalDispatchInput, type ApprovalDispatchResult, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
+import { getApprovalCenter, isSaasDeployment } from '@dasep-ai/core'
 import { businessDecisionData } from '../business-approval-data.ts'
+import { getForgeDb, toServerName } from '../openapi-forge/connector.ts'
+import { BusinessSystemStore } from '../openapi-forge/schema.ts'
 import { describeRow, judgeTableWrite, previewUpdate } from '../table-query.ts'
+
+/** 日志定位。 */
+const WHERE = { file: 'dasep-modules/dasep-business/backend/src/approval/dispatch.ts' }
+
+/** 系统归属解析结果（审批单 `business` 块上的快照）。 */
+interface SystemRef {
+    systemId: string
+    systemName: string
+}
+
+/**
+ * 从被拦工具的 `table` 坐标反查所属业务系统（`dasep_business_system`）。
+ *
+ * `table` = `<connectorId>.<entity>`；connectorId 的真实形态有三种，逐一匹配：
+ * 业务系统行 id（P3 真实目录）/ `system_code`（契约里的系统标识）/ `instance_name`
+ * （连接器 serverName）。都查不到 ⇒ `undefined`（不阻断建单，只是清单里不显示系统）。
+ */
+async function resolveSystemOf(table: string): Promise<SystemRef | undefined> {
+    const connectorId = table.split('.')[0] ?? ''
+    if (connectorId === '') return undefined
+    const db = getForgeDb()
+    if (db === null) return undefined
+    try {
+        const rows = await new BusinessSystemStore(db).listSystems()
+        const hit = rows.find(
+            (r) =>
+                r.id === connectorId ||
+                r.system_code === connectorId ||
+                r.instance_name === connectorId ||
+                toServerName(r.id) === connectorId,
+        )
+        return hit === undefined ? undefined : { systemId: hit.id, systemName: hit.name }
+    } catch (error) {
+        logCatch(getDefaultLogger('dasep-business-store'), { ...WHERE, fn: 'resolveSystemOf' }, error, { connectorId })
+        return undefined
+    }
+}
 
 /** 单元格给人看的形态（`null` 留空，不出现 "null" 字样）。 */
 function cellText(value: unknown): string {
@@ -71,6 +117,19 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
     const args = (input.args ?? {}) as Record<string, unknown>
     const id = args.id === undefined || args.id === null ? '' : String(args.id).trim()
     const reason = typeof args.reason === 'string' && args.reason !== '' ? args.reason : undefined
+
+    // ── 本地模式：整条业务判定直接放行（不审批，也不做云端授权目录判定）──────────
+    // 为什么连目录判定都不做：
+    //   1) 审批与授权清单都是 **SaaS 下发**的（policy / assets / operations），本地没有下发源；
+    //   2) 本地留着的 `data/business-catalog.ts` 是开发期 mock 目录，真实业务系统（系统接入里
+    //      登记、契约生成的 `sys-xxx.voucher`）根本不在里面 —— 拿它判权会把本地真实写操作
+    //      全判成「无契约」拒掉，属于用错误的数据源做安全决策；
+    //   3) 本地真正的边界是沙箱档位（permission-matrix）+ 连接器凭据（只能操作被授权的那台
+    //      系统），不是这张审批/授权表。
+    // SaaS 部署（`deployment.mode = saas`）仍走完整链路：授权 → 策略 → 建单 → 人工裁决。
+    if (!isSaasDeployment()) {
+        return { ok: true, verdict: 'allow' }
+    }
 
     const decision = judgeTableWrite(table, op)
     const verdict = decision.verdict
@@ -150,6 +209,8 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
 
     // 建单身份（tenantId/userId/departmentId）取自审批中枢注册声明的策略主体。
     const policy = businessDecisionData().policy
+    // 系统归属（审批清单按系统过滤）：从 table 坐标反查业务系统行，查不到就不写（不阻断建单）。
+    const system = await resolveSystemOf(decision.table)
     let created: ReturnType<typeof createApprovalTask>
     try {
         created = createApprovalTask({
@@ -163,7 +224,12 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
             departmentId: policy.departmentId,
             args: taskArgs,
             argsSummary: buildArgsSummary(taskArgs),
-            business: { type: decision.table, id, title: decision.title },
+            business: {
+                type: decision.table,
+                id,
+                title: decision.title,
+                ...(system === undefined ? {} : { systemId: system.systemId, systemName: system.systemName }),
+            },
             rule: verdict.rule,
             matchedRule: verdict.matchedRule,
             diff,

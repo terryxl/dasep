@@ -187,6 +187,15 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
         )
     }
 
+    async function listRecent(limit: number): Promise<readonly ApprovalTask[]> {
+        // 上限收敛：负数 / NaN / 0 一律按 1 条（不信任调用方），避免 `LIMIT -1` 全表扫。
+        const n = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 500) : 50
+        return queryFresh(
+            `SELECT ${SELECT_COLS} FROM dasep_approval_task ORDER BY asked_at DESC LIMIT ?`,
+            [n],
+        )
+    }
+
     async function get(taskId: string): Promise<ApprovalTask | undefined> {
         const list = await queryFresh(
             `SELECT ${SELECT_COLS} FROM dasep_approval_task WHERE task_id=?`,
@@ -242,5 +251,5 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
         return true
     }
 
-    return { insert, listBySession, listPending, get, findLive, updateStatus, markConsumed }
+    return { insert, listBySession, listPending, listRecent, get, findLive, updateStatus, markConsumed }
 }

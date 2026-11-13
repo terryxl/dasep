@@ -21,9 +21,13 @@
  *   `~/.dasep/openapi-forge/contracts/<system>/<module>/<version>.json` + spec_hash；
  * - `business/forgeConfigGet|Set`：openapi-forge 配置（真源 `~/.dasep/openapi-forge/config.json`）；
  * - `business/reflectCatalog|reflectQuery`：全域数映（P3）—— 左树真源 = `dasep_business_system`
- *   + 契约行 `module_scope` + 已提交契约编译的 `ResourceSpec`；取数走已部署连接器的真实 HTTP。
+ *   + 契约行 `module_scope` + 已提交契约编译的 `ResourceSpec`；取数走已部署连接器的真实 HTTP；
+ * - `business/deployment`：部署形态（`local` / `saas`）—— 与写操作闸门**同一个函数**
+ *   （`dasep-core#resolveDeploymentMode`）。本地不做人工审批，SaaS 才建审批单；
+ * - `business/approvalList`：审批清单（`scope=pending` 待我审批 / `scope=recent` 最近处理，
+ *   支持 `systemId` 过滤）。本地模式不会产生新单，历史单仍可查。
  */
-import type { ModuleRpcMethods } from '@dasep-ai/core'
+import { getApprovalCenter, resolveDeploymentMode, type ModuleRpcMethods } from '@dasep-ai/core'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { BUSINESS_CONNECTORS } from './data/business-catalog.ts'
@@ -76,6 +80,8 @@ export const BUSINESS_METHODS = {
   reflectQuery: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectQuery`,
   forgeConfigGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigGet`,
   forgeConfigSet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigSet`,
+  deployment: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/deployment`,
+  approvalList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/approvalList`,
 } as const
 
 /** 系统合法状态（configured=仅登记 / enabled=启用 / disabled=停用）。 */
@@ -192,6 +198,68 @@ function contractDto(row: BusinessSystemOpenApiRow): ContractDto {
     draftPath: row.draft_path,
     committedPath: row.committed_path,
     updatedAt: row.updated_at,
+  }
+}
+
+/** 审批单 DTO（清单页用；只给展示字段，`args` 完整入参不出库）。 */
+export interface ApprovalTicketDto {
+  taskId: string
+  ticketCode: string
+  /** pending / approved / rejected / transferred / expired。 */
+  status: string
+  taskKind: string
+  toolName: string
+  risk: string
+  /** 被审对象的标题（如「凭证」）。 */
+  title: string
+  /** 业务单据号。 */
+  businessId: string
+  /** 所属业务系统（可能为空：契约坐标反查不到系统行）。 */
+  systemId: string
+  systemName: string
+  diff: { before: string; after: string } | null
+  argsSummary: string
+  askedAt: number
+  expiresAt: string
+  sessionId: string
+  decision: { outcome: string; by: string; at: string; comment: string } | null
+}
+
+function approvalTicketDto(t: {
+  taskId: string
+  ticketCode: string
+  status: string
+  taskKind: string
+  toolName: string
+  risk: string
+  business?: { id?: string; title?: string; systemId?: string; systemName?: string }
+  diff?: { before: string; after: string }
+  argsSummary?: string
+  askedAt: number
+  expiresAt: string
+  sessionId: string
+  decision?: { outcome: string; by: string; at: string; comment?: string }
+}): ApprovalTicketDto {
+  return {
+    taskId: t.taskId,
+    ticketCode: t.ticketCode,
+    status: t.status,
+    taskKind: t.taskKind,
+    toolName: t.toolName,
+    risk: t.risk,
+    title: t.business?.title ?? '',
+    businessId: t.business?.id ?? '',
+    systemId: t.business?.systemId ?? '',
+    systemName: t.business?.systemName ?? '',
+    diff: t.diff ?? null,
+    argsSummary: t.argsSummary ?? '',
+    askedAt: t.askedAt,
+    expiresAt: t.expiresAt,
+    sessionId: t.sessionId,
+    decision:
+      t.decision === undefined
+        ? null
+        : { outcome: t.decision.outcome, by: t.decision.by, at: t.decision.at, comment: t.decision.comment ?? '' },
   }
 }
 
@@ -537,6 +605,30 @@ export function businessChannelMethods(): ModuleRpcMethods {
           : {}
       writeForgeConfig(config)
       return { ok: true as const }
+    },
+
+    // ── 部署形态 + 审批清单 ──────────────────────────────────────────────────
+
+    // 部署形态（local / saas）。前端据此决定「业务审批」二级页是否出现。
+    // 与写操作闸门**同一个函数**（dasep-core#resolveDeploymentMode），不另起口径。
+    'business/deployment': async () => ({ mode: resolveDeploymentMode() }),
+
+    // 审批清单：scope=pending（默认，待我审批）/ scope=recent（最近 N 条，含已裁决）。
+    // 本地模式不会产生新单，但历史单仍能看到（不隐藏数据）；systemId 过滤走内存
+    // （business_json 里的快照字段，不值得为它加列 / 建索引）。
+    'business/approvalList': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const mode = resolveDeploymentMode()
+      const store = getApprovalCenter()?.store
+      if (store === undefined) return { mode, available: false as const, tickets: [] }
+      const scope = a.scope === 'recent' ? 'recent' : 'pending'
+      const limit = typeof a.limit === 'number' ? a.limit : 30
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      const all = scope === 'recent' ? await store.listRecent(limit) : await store.listPending()
+      const tickets = all
+        .filter((t) => systemId === '' || t.business?.systemId === systemId)
+        .map(approvalTicketDto)
+      return { mode, available: true as const, tickets }
     },
   }
 }

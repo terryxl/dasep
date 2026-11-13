@@ -1,5 +1,6 @@
-import { Suspense, lazy, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { settingsStyles } from "@dasep-ai/component";
+import { createDshRpc } from "@dasep-ai/common";
 import styles from "./business-system.module.scss";
 
 /**
@@ -10,9 +11,15 @@ import styles from "./business-system.module.scss";
  *   会让设置菜单里散落着同一主题的两页。这里收成一层：外层「业务系统」，
  *   页内左竖列二级导航（结构同壳的「系统管理」页）。
  *
+ * ★ 「业务审批」只在 **SaaS 部署**下出现：本地单机没有人工审批这回事（写操作直接执行，
+ *   权限不足仍由闸门拦）。模式真源与后台闸门同一个函数（`resolveDeploymentMode`），
+ *   页面不另立口径 —— 否则会出现「页面说要审批、闸门却放行」的分叉。
+ *
  * ★ 与模块同生命周期：本页由 dasep-business/frontend/index.ts 经 `registerSetting`
  *   贡献；模块不注入则整页（连同 openapi-forge 的 10 个工具）一起消失。
  */
+
+const DEPLOYMENT_RPC = "dasep-business/business/deployment";
 
 /** 二级页（懒加载：切到哪个才拉哪个页面的 chunk）。 */
 const PAGES = {
@@ -23,14 +30,34 @@ const PAGES = {
 
 type SubId = keyof typeof PAGES;
 
-const SUBMENU: readonly { id: SubId; label: string }[] = [
+/** 二级导航项（`saasOnly` 的项只在 SaaS 部署下渲染）。 */
+const SUBMENU: readonly { id: SubId; label: string; saasOnly?: boolean }[] = [
   { id: "systems", label: "系统接入" },
-  { id: "approval", label: "业务审批" },
+  { id: "approval", label: "业务审批", saasOnly: true },
   { id: "openapi-forge", label: "契约生成" },
 ] as const;
 
 export default function BusinessSystemSettings() {
   const [sub, setSub] = useState<SubId>("systems");
+  // 缺省按本地处理（隐藏审批页）：RPC 未回 / 失败时宁可少显示一页，也不显示一页永远空的审批
+  const [saas, setSaas] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void createDshRpc()
+      .call<{ mode?: string }>(DEPLOYMENT_RPC)
+      .then((res) => {
+        if (alive) setSaas(res?.mode === "saas");
+      })
+      .catch(() => {
+        /* 模式探测失败：保持本地口径（不显示审批页） */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const menu = useMemo(() => SUBMENU.filter((m) => m.saasOnly !== true || saas), [saas]);
   const Page = PAGES[sub];
 
   return (
@@ -39,14 +66,16 @@ export default function BusinessSystemSettings() {
         <div>
           <div className={settingsStyles.wmTitle}>业务系统</div>
           <div className={settingsStyles.wmSub}>
-            业务系统 · 已接入系统、业务审批与契约生成
+            {saas
+              ? "业务系统 · 已接入系统、业务审批与契约生成"
+              : "业务系统 · 已接入系统与契约生成（本地模式无人工审批）"}
           </div>
         </div>
       </div>
 
       <div className={styles.root}>
         <nav className={styles.subNav} aria-label="业务系统子页">
-          {SUBMENU.map((m) => (
+          {menu.map((m) => (
             <button
               key={m.id}
               type="button"

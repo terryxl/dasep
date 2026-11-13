@@ -22,8 +22,16 @@
  * ⚠️ 产品线图标映射（原 `iconOf()`）**已搬到 `src/components/systemIcons.tsx`** ——
  * 它是纯展示层的事，而且 `chat/HashMenu` 要用却**不能**引本文件（会拖 mock 进聊天主包）。
  *
- * ⚠️ 本文件目前**同步返回 mock**；接云端时把它改成 async 取数（`REFLECT_TREE` / `SPECS` /
- * `ASSETS` / `CURRENT_SCOPE` 各对应一个端点），组件侧只在挂载处加一次 loading —— 形状不变。
+ * ⚠️ **数据来源（P3 起）**：本文件是「一轮取数」，不是数据本身。
+ *
+ *  - `loadRealCatalog()` —— 拉后端 `dasep-business/business/reflectCatalog`（真源：
+ *    `dasep_business_system` + 契约行 `module_scope` + **已提交契约**编译出的 `ResourceSpec`），
+ *    成功后 `reflectSystems()` / `reflectCounts()` / `findView()` / `specOfViewId()` /
+ *    `businessAccess()` / `formRefs()` **一律先看真实目录**；
+ *  - 后端空目录（没登记系统 / 没有 committed 契约）或 RPC 失败 → 保持 `permission-catalog.ts`
+ *    的 mock 目录（页面照旧有东西看，不白屏）。
+ *
+ * 页面侧只需在挂载处 `await loadRealCatalog()` 一次（`ReflectPage` 已做），形状不变。
  */
 
 import {
