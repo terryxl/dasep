@@ -56,6 +56,7 @@ import {
   requestReflectLocate,
   UserQuestionLayer,
   setUserQuestionRpc,
+  setUserQuestionWorking,
   ConfirmDialog,
   toast,
   SessionTitleBar
@@ -258,6 +259,13 @@ export default function Chat({
     }, 500);
     return () => window.clearTimeout(t);
   }, [sessionWorking, activeSessionId]);
+  // 问询轮询门禁（2026-11-14）：向 userQuestionStore 回报「本页有回合在跑」。
+  // ask_user_question 只能由运行中的回合产生，空闲期轮询已停（零后台流量）；
+  // working 跃迁 true 时 store 会立即补拍一拍，卸载时回报 false 收口。
+  useEffect(() => {
+    setUserQuestionWorking(sessionWorking);
+    return () => setUserQuestionWorking(false);
+  }, [sessionWorking]);
   // 通知上层 App会话新建/分支/切换后activeId变更
   // App 的session状态与chat组件会话保持同步
   const reportedSessionRef = useRef<string | null | undefined>(undefined);

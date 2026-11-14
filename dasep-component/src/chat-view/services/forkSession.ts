@@ -65,6 +65,9 @@ export async function forkSessionWithTitle(
 
   // 标题派生（best-effort）：源会话有自定义标题时，新会话命名为「标题（分支）」。
   // 任一步失败都只记日志、不影响 fork 结果本身。
+  // ★ 这里刻意**不读** sessionStateStore：fork 是一次性动作，且用户可能刚改名，
+  //   必须取此刻的权威行；会话状态 store 是「进会话时的一份快照」，可能已滞后。
+  //   它也不属于「开屏重复读」路径（只在用户点分支时触发一次），可注入的 rpc 便于单测。
   try {
     const meta = await rpc.getSessionMeta(sessionId);
     const title = meta?.user_title?.trim();

@@ -202,6 +202,20 @@ export default function ChatHistory({
   const [showDown, setShowDown] = useState(false);
   // 用户是否处于近底部（用于流式输出时自动跟随；回翻历史时不抢滚动）。
   const nearBottomRef = useRef(true);
+  // 上滑到顶自动加载更早：用 ref 镜像可变 prop，避免 onScroll（addEventListener 注册、[] 依赖）读到过期闭包。
+  const hasMoreRef = useRef(hasMore); hasMoreRef.current = hasMore;
+  const loadingMoreRef = useRef(loadingMore); loadingMoreRef.current = loadingMore;
+  const onLoadMoreRef = useRef(onLoadMore); onLoadMoreRef.current = onLoadMore;
+  // 一次加载完成（loadingMore 翻转 false）前互斥，避免滚动事件风暴重复请求同一页。
+  const loadMoreGuardRef = useRef(false);
+  useEffect(() => { if (!loadingMore) loadMoreGuardRef.current = false; }, [loadingMore]);
+  // 「用户真的上滑过」门禁（2026-11-14）：开屏定位、VirtualTurnList 的 prepend 锚定、
+  // RO 补底、messages 跟随滚底都会**程序写 scrollTop** 并派发 scroll 事件；只判
+  // scrollTop < 80 会让长会话一进页面就连锁翻页（旧「打开即全量翻完」换个路径复活）。
+  // 只有用户主动滚轮/触摸/拖动后、且本次 scrollTop 确实在变小、并已接近顶部才允许预取；
+  // 触发一次即消耗 armed，加载完的锚定 scroll 不能再触发下一页。
+  const userScrollArmedRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
   // 本次挂载是否已完成「打开会话 → 定位到底」。key 随 sessionId 变化重挂载，保证每次打开都定位。
   const didInitRef = useRef(false);
   // 初始滚动（含异步内容兜底）是否已确认完成：骨架屏必须等到它为 true 才允许淡出，
@@ -262,12 +276,25 @@ export default function ChatHistory({
     });
   }, []);
 
+  // 只有用户主动滚动才「武装」：程序写 scrollTop 不经过这里（见 setBox 的监听注册）。
+  const armUserScroll = useCallback(() => { userScrollArmedRef.current = true; }, []);
   const onScroll = useCallback(() => {
     const el = boxRef.current;
     if (!el) return;
+    const prev = lastScrollTopRef.current;
+    lastScrollTopRef.current = el.scrollTop;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     setShowDown(dist > 24);
     nearBottomRef.current = dist < 80;
+    // 上滑到顶：分页读取更早历史。**必须用户主动上滑过**（armed）且这一帧 scrollTop
+    // 确实在变小；程序写 scrollTop 不会置 armed，故开屏定位 / prepend 锚定 / RO 补底
+    // 都不会触发连锁翻页。触发后消耗 armed，需再次上滑才翻下一页。
+    if (el.scrollTop < 80 && el.scrollTop < prev && userScrollArmedRef.current
+      && hasMoreRef.current && !loadingMoreRef.current && !loadMoreGuardRef.current) {
+      userScrollArmedRef.current = false;
+      loadMoreGuardRef.current = true;
+      onLoadMoreRef.current();
+    }
   }, []);
 
   /**
@@ -281,11 +308,21 @@ export default function ChatHistory({
   const setBox = useCallback(
     (el: HTMLDivElement | null) => {
       boxRef.current?.removeEventListener("scroll", onScroll);
+      boxRef.current?.removeEventListener("wheel", armUserScroll);
+      boxRef.current?.removeEventListener("touchmove", armUserScroll);
+      boxRef.current?.removeEventListener("pointerdown", armUserScroll);
       boxResizeRoRef.current?.disconnect();
       boxResizeRoRef.current = null;
       boxRef.current = el;
+      // 重挂（切会话）时清零门禁：新会话开屏的程序滚底不能被旧会话的上滑状态放过。
+      userScrollArmedRef.current = false;
+      lastScrollTopRef.current = el?.scrollTop ?? 0;
       if (el) {
         el.addEventListener("scroll", onScroll, { passive: true });
+        // 只有用户主动滚动才会置 armed；程序写 scrollTop 只派发 scroll、不派发这些事件。
+        el.addEventListener("wheel", armUserScroll, { passive: true });
+        el.addEventListener("touchmove", armUserScroll, { passive: true });
+        el.addEventListener("pointerdown", armUserScroll);
         onScroll();
         if (typeof ResizeObserver !== "undefined") {
           const ro = new ResizeObserver(() => {
@@ -306,7 +343,7 @@ export default function ChatHistory({
       }
       sbRef(el);
     },
-    [onScroll, sbRef],
+    [onScroll, armUserScroll, sbRef],
   );
 
   // 把扁平 messages + chain 聚合成轮次（用户提问 → 执行过程 → AI 回复）。
@@ -1728,6 +1765,18 @@ const MessageRow = memo(function MessageRow({
    * 只带标识与统计量，**不带正文全文**（正文另有「复制」按钮，别把两者混在一起）。
    */
   const copyMetadata = async () => {
+    // 「点击才取」（2026-11-14 用户口径）：本条回复的 dasep_message_meta 行**只在此刻现取**，
+    // 不用页面打开时整批预取的 metaRows（那份是给收藏/隐藏/标签/点赞回显用的，属于「提前取」）。
+    // 这样复制元数据是纯按需动作：不点不发请求、不提前拉、也不与任何进会话回显链路合并。
+    // 取失败/无 messageId 时退化为 null，其余投影字段（都来自当前视图内存）照常复制。
+    let freshMeta: MessageMetaRow | null = null;
+    if (sessionId && msg.messageId) {
+      try {
+        freshMeta = (await metaRpc.getMessageMeta(sessionId, msg.messageId)) ?? null;
+      } catch {
+        freshMeta = null;
+      }
+    }
     const atMs = msg.at.getTime();
     const hasTime = Number.isFinite(atMs);
     const payload = {
@@ -1767,21 +1816,21 @@ const MessageRow = memo(function MessageRow({
         width: a.width,
         height: a.height,
       })),
-      // ── dasep_message_meta 行：收藏 / 标签 / 点赞 / 摘要等本地状态（无记录 = null）──
-      meta: metaRow
+      // ── dasep_message_meta 行：收藏 / 标签 / 点赞 / 摘要等本地状态（点击时现取，无记录 = null）──
+      meta: freshMeta
         ? {
-            sessionId: metaRow.session_id,
-            messageId: metaRow.message_id,
-            tags: metaRow.tags,
-            favorite: metaRow.favorite === 1,
-            inContext: metaRow.in_context === 1,
-            liked: metaRow.liked === 1,
-            disliked: metaRow.disliked === 1,
-            hidden: metaRow.hidden === 1,
-            summary: metaRow.summary,
-            version: metaRow.version,
-            createdAt: metaRow.created_at,
-            updatedAt: metaRow.updated_at,
+            sessionId: freshMeta.session_id,
+            messageId: freshMeta.message_id,
+            tags: freshMeta.tags,
+            favorite: freshMeta.favorite === 1,
+            inContext: freshMeta.in_context === 1,
+            liked: freshMeta.liked === 1,
+            disliked: freshMeta.disliked === 1,
+            hidden: freshMeta.hidden === 1,
+            summary: freshMeta.summary,
+            version: freshMeta.version,
+            createdAt: freshMeta.created_at,
+            updatedAt: freshMeta.updated_at,
           }
         : null,
       // ── 当前视图态（排查「界面上为什么长这样」）──

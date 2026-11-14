@@ -56,6 +56,7 @@ import {
   // 模型任务中途询问确认 / 权限授权弹层（与主程序 Chat / 群聊共用同一套接入层）
   UserQuestionLayer,
   ApprovalAskLayer,
+  setUserQuestionWorking,
   // 右侧分屏（与主程序 Chat 页同一份实现：布局 + 横条 + 正文 + 状态 hook）
   SplitLayout,
   splitCss,
@@ -298,6 +299,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   // 单聊会话 id 就是 DSH agent.id，问询按它精确归属；'global' 兜底本地 requestAsk。
   // 接入逻辑（轮询 / 挑选 / 提交 / 跳过）由共用 UserQuestionLayer 负责，本页只给 scopes。
   const chat = useChatSession(followSessionId, {
+    // ★ 会话状态实例归属：单聊与主任务对话分开（scope:id 分桶），共用组件不串窗。
+    //   dm 窗口没有会话级 meta UI，故不额外发 sessionMeta/get / session/projections，
+    //   排队项投影直接取 follow 快照帧自带的那份。
+    scope: 'dm',
     // 发送前把暂存附件上传成 DSH content part（上传要用真实会话 id，由 hook 在提交时注入）
     attachmentParts: (sid) => attachments.serialize(sid),
     // 提交成功后清空暂存桶；失败则保留，用户可直接重试
@@ -345,6 +350,14 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     }
     return false
   }, [chat.events])
+
+  // 问询轮询门禁（2026-11-14）：回报「本页有回合在跑」（含外部触发的轮次，同 turnRunning
+  // 口径 —— QQ 通道进来的轮次也可能调 ask_user_question）。空闲时 userQuestionStore 停轮询，
+  // working 跃迁 true 时立即补拍；卸载回报 false 收口。
+  useEffect(() => {
+    setUserQuestionWorking(turnRunning || chat.working)
+    return () => setUserQuestionWorking(false)
+  }, [turnRunning, chat.working])
 
   /**
    * 执行阶段（2026-11-14 关键节点状态）：从投影运行轮的末端活动判定当前阶段

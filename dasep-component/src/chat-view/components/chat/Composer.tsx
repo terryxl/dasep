@@ -36,6 +36,7 @@ import { useFileReferences } from "../../hooks/useFileReferences";
 import { useBusinessForms } from "../../hooks/useBusinessForms";
 import { useSessionPermission, PERMISSION_LABELS } from "../../hooks/useSessionPermission";
 import { useSessionChatMode } from "../../hooks/useSessionChatMode";
+import type { SessionScope } from "../../store/sessionStateStore.ts";
 import { useWorkspace, ICONS } from '@dasep-ai/component'
 import { useSlashCommands } from "../../hooks/useSlashCommands";
 import {
@@ -86,6 +87,7 @@ export default function Composer({
   queued,
   onOpenSettings,
   sessionId,
+  conversationScope = "main",
   onSend,
   onAddFiles,
   onAddFileRef,
@@ -136,6 +138,11 @@ export default function Composer({
   onOpenSettings: (page?: string) => void;
   /** 当前真实会话 id：透传给模型选择器，使 selectModel 同步到该会话（缺省 = 首页，不绑定会话）。 */
   sessionId?: string | null;
+  /**
+   * 窗口归属（主任务对话 / 员工单聊 / 群聊）。本组件在三类窗口中可能被复用，
+   * 它决定会话级状态（模型 / 模式 / 权限 / 工作空间）读哪个实例；默认 main。
+   */
+  conversationScope?: SessionScope;
   /** 提交一条消息（聊天页传入；缺省时维持原行为——只清空不提交，首页不受影响）。 */
   onSend?: (text: string) => void;
   /** 「+」弹层「上传文件或图片」选好文件后回调（交给聊天页暂存为待发送附件）。 */
@@ -273,11 +280,11 @@ export default function Composer({
    * 写完之后量，否则拿到的是上一帧的滚动条状态，标签底色会错一行。
    */
   useAutoResizeTextarea(inputRef, text);
-  const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId);
+  const { mode: permMode, setMode: setPermMode } = useSessionPermission(sessionId, conversationScope);
   // 会话模式（仅聊天 / 任务）：仅聊天时工具条上的授权档位换成不可点的「仅聊天」。
-  const { mode: chatMode, setMode: setChatMode } = useSessionChatMode(sessionId);
+  const { mode: chatMode, setMode: setChatMode } = useSessionChatMode(sessionId, conversationScope);
   const chatOnly = chatMode === "chat";
-  const { wsName, wsLabel } = useWorkspace(sessionId);
+  const { wsName, wsLabel } = useWorkspace(sessionId, conversationScope);
   // 弹层左边缘要对齐「聊天窗口」（即 .composer 本身），拿它的 rect 定位
   const composerRef = useRef<HTMLDivElement>(null);
   // 粘贴图片/文件 → 待发送附件：实现全在 hook 里，本组件只交出容器 ref 与回调
@@ -942,7 +949,7 @@ export default function Composer({
             <span className={home.wsLabel}>{wsLabel}</span>
           </div>
           <Suspense fallback={null}>
-            <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} sessionId={sessionId} />
+            <WorkspaceFlow anchor={wsBtnRef.current} open={wsOpen} onOpenChange={setWsOpen} sessionId={sessionId} conversationScope={conversationScope} />
           </Suspense>
           {/* 仅聊天：授权档位没有意义（一个工具都不带），此处只显示结果、不可点。
               切回「任务模式」后恢复成三选一浮层，默认仍是「工作目录写入」。 */}
@@ -978,7 +985,7 @@ export default function Composer({
             <ContextMeter usedTokens={contextTokens ?? null} />
           </Suspense>
           <Suspense fallback={null}>
-            <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} />
+            <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} scope={conversationScope} />
           </Suspense>
           {/* 发送键：工具条最右下角（模型选择器右侧），圆形包裹。
               生成中：输入框为空 → 显示「停止」并走 onStop 中断输出；

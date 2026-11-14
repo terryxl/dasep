@@ -36,7 +36,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
@@ -568,6 +568,15 @@ export function TeamChat(props: TeamChatProps) {
     const prependAnchorRef = useRef<{ height: number; top: number } | null>(null)
     const scrollRef = useRef<HTMLDivElement | null>(null)
     const nearBottomRef = useRef(true)
+    /** 上滑到顶自动加载更早的滚动互斥锁：一次加载完成前不重复请求同一页。 */
+    const loadMoreGuardRef = useRef(false)
+    // loadMore 结束（chat.loadingMore 翻转 false）才解锁，避免滚动事件风暴重复请求同一页。
+    useEffect(() => { if (!chat.loadingMore) loadMoreGuardRef.current = false }, [chat.loadingMore])
+    // 「用户真的上滑过」门禁（2026-11-14）：程序写 scrollTop（开屏滚底 / prepend 锚定 / RO 补底）
+    // 同样派发 scroll 事件，只判 scrollTop<80 会在进页面时连锁翻页。armed 只由用户的
+    // wheel / touchmove / pointerdown 置位，触发一次即消耗，需再次上滑才翻下一页。
+    const userScrollArmedRef = useRef(false)
+    const lastScrollTopRef = useRef(0)
 
     /** 名字 → 描述（岗位/角色）：左侧数字员工消息的副标题数据源。 */
     const descByName = useMemo(() => {
@@ -732,13 +741,27 @@ export function TeamChat(props: TeamChatProps) {
     )
 
     /** 滚动：更新贴底标记 + 「回到底部」显隐 + 同步 hook 的自动跟随开关（翻历史时不被新消息拽走）。 */
+    /** 只有用户主动滚动才「武装」：程序写 scrollTop 不经过这里。 */
+    const armUserScroll = () => { userScrollArmedRef.current = true }
     const onScroll = () => {
         const el = scrollRef.current
         if (!el) return
+        const prev = lastScrollTopRef.current
+        lastScrollTopRef.current = el.scrollTop
         const dist = el.scrollHeight - el.scrollTop - el.clientHeight
         nearBottomRef.current = dist < 60
         chat.followRef.current = nearBottomRef.current
         setShowDown(dist > 24)
+        // 上滑到顶：分页读取更早历史。**必须用户主动上滑过**（armed）且这一帧 scrollTop
+        // 确实在变小；程序写 scrollTop 不会置 armed，故进页面 / prepend 锚定 / RO 补底
+        // 都不会连锁翻页。复用 onLoadMore（自带锚定补偿），互斥锁解锁由上方 effect 在
+        // chat.loadingMore 翻转 false 时完成。触发后消耗 armed，需再次上滑才翻下一页。
+        if (el.scrollTop < 80 && el.scrollTop < prev && userScrollArmedRef.current
+            && chat.hasMore && !chat.loadingMore && !loadMoreGuardRef.current) {
+            userScrollArmedRef.current = false
+            loadMoreGuardRef.current = true
+            onLoadMore()
+        }
     }
 
     /** 回到底部：平滑滚动 + 恢复贴底跟随。 */
@@ -782,6 +805,14 @@ export function TeamChat(props: TeamChatProps) {
         )
         return chat.running.filter((r) => !replied.has(r.employeeId))
     }, [chat.running, chat.messages])
+
+    // 问询轮询门禁（2026-11-14）：回报「本群有员工回合在跑」——群聊里员工回合可能调
+    // ask_user_question，scopes 也带上了 running 的 sessionId。空闲时 store 停轮询，
+    // running 出现时立即补拍；卸载回报 false 收口。
+    useEffect(() => {
+        setUserQuestionWorking(chat.running.length > 0)
+        return () => setUserQuestionWorking(false)
+    }, [chat.running.length])
 
     /**
      * 发送：引用（encodeQuotes）+ 正文 + 附件行拼进 content；成功后清空草稿 / 引用 / 暂存桶。
@@ -1112,7 +1143,7 @@ export function TeamChat(props: TeamChatProps) {
                     )}
                 </div>
             ) : (
-            <div className={styles.scroll} ref={scrollRef} onScroll={onScroll}>
+            <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} onWheel={armUserScroll} onTouchMove={armUserScroll} onPointerDown={armUserScroll}>
                 {chat.loading && chat.messages.length === 0 && <TeamHistorySkeletonBlock />}
                 {/* {!chat.loading && chat.messages.length === 0 && (
                     <div className={styles.hint}>暂无消息，群聊讨论从这里开始。</div>

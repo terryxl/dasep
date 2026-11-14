@@ -17,7 +17,11 @@
  *
  * 与 `PermissionAskBar` / `approvalPendingStore` 同款：dasep 的 DSH RPC 通道是
  * `client-request` HTTP，remote waterfall 只往 `ctx.remote` 转发，自研前端拿不到那条
- * 流。轮询用自适应节奏（有待答 800ms / 空闲 4s），且**全局单实例**——三处页面同时
+ * 流。轮询**带门禁**（2026-11-14 用户口径，与「审批状态轮询」设置同哲学）：
+ * `ask_user_question` 的问题只能由**正在跑的回合**产生，空闲期轮询毫无收益——
+ * 页面通过 `setUserQuestionWorking()` 回报「本页有回合在跑」，只在「有回合在跑」或
+ * 「已拉到挂起问询」时 800ms 快拍，否则轮询完全停止（零空闲流量）。挂载 / 订阅 /
+ * working 跃迁都会立即补拍一拍，存量问询不丢。且**全局单实例**——三处页面同时
  * 挂载也只跑一条轮询，不会各拉一份。
  *
  * ## 会话归属
@@ -52,10 +56,9 @@ interface LocalEntry {
     timer: ReturnType<typeof setTimeout>
 }
 
-/** 有挂起问询时快拍（模型回合在等人，必须跟手）。 */
-const POLL_ACTIVE_MS = 800
-/** 空闲时慢拍：停在聊天页不该产生常驻流量。 */
-const POLL_IDLE_MS = 4_000
+/** 快拍：有挂起问询（模型在等人）或本页回合在跑时用；其余情况轮询完全停止（见文件头）。
+ * 2026-11-14 用户口径：800ms 太密，放宽到 2s —— 问询卡最坏 2s 才弹出，可接受。 */
+const POLL_ACTIVE_MS = 2_000
 const DEFAULT_TIMEOUT_MS = 5 * 60_000
 
 const listeners = new Set<() => void>()
@@ -67,6 +70,8 @@ let rpcRef: RpcClient | null = null
 let polling = false
 let timer: ReturnType<typeof setTimeout> | null = null
 let localSeq = 0
+/** 任一挂载页面回报的「本页有回合在跑」；true 时快拍轮询，false 且无挂起时停轮询。 */
+let workingHint = false
 
 function emit(): void {
     for (const listener of listeners) {
@@ -148,7 +153,14 @@ function ensurePolling(): void {
             stopPolling()
             return
         }
-        timer = setTimeout(() => void run(), snapshot.length > 0 ? POLL_ACTIVE_MS : POLL_IDLE_MS)
+        // 门禁判停：既没有挂起问询（模型在等人）、也没有页面回报「回合在跑」⇒ 停轮询。
+        // 挂载 / 订阅 / setUserQuestionWorking(true) 都会立即补拍一拍并重启，存量不丢；
+        // 而问题只能由运行中的回合产生，空闲期不可能凭空冒出新问询（同审批条哲学）。
+        if (snapshot.length === 0 && !workingHint) {
+            stopPolling()
+            return
+        }
+        timer = setTimeout(() => void run(), POLL_ACTIVE_MS)
     }
     void run()
 }
@@ -166,6 +178,19 @@ export function subscribeUserQuestions(listener: () => void): () => void {
 /** 当前全部挂起问询（稳定引用）。 */
 export function getUserQuestionsSnapshot(): readonly AskRequest[] {
     return snapshot
+}
+
+/**
+ * 页面回报「本页有回合在跑」（2026-11-14 用户口径：与审批轮询同款门禁）。
+ * - `true`：快拍轮询，并唤醒已停止的循环（立即补拍一拍）；
+ * - `false`：若也没有挂起问询，循环在下一拍判停，空闲期零后台请求。
+ * 页面卸载 / 回合结束时务必回报 `false`（建议在 effect cleanup 里做）。
+ */
+export function setUserQuestionWorking(working: boolean): void {
+    const next = working === true
+    if (workingHint === next) return
+    workingHint = next
+    if (next) ensurePolling()
 }
 
 /** 页面订阅入口：返回全量列表，再用 {@link pickUserQuestion} 按会话挑一条。 */

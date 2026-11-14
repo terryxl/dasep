@@ -10,6 +10,12 @@ import home from "../../styles/home.module.scss";
 import { friendlyModelError } from "../../services/modelProfile.ts";
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { getDefaultLogger } from '@dasep-ai/common'
+import {
+  conversationKey,
+  whenSessionStateReady,
+  useSessionStateLease,
+  type SessionScope,
+} from "../../store/sessionStateStore.ts";
 const log = getDefaultLogger("dasep-ui.model-picker")
 
 /**
@@ -90,11 +96,17 @@ const DETAIL_LEAVE_MS = 180;
 export default function ModelPicker({
   onOpenSettings,
   sessionId,
+  scope = "main",
 }: {
   onOpenSettings: (page?: string) => void;
   /** 当前真实会话 id：传入时把模型选择同步到该会话（selectModel）；缺省只写本地指针。 */
   sessionId?: string | null;
+  /** 窗口归属（主任务对话 / 员工单聊 / 群聊），决定读哪个会话状态实例；共用组件靠它隔离。 */
+  scope?: SessionScope;
 }) {
+  const sid = sessionId ?? null;
+  const stateKey = conversationKey(scope, sid);
+  useSessionStateLease(stateKey, sid, true, scope === "main");
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const btnRef = useRef<HTMLDivElement>(null);
@@ -177,13 +189,16 @@ export default function ModelPicker({
   //  - 读库失败 → 保持当前显示，不弹错。
   // `select()` 仍只由用户点击模型时调用（那里才会落库）。
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sid) return;
     let alive = true;
     void (async () => {
       try {
-        const row = await client.getSessionMeta(sessionId);
-        if (!alive) return;
-        const raw = row?.model;
+        // ★ 不再单发 sessionMeta/get：读本对话实例那一行（进会话只加载一次，四个组件共享）。
+        const state = await whenSessionStateReady(stateKey, sid);
+        if (!alive || state === null) return; // 加载期间窗口切走、实例已销毁 → 放弃回显
+        // 读库失败 ≠ 库里没值：前者保持当前显示（不弹错），后者才回落主模型。
+        if (!state.metaOk) return;
+        const raw = state.pending.model ?? state.meta?.model;
         if (!raw) {
           setModelSelection(null); // 取不到对话模型 → 全部走主模型（默认配置）
           return;
@@ -192,7 +207,7 @@ export default function ModelPicker({
         if (!parsed) return;
         setModelSelection(parsed);
         await client.selectModel({
-          sessionId,
+          sessionId: sid,
           provider: parsed.provider,
           model: parsed.model,
           ...(parsed.reasoningEffort === undefined ? {} : { reasoningEffort: parsed.reasoningEffort }),
@@ -204,7 +219,7 @@ export default function ModelPicker({
     return () => {
       alive = false;
     };
-  }, [sessionId]);
+  }, [stateKey, sid]);
 
 
   const closeDetail = () => {

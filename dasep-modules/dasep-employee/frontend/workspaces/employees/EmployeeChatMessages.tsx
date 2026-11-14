@@ -583,6 +583,31 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const nearBottomRef = useRef(true)
   /** 「回到底部」浮动钮显隐（滚离底部 > 24px 出现，与壳 ChatHistory 同口径）。 */
   const [showDown, setShowDown] = useState(false)
+  // 上滑到顶自动加载更早：滚动互斥锁 + 预取后锚定（非虚拟列表，需手动按高度差补回 scrollTop）。
+  const loadMoreGuardRef = useRef(false)
+  const loadAnchorRef = useRef<{ height: number; top: number } | null>(null)
+  // 「用户真的上滑过」门禁（2026-11-14）：程序写 scrollTop（开屏滚底 / prepend 锚定 / RO 补底）
+  // 同样派发 scroll 事件，只判 scrollTop<80 会在进页面时连锁翻页。armed 只由用户的
+  // wheel / touchmove / pointerdown 置位，触发一次即消耗，需再次上滑才翻下一页。
+  const userScrollArmedRef = useRef(false)
+  const lastScrollTopRef = useRef(0)
+  useEffect(() => {
+    if (loadingMore) {
+      // 开始加载：记下当前高度与滚动位置，prepend 后据此把视口补回原消息。
+      const el = scrollRef.current
+      loadAnchorRef.current = el ? { height: el.scrollHeight, top: el.scrollTop } : null
+      return
+    }
+    // 加载结束：按高度差补偿（按钮与滚顶触发共用；滚顶时 top≈0 即停在首条新消息上）。
+    const anchor = loadAnchorRef.current
+    loadAnchorRef.current = null
+    loadMoreGuardRef.current = false
+    if (anchor === null) return
+    requestAnimationFrame(() => {
+      const cur = scrollRef.current
+      if (cur !== null) cur.scrollTop = anchor.top + (cur.scrollHeight - anchor.height)
+    })
+  }, [loadingMore])
 
   /**
    * 多选删除状态（2026-11-01，交互对齐主程序对话窗口）：
@@ -715,13 +740,26 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     el.scrollTop = el.scrollHeight
   }, [messages])
 
+  /** 只有用户主动滚动才「武装」：程序写 scrollTop 不经过这里。 */
+  const armUserScroll = () => { userScrollArmedRef.current = true }
   /** 滚动：更新贴底标记 + 「回到底部」显隐（照抄壳 ChatHistory：dist > 24 出现）。 */
   const handleScroll = () => {
     const el = scrollRef.current
     if (!el) return
+    const prev = lastScrollTopRef.current
+    lastScrollTopRef.current = el.scrollTop
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight
     nearBottomRef.current = dist < 60
     setShowDown(dist > 24)
+    // 上滑到顶：分页读取更早历史。**必须用户主动上滑过**（armed）且这一帧 scrollTop
+    // 确实在变小；程序写 scrollTop 不会置 armed，故进页面 / prepend 锚定 / RO 补底
+    // 都不会连锁翻页。触发后消耗 armed，需再次上滑才翻下一页。
+    if (el.scrollTop < 80 && el.scrollTop < prev && userScrollArmedRef.current
+      && hasMore && !loadingMore && !loadMoreGuardRef.current) {
+      userScrollArmedRef.current = false
+      loadMoreGuardRef.current = true
+      onLoadMore()
+    }
   }
 
   /**
@@ -830,7 +868,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
 
   return (
     <div className={styles.wrap}>
-      <div className={styles.scroll} ref={scrollRef} onScroll={handleScroll}>
+      <div className={styles.scroll} ref={scrollRef} onScroll={handleScroll} onWheel={armUserScroll} onTouchMove={armUserScroll} onPointerDown={armUserScroll}>
         {showSkel && <HistorySkeletonBlock />}
         {hasMore && (
           <button type="button" className={styles.loadMore} disabled={loadingMore} onClick={onLoadMore}>

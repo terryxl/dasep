@@ -284,6 +284,18 @@ export function installUiErrorHandlers(): void {
     w.__dasepUiLogInstalled = true
 
     window.addEventListener('error', (event: ErrorEvent) => {
+        // Chromium 的 ResizeObserver 良性告警（2026-11-14）：同一帧内多个 observer 造成
+        // 尺寸变化时，浏览器会丢弃本轮多余通知、下一帧重投并自行收敛，功能不受影响。
+        // 它由浏览器内部投递（filename/lineno/colno 全是 0，堆栈只到本文件的 new Error），
+        // 没有可定位的调用方；虚拟列表 / 第三方库内部也各自挂 RO，应用侧无法根除。
+        // 若按「未捕获异常」上报会连续刷 ERROR 淹没真正的问题，故此处直接忽略。
+        // 自家能修的循环源见 `hooks/useAutoResizeTextarea.ts`（RO 回调内同步写尺寸）。
+        if (
+            event.message === 'ResizeObserver loop completed with undelivered notifications.' ||
+            event.message === 'ResizeObserver loop limit exceeded'
+        ) {
+            return
+        }
         getDefaultLogger('dasep-ui').error(`未捕获错误：${event.message}`, {
             where: `${event.filename || 'unknown'}:${event.lineno}:${event.colno}`,
             fields: errorFields(event.error ?? new Error(event.message)),

@@ -94,18 +94,28 @@ export function useAutoResizeTextarea(
   }, [value, measure])
 
   // 宽度变化（窗口缩放 / 分屏 / 放大窗）会改变折行数 → 也要重算。
-  // 只认宽度真的变了才动手：改 height 本身也会触发 ResizeObserver，不过滤会自激循环。
+  // ★ 两条防自激约束（2026-11-14 修「ResizeObserver loop completed with undelivered notifications」）：
+  //  1. 判据用 `offsetWidth` 而非 `clientWidth`：12 行临界点 `overflowY` 在 hidden/auto 间
+  //     切换会让 clientWidth 差一条滚动条宽，用它判定会误以为「宽度变了」→ 反复 measure。
+  //  2. `measure()` 必须错帧到 rAF：它会同步写**被观察元素自身**的 height / overflowY /
+  //     --sb，在 ResizeObserver 通知分发期间写尺寸会立刻产生新通知，Chromium 就抛上面那条
+  //     error。打字时走的另一条 `useLayoutEffect[value]` 仍是 layout 阶段同步重算，不会闪。
   useLayoutEffect(() => {
     const el = ref.current
     if (el === null || typeof ResizeObserver === 'undefined') return
-    let lastWidth = el.clientWidth
+    let lastWidth = el.offsetWidth
+    let raf = 0
     const ro = new ResizeObserver(() => {
-      const w = el.clientWidth
+      const w = el.offsetWidth
       if (w === lastWidth) return
       lastWidth = w
-      measure()
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => { measure() })
     })
     ro.observe(el)
-    return () => ro.disconnect()
+    return () => {
+      ro.disconnect()
+      cancelAnimationFrame(raf)
+    }
   }, [ref, measure])
 }

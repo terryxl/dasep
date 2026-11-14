@@ -29,6 +29,7 @@ export type {
 export {
   useUserQuestions, pickUserQuestion, submitUserQuestion, skipUserQuestion,
   requestAsk, setUserQuestionRpc, subscribeUserQuestions, getUserQuestionsSnapshot,
+  setUserQuestionWorking,
 } from './store/userQuestionStore.ts'
 export type { AskRequestInput } from './store/userQuestionStore.ts'
 export { default as Overlay, OVERLAY_Z } from './components/Overlay.tsx'
@@ -213,6 +214,9 @@ export type { ChainEntry, CtxItem, ChainToolInfo } from './chat-view/components/
 export { ChatDropZone } from './chat-view/components/chat/ChatDropZone.tsx'
 export { ComposerAttachments } from './chat-view/components/chat/ComposerAttachments.tsx'
 export { useChatSession } from './chat-view/components/chat/useChatSession.ts'
+// 会话状态实例：**只导出类型**。`SessionScope` 被 ChatSessionOptions / Composer props 引用，
+// 纯类型导出不产生运行时符号，模块前端只传 'dm' 这类字面量，无需动 vendor-shim / keepExports。
+export type { SessionScope, SessionState } from './chat-view/store/sessionStateStore.ts'
 // 消息行类型（2026-11-12）：数字员工单聊要把「零模型本地回执」按 ChatMessage 形状插进消息流，
 // 需要这份公共类型（群聊/任务对话同源，避免各模块自己抄一份结构）。
 export type { ChatMessage } from './chat-view/components/chat/useChatSession.ts'

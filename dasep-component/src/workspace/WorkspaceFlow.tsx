@@ -10,6 +10,7 @@
 
 import Overlay from '../components/Overlay.tsx'
 import { useWorkspace, type WorkspaceScope } from '../hooks/useWorkspace.ts'
+import type { SessionScope } from '../chat-view/store/sessionStateStore.ts'
 import { getWorkspaceHost, workspacePathKey, errorFields, type WorkspaceView } from '../hooks/workspaceHost.ts'
 import WorkspacePicker from "./WorkspacePicker";
 import type { WorkspacePickerPlacement } from "./WorkspacePicker";
@@ -25,6 +26,8 @@ interface Props {
   anchor: HTMLElement | null
   /** 当前会话 id（聊天窗传入，用于会话级工作空间切换落库 dasep_session_meta；未传=首页/设置页）。 */
   sessionId?: string | null
+  /** 窗口归属（主任务对话 / 员工单聊 / 群聊），决定会话状态实例；默认 main。 */
+  conversationScope?: SessionScope
   /** 浮层开关。 */
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -56,7 +59,7 @@ interface Props {
   currentPath?: string | null
 }
 
-export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement, sessionId, onSelectPath, currentPath }: Props) {
+export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "session", zIndex, placement, sessionId, conversationScope = "main", onSelectPath, currentPath }: Props) {
   const {
     workspaces,
     current,
@@ -81,7 +84,7 @@ export default function WorkspaceFlow({ anchor, open, onOpenChange, scope = "ses
     closeBrowser,
     createFolder,
     confirmPath,
-  } = useWorkspace(sessionId);
+  } = useWorkspace(sessionId, conversationScope);
 
   // 纯选择模式：回调提供时，所有选中/新建动作只回传 path，不动会话指针、不持久化默认。
   const pure = typeof onSelectPath === "function";

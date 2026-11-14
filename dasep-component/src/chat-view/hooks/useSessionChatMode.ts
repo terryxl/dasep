@@ -10,16 +10,36 @@
  *  - 进程内镜像：`dasep-common#chat-mode-store`（DSH 进程读它做工具裁剪 / 拦截）；
  *    `sessionMeta/get` 读库时顺带喂、`sessionMeta/setChatMode` 落库时一起更新。
  *
- * ## 时序（与 `useSessionPermission` 同一套问题，解法也一致）
- *  - 进会话 → `sessionMeta/get` → 读到什么就显示什么；库里没有行 = 任务模式；
- *  - 本窗口切模式 → 立刻改 UI + 落库（已有会话）；
- *  - 新会话（sessionId 还是 null）先只改 `activeMode`，等 `submit` 建完会话再
- *    {@link syncChatModeToSession} 落库 —— 否则首条提问仍会按默认档带全套工具。
+ * ## ★ 读路径（2026-11-14 抽离到会话状态 store）
+ *
+ * 本 hook **不再自己发 `sessionMeta/get`、也不再用 `useState` 存一份库值**：
+ * 显示值直接由 `sessionStateStore` 中「本对话那个实例」的 `meta.chat_mode`（叠加尚未落库的
+ * `pending`）派生。进会话时那一行只由 store 加载一次，ModelPicker / 权限 / 工作空间 /
+ * useChatSession 读的是同一份。
+ *
+ * `scope` 把主任务对话 / 数字员工单聊 / 群聊的实例分开；窗口卸载 = 租约归零 = 实例销毁，
+ * 下次进来重新读权威数据。草稿流与 follow 执行流不在这个 store 里，不受销毁影响。
+ *
+ * ## 时序
+ *  - 进会话 → store 加载完成 → 派生显示值；库里没有行 = 任务模式；
+ *  - 本窗口切模式 → `pending` 立即生效 + 落库（已有会话）；写成功后用返回的权威整行顶掉；
+ *  - 新会话（sessionId 还是 null）先只改 `pending`（存在 `main:` 空实例里），
+ *    等 `submit` 建完会话由 {@link syncChatModeToSession} 读 pending 落库 ——
+ *    否则首条提问仍会按默认档带全套工具。
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import { type SessionChatMode, getDefaultLogger } from '@dasep-ai/common';
 import { createRpcClient } from "../services/client";
 import { errorFields } from "../services/log.ts"
+import {
+  conversationKey,
+  sessionStateOf,
+  setPendingSessionMeta,
+  replaceSessionMeta,
+  useSessionState,
+  useSessionStateLease,
+  type SessionScope,
+} from "../store/sessionStateStore.ts";
 
 const WHERE = "hooks/useSessionChatMode.ts";
 
@@ -29,88 +49,58 @@ const log = () => getDefaultLogger("dasep-ui.chat-mode");
 /** 代码默认：任务模式（DB 里没有该会话的行时也用它）。 */
 const DEFAULT_MODE: SessionChatMode = "task";
 
-/**
- * 本次 app 运行期间用户手选的模式（模块级、不落盘）。
- *
- * 只服务一个场景：**新会话还没建**时用户就把模式切了 —— 这个选择没有 sessionId 可落库，
- * 只能先存内存，等 {@link syncChatModeToSession} 拿到 sid 再写。已有会话一律以库为准。
- */
-let activeMode: SessionChatMode = DEFAULT_MODE;
-
 /** 库里取到的原始值 → 合法模式（脏值 / undefined 全部归任务模式）。 */
 function normalize(raw: unknown): SessionChatMode {
   return raw === "chat" ? "chat" : DEFAULT_MODE;
 }
 
-export function useSessionChatMode(sessionId: string | null | undefined): {
+/**
+ * 同步取某窗口**新会话实例**里当前生效的模式（submit 前下发用）。
+ * 新会话尚未落库时，用户手选值存在 `scope:` 这个空实例的 `pending` 里。
+ */
+export function activeChatModeOf(scope: SessionScope = "main"): SessionChatMode {
+  const state = sessionStateOf(conversationKey(scope, null));
+  return normalize(state.pending.chat_mode ?? state.meta?.chat_mode);
+}
+
+export function useSessionChatMode(
+  sessionId: string | null | undefined,
+  scope: SessionScope = "main",
+): {
   mode: SessionChatMode;
-  /** 切模式：改 UI + 落库（新会话先存内存，建会话时补落）。 */
+  /** 切模式：改 UI + 落库（新会话先存 pending，建会话时补落）。 */
   setMode: (next: SessionChatMode) => Promise<void>;
 } {
-  const [mode, setModeState] = useState<SessionChatMode>(DEFAULT_MODE);
-
-  /**
-   * 进入会话：读库回显。
-   *  - 无会话 → 回默认（任务模式），同时把「手选值」清掉 —— 否则上一个会话残留的
-   *    仅聊天会被带进新建的会话（用户没选过却莫名其妙不能干活）。
-   *  - 有会话 → 以库为准；读不到库（RPC 失败）时保持当前显示，不猜。
-   */
-  useEffect(() => {
-    if (!sessionId) {
-      activeMode = DEFAULT_MODE;
-      setModeState(DEFAULT_MODE);
-      return;
-    }
-    let alive = true;
-    void (async () => {
-      try {
-        const row = await createRpcClient().getSessionMeta(sessionId);
-        if (!alive) return;
-        const next = normalize(row?.chat_mode);
-        activeMode = next;
-        setModeState(next);
-        log().debug("会话模式已读取", {
-          op: "read",
-          where: `${WHERE}#useEffect`,
-          fields: { sessionId, mode: next, hasRow: row !== undefined },
-        });
-      } catch (error: unknown) {
-        // 读不到只降级（界面保持当前值）：模式读错方向很危险 —— 猜成「仅聊天」会让工具
-        // 静默消失，猜成「任务」则与库里不一致；两者都比「先不动」更糟。
-        log().warn("读取会话模式失败（界面保持当前值）", {
-          op: "read",
-          where: `${WHERE}#useEffect`,
-          fields: errorFields(error, { sessionId }),
-        });
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [sessionId]);
+  const sid = sessionId ?? null;
+  const key = conversationKey(scope, sid);
+  // 员工窗口（dm/team）没有会话级 UI，只占实例不发 RPC；投影由 follow 快照回写。
+  useSessionStateLease(key, sid, true, scope === "main");
+  const state = useSessionState(key);
+  // 派生而非副本：pending 覆盖权威行，写 RPC 成功或用权威行替换后自动回到库值。
+  const mode = normalize(state.pending.chat_mode ?? state.meta?.chat_mode);
 
   const setMode = useCallback(
     async (next: SessionChatMode) => {
-      activeMode = next;
-      setModeState(next);
-      if (!sessionId) return; // 新会话：等 submit 建完会话再落库（见 syncChatModeToSession）
+      setPendingSessionMeta(key, { chat_mode: next }); // 乐观：立即反映到本对话所有组件
+      if (!sid) return; // 新会话：等 submit 建完会话再落库（见 syncChatModeToSession）
       try {
-        await createRpcClient().setSessionChatMode(sessionId, next);
+        const row = await createRpcClient().setSessionChatMode(sid, next);
+        replaceSessionMeta(key, row); // 权威整行顶掉 pending，下次进会话不用重读
         log().info("会话模式已切换（已落库）", {
           op: "update",
           where: `${WHERE}#setMode`,
-          fields: { sessionId, mode: next },
+          fields: { sessionId: sid, mode: next },
         });
       } catch (error: unknown) {
-        // 界面已切但库没写成功：下一轮 `get` 会把它纠正回库里的值，属于可见且可恢复的失败。
+        // 界面已切但库没写成功：pending 保留本次显示；下次进会话重新读库会纠正回来。
         log().warn("会话模式落库失败（界面保持选中态，重进会话会以库为准）", {
           op: "update",
           where: `${WHERE}#setMode`,
-          fields: errorFields(error, { sessionId, mode: next }),
+          fields: errorFields(error, { sessionId: sid, mode: next }),
         });
       }
     },
-    [sessionId],
+    [key, sid],
   );
 
   return { mode, setMode };
@@ -121,15 +111,19 @@ export function useSessionChatMode(sessionId: string | null | undefined): {
  *
  * 必须在 `prompt()` **之前** await：新会话的工具清单在首个 pre-step 就定了，
  * 晚一步这一轮就会按任务模式带全套工具。自身不抛（失败只记 warn，界面选中态不变）。
+ *
+ * @param scope 窗口归属（主任务 main / 员工单聊 dm），决定从哪个对话实例读手选值。
  */
-export async function syncChatModeToSession(sid: string): Promise<void> {
+export async function syncChatModeToSession(sid: string, scope: SessionScope = "main"): Promise<void> {
+  const mode = activeChatModeOf(scope);
   try {
-    await createRpcClient().setSessionChatMode(sid, activeMode);
+    const row = await createRpcClient().setSessionChatMode(sid, mode);
+    replaceSessionMeta(conversationKey(scope, sid), row);
   } catch (error: unknown) {
     log().warn("会话模式下发失败（本轮工具集可能仍是任务模式）", {
       op: "apply",
       where: `${WHERE}#syncChatModeToSession`,
-      fields: errorFields(error, { sessionId: sid, mode: activeMode }),
+      fields: errorFields(error, { sessionId: sid, mode }),
     });
   }
 }

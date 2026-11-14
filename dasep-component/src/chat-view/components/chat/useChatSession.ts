@@ -29,9 +29,17 @@ import { describeRpcError } from "../../services/rpcMessages.ts";
 import { getModelSelection } from "../../store/modelStore";
 import { collectChainEnabled } from "../../store/thinkingChainStore";
 import { acquireSlot, releaseSlot, startLeaseRenewal } from "../../store/gateAdmission";
-import { pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
+import { activePermissionOf, pushPermissionMode, syncPermissionToSession } from "../../hooks/useSessionPermission";
 import { getFollowupMode, type FollowupMode } from "../../store/followupModeStore";
 import { syncChatModeToSession } from "../../hooks/useSessionChatMode";
+import {
+  adoptSessionProjections,
+  conversationKey,
+  refreshSessionProjections,
+  sessionStateOf,
+  useSessionStateLease,
+  type SessionScope,
+} from "../../store/sessionStateStore.ts";
 import { useWorkspace, syncWorkspaceToSession, toast } from '@dasep-ai/component'
 import type { ProjectionEvent } from "./projection/chatProjection";
 import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
@@ -733,6 +741,12 @@ export interface ChatSessionOptions {
   attachmentParts?: (sessionId: string) => Promise<readonly DshPromptContentPart[]>;
   /** 发送成功后调用：清空附件暂存。 */
   onAttachmentsConsumed?: () => void;
+  /**
+   * 窗口归属，决定会话状态实例落在哪个桶（`scope:sessionId`）。
+   * 主任务对话 `main`（默认）/ 数字员工单聊 `dm` / 群聊 `team`。
+   * ★ 共用组件靠这个参数隔离：三类窗口同时打开时不会互相覆写模型 / 模式 / 权限 / 投影。
+   */
+  scope?: SessionScope;
 }
 
 export function useChatSession(sessionId: string | null, opts?: ChatSessionOptions): ChatSession {
@@ -814,6 +828,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const [activeId, setActiveId] = useState<string | null>(sessionId);
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
+  /**
+   * 会话状态实例键：本窗口看哪个对话，就订阅哪个实例。
+   * 主任务对话的 4 个会话级组件（ModelPicker / 模式 / 权限 / 工作空间）都算同一个 key，
+   * 因此它们共享本 hook 领的这份租约与那一次加载；员工单聊/群聊 scope 不同，桶天然隔离。
+   * ⚠️ 只管会话元数据 + 投影，草稿 / messages / streaming 全在本 hook 自己的 state 里，
+   *    租约释放（切页面）不会动它们任何一根毫毛。
+   */
+  const scope: SessionScope = opts?.scope ?? "main";
+  const stateKey = conversationKey(scope, activeId);
+  // 员工窗口没有会话级 meta UI：只占实例不发 RPC，投影由 follow 快照回写。
+  useSessionStateLease(stateKey, activeId, true, scope === "main");
 
   // 内部可变状态放 ref，避免高频流帧触发额外渲染；flush() 一次性推到 React。
   const durableRef = useRef<Entry[]>([]);
@@ -1573,6 +1598,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           });
         }
         setStatus("ready");
+        // ★ snapshot 帧自带的投影直接回写会话状态实例（零额外请求）：
+        //   权限对齐等其它组件随后读同一份，不必再各自单发 session/projections。
+        adoptSessionProjections(conversationKey(scope, activeIdRef.current), frame.projections);
         // 从 inbox 投影回填排队项 itemId（修执行中追加消息交互），并借此重建本地镜像（切页回来不丢）。
         syncQueuedFromProjection(frame.projections);
         void refreshQueuedFromServer(activeIdRef.current ?? "");
@@ -2170,7 +2198,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // 提示词里的 `Current permission:` 与 skill-guard 的拦截都读这个**进程级单例**，
       // 别的窗口/会话切档、DSH 重启都会让它漂移；只在建会话时推一次不够 —— 那种做法会让
       // 第二问开始又用回别的值。这里每轮推一次，口径统一成「屏幕上显示什么，就用什么」。
-      await pushPermissionMode(sid ?? undefined);
+      // ★ 从本窗口的会话状态实例读当前档（取代旧的模块级全局 activeMode），避免串窗。
+      //   createdNow 时用户手选值存在 `scope:` 这个「尚未落库的新会话实例」里，
+      //   ⚠️ 必须在 createSessionOnce() 之前捕获：建完会话 sid 一变就换桶，读不到手选值了。
+      const submitPermission = activePermissionOf(scope, createdNow ? null : sid);
+      await pushPermissionMode(sid ?? undefined, submitPermission);
       if (!sid) {
         sid = await createSessionOnce();
         if (!sid) return false;
@@ -2181,7 +2213,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 拿到尚未写 chat_mode 的行 → 归一化成任务模式，并把模块级 activeMode 一并改掉，
         // 随后 syncChatModeToSession 落的就是 task —— 正是「新会话首问后模式跳回任务」的
         // 根因（2026-10-26 实测）。先落库再 reveal 会话，读到的必然是用户选定的值。
-        await syncChatModeToSession(sid);
+        await syncChatModeToSession(sid, scope);
         setActiveId(sid);
         // 会话是本轮才创建的：把当前模型选择同步到它上面再 prompt。
         // 「会话就绪」effect 的补同步是 fire-and-forget，可能晚于 prompt 才到达 → 首条消息
@@ -2190,7 +2222,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 权限档同理（顺序同模型：先 await 再 prompt）：DSH 新建会话时按预设档建，
         // 若本次打开选的不是那一档，必须在下发 prompt 之前落到会话上 —— 否则首条提问会
         // 按预设档执行（用户把默认设成「只读」，这一轮却拿到了写权限）。
-        await syncPermissionToSession(sid);
+        await syncPermissionToSession(sid, submitPermission, scope);
         // 对话级工作空间也在这里补落：首页时 select 过但会话还没建 → 落库只影响本会话。
         await syncWorkspaceToSession(sid);
       }
@@ -2418,8 +2450,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         address: { kind: "session", sessionId: sid },
         throughSeq: cursorRef.current,
         ...(oldest !== null ? { beforeSeq: oldest } : {}),
-        // 翻页窗口对齐 DSH 官方前端：500 条/页、至少 2 轮（切在回合边界，不截断 mid-turn）。
-        maxMessages: 500,
+        // 翻页窗口：2026-11-14 从 500 收到 120 条/页。DSH 的 records 是区间内**全部事件**
+        // 原样序列化（含工具参数/结果、reasoning delta、system 注入），500 条消息对应的一页
+        // 动辄数 MB。turnWindow 保留（至少 50 消息 + 2 轮）保证切在回合边界、不截断 mid-turn；
+        // vendor 的 validateHistoryWindow 要求 minMessages <= maxMessages，50 <= 120 合法。
+        // ⚠️ 开屏 follow 的 500/2 窗口**刻意不改**：开屏窗口越大，越多会话 hasMore=false，
+        // 根本不会发本请求；连开屏一起收窄反而会制造更多需要翻页的会话。
+        maxMessages: 120,
         turnWindow: { minMessages: 50, minTurns: 2 },
       });
       const existing = new Set(durableRef.current.map((e) => e.seq));
@@ -2453,13 +2490,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     }
   }, [activeId, hasMore, loadingMore, flush, mergeEventRecords]);
 
-  // 「加载更早消息」按钮已移除（2026-11-06 用户定版：直接显示所有对话）：
-  // hasMore 为真时自动连续翻页直到取完（每页 500 条、切在回合边界，见 loadMore）。
-  // 依赖 loadingMore：一页加载完（false）且仍有余量（true）→ 触发下一页，形成链式循环。
-  // 跳转队列（ChatHistory tryJumpToSeq）的 onLoadMore 兜底保留，与本循环幂等（loadMore 有重入保护）。
-  useEffect(() => {
-    if (hasMore && !loadingMore) void loadMore();
-  }, [hasMore, loadingMore, loadMore]);
+  // 2026-11-14：移除「打开会话自动连续翻页直到取完」的旧逻辑（2026-11-06 定版的直接显示全部对话）。
+  // 改为**分页 + 上滑到顶自动加载**（对齐 deepseek-harness 桌面版 conversation 翻页）：
+  // 打开只加载 follow 快照窗口，更早历史由 ChatHistory / EmployeeChatMessages / TeamChat 的
+  // onScroll 在滚到顶部时触发 onLoadMore 增量预取（loadMore 自带 beforeSeq 游标与重入保护）。
+  // 跳转队列（ChatHistory tryJumpToSeq）的 onLoadMore 兜底保留，与本逻辑幂等（loadMore 有重入保护）。
 
   /**
    * 新建（或 fork 派生）会话并切换。
@@ -2667,17 +2702,27 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       fields: { projected: items.length, local: next.length, hasInbox: !!inbox },
     });
   }
-  // 提交后 / 快照时主动拉投影回填（投影可能滞后一瞬，最多重试 3 次；全部回填即停）。
+  /**
+   * 提交后 / 快照时回填排队项 itemId。
+   *
+   * ★ 优先读**会话状态实例里已有的投影**（进会话加载的那份 / follow 快照刚回写的那份），
+   *   能回填完就零请求返回 —— 这是消除「进会话第 2 次 session/projections」的关键。
+   *   只有确实还有缺 itemId 的排队项（投影滞后一瞬）才单独拉，且结果写回同一个桶，
+   *   让权限对齐等其它组件共享，不再各自发一遍。最多重试 3 次；全部回填即停。
+   */
   async function refreshQueuedFromServer(sid: string): Promise<void> {
+    const key = conversationKey(scope, sid);
+    const cached = sessionStateOf(key).projections;
+    if (cached !== null) {
+      syncQueuedFromProjection(cached);
+      if (!queuedRef.current.some((q) => q.itemId === undefined)) return;
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const proj = await client.projections({ sessionId: sid });
-        syncQueuedFromProjection(proj);
-        if (!queuedRef.current.some((q) => q.itemId === undefined)) return;
-        await new Promise((r) => setTimeout(r, 300));
-      } catch {
-        return;
-      }
+      const proj = await refreshSessionProjections(key, sid);
+      if (proj === null) return;
+      syncQueuedFromProjection(proj);
+      if (!queuedRef.current.some((q) => q.itemId === undefined)) return;
+      await new Promise((r) => setTimeout(r, 300));
     }
   }
 

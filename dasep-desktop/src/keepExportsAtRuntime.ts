@@ -214,6 +214,8 @@ import {
   pickUserQuestion,
   submitUserQuestion,
   skipUserQuestion,
+  // 2026-11-14：问询轮询门禁（页面回报「回合在跑」，ChatPanel/TeamChat 模块前端按名取用）。
+  setUserQuestionWorking,
   // 2026-11-13 产物级核对：下列 4 个是模块前端按名取的运行时值，壳自身不消费，
   // 之前全部被 Rollup 从 vendor-shim 的 export{...} 里摇掉（打开对应页面即整块加载失败）。
   // 清单来自 dist/modules/dasep-employee/*.js 的裸说明符 import 与 dist/vendor-shim.js 导出逐一比对。
@@ -355,6 +357,8 @@ import {
   pickUserQuestion,
   submitUserQuestion,
   skipUserQuestion,
+  // 2026-11-14：问询轮询门禁（页面回报「回合在跑」，ChatPanel/TeamChat 模块前端按名取用）。
+  setUserQuestionWorking,
   // 2026-11-13 全模块产物逐名比对补齐（dasep-business 全域数映 / `#` 候选源）
   searchViews,
   useTableDataVersion,

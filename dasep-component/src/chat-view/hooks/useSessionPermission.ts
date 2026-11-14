@@ -6,23 +6,24 @@
  * 与 permission-presets 的预设名一一对应（见 base bundle cordis.patch.yml）。
  *
  * ## 档位从哪来：**对话级**（2026-10-20 改）——表有值用表值，无值走默认
- * - **进入会话**（新建窗口 / 打开已有对话）→ 先读该会话的 `dasep_session_meta.permission`：
+ * - **进入会话**（新建窗口 / 打开已有对话）→ 读该会话的 `dasep_session_meta.permission`：
  *   库里存了档（用户曾在该会话切过）就用它；没存 → 回落「设置 · 通用 · 默认操作权限」
  *   （真源 = `~/.dasep/dasep-desktop/config.yml` 的 `defaultPermission`）。
  * - **窗内点选** → 落库到**当前会话**（`sessionMeta/setPermission`）+ 两条腿下发，只影响本会话；
  * - **重开应用 / 切换会话** → 各自读各自的库值，无值再走默认 —— 天然不影响其他对话。
- *   模块级 {@link activeMode} 只作本次生效档的快照（提交前下发用），不作真源。
  *
- * ## ★ 档位优先级：对话级库值 > 全局默认（2026-10-17 起演进，10-20 定为对话级）
- * 曾经的 bug：新窗口选「只读」→ 第一条提问正确，但 `setActiveId(sid)` 让 `sessionId` 从 null
- * 变实值 → `refresh()` 重新跑 → 又把档位读回 config.yml 的全局默认并下发 → 第二条提问变回
- * workspace-write。
- * 现在的规则：**进入会话先读库，库有值用之、无值走默认**；窗内点选立即落库到该会话。
- * 会话投影只在「与会话实际档不一致」时触发一次 `/permission` 纠偏。
+ * ## ★ 读路径（2026-11-14 抽离到会话状态 store）
  *
- * ★ 所以**不再拿会话投影里的 `permissions.sandbox` 当显示值**：那是「上次在这个会话里切过的档」，
- *   按需求它不该盖过库值/默认。投影只用来判断「会话上的旧档与目标档不一致 → 要不要纠回来」——
- *   这样既保证进来就是库值或默认，又不会每次打开都白发一条 `/permission` 事件。
+ * 本 hook **不再自己发 `sessionMeta/get`，也不再自己发 `session/projections`**：
+ *  - 库值 / 投影都来自 `sessionStateStore` 里「本对话那个实例」，进会话只加载一次，
+ *    ModelPicker / 会话模式 / 工作空间 / useChatSession 读同一份；
+ *  - 显示值由 `pending`（用户手选、未落库）+ `meta`（权威行）+ 全局默认档派生，**组件零副本**；
+ *  - 原来的模块级 `activeMode` / `pickedMode` 是**全局单例**，主任务对话与员工单聊同时打开会串档，
+ *    现改为按 `scope:sessionId` 从 store 读（{@link activePermissionOf}）。
+ *  - 投影只在「与会话实际档不一致」时触发一次 `/permission` 纠偏（见 readSandboxProjection 注释）；
+ *    follow 的 snapshot 帧自带投影会回写桶，因此这里通常不需要任何额外请求。
+ *
+ * 窗口卸载 → 租约归零 → 实例销毁 → 下次进来重新读权威数据；草稿与正在执行的流不在此 store。
  *
  * ## 写档要两条腿（都要走）
  * 1. `setSandboxMode(mode)`：推给 Node 侧，dasep-skill-guard 的 `tools/pre-execute`
@@ -33,18 +34,27 @@
  * ## 与「首条提问」的配合
  * 新建窗口时还没有 sessionId（会话延迟到首次发送才创建），此时只能显示、下发不了。
  * 故 `useChatSession#submit` 在 `createSessionOnce()` 之后、`prompt()` 之前
- * `await syncPermissionToSession(sid)`（与模型同步同一手法）—— 保证第一条提问就用对档位。
+ * `await syncPermissionToSession(sid, mode, scope)`（与模型同步同一手法）—— 保证第一条提问就用对档位。
  *
  * 日志：scope `dasep-ui.permission`。
  * 落点：本模块同时是**设置页**读写的入口（`getDefaultPermission` / `setDefaultPermission`），
  * 不再另开 store —— 聊天侧与设置侧共用这一份，避免同一配置出现两个来源。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRpcClient } from '../services/client.ts'
 import type { SandboxMode } from '../components/chat/PermissionPicker.tsx'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
+import {
+  conversationKey,
+  sessionStateOf,
+  setPendingSessionMeta,
+  replaceSessionMeta,
+  useSessionState,
+  useSessionStateLease,
+  type SessionScope,
+} from '../store/sessionStateStore.ts'
 
 /** 调用方（设置页 / Composer）统一从本模块取档位类型，不必再去够聊天组件。 */
 export type { SandboxMode }
@@ -134,26 +144,20 @@ export async function setDefaultPermission(mode: SandboxMode): Promise<boolean> 
 }
 
 /**
- * 本次聊天窗打开期间生效的档位（模块级，**不落盘**）。
- * Composer 的 hook 每次落档都写这里；`useChatSession#submit` 建会话后按它下发 ——
- * 它不写 config.yml，所以「重开应用」自然重新从全局默认起算；但本次运行内一旦手选过，
- * 就以它为准（见上方「档位优先级」）。
- */
-let activeMode: SandboxMode = DEFAULT_PERMISSION_MODE
-
-/**
- * 新会话（sessionId 为 null）未建时**暂存**的手选档（null = 从没点过）。
+ * 同步取**某个对话**当前生效的档（取代旧的模块级 `activeMode` 全局单例）。
  *
- * 只服务「首页 → 首条提问」这一个场景：会话还没建、没有可落库的 sessionId，
- * 先存内存，submit 建会话后由 {@link syncPermissionToSession} 落到 dasep_session_meta。
- * 已有会话一律以库为准（refresh 读库），**不再**用「本次运行手选过」去覆盖其他会话的默认。
- * 不用 React state：`refresh` 是异步的，用模块值才能读到**点选那一刻**的最新档。
+ * 供 `useChatSession#submit` 在 prompt 前下发：按 `scope:sessionId` 读本对话实例的
+ * `pending`（用户手选、未落库）→ `meta`（库值）→ 部署档，绝不读别的窗口的值。
  */
-let pickedMode: SandboxMode | null = null
+export function activePermissionOf(scope: SessionScope = 'main', sid: string | null = null): SandboxMode {
+  const state = sessionStateOf(conversationKey(scope, sid))
+  const raw = state.pending.permission ?? state.meta?.permission
+  return isMode(raw) ? raw : DEFAULT_PERMISSION_MODE
+}
 
-/** 当前生效档（供 submit 在 prompt 前下发）。 */
-export function getActivePermission(): SandboxMode {
-  return activeMode
+/** 兼容旧调用名：当前生效档（供 submit 在 prompt 前下发）。 */
+export function getActivePermission(scope: SessionScope = 'main', sid: string | null = null): SandboxMode {
+  return activePermissionOf(scope, sid)
 }
 
 /**
@@ -167,7 +171,10 @@ export function getActivePermission(): SandboxMode {
  *
  * 失败只记 debug：DSH 未就绪时推不过去是预期内情况，界面选中态不变，留给下一轮重推。
  */
-export async function pushPermissionMode(sessionId?: string, mode: SandboxMode = activeMode): Promise<void> {
+export async function pushPermissionMode(
+  sessionId?: string,
+  mode: SandboxMode = DEFAULT_PERMISSION_MODE,
+): Promise<void> {
   try {
     // 带 sessionId 时只改这个会话的档（2026-10-29：store 已 per-session，一档不再全放）；
     // 不传（新会话还没建）→ 写默认档，等建会话后由 syncPermissionToSession 再逐会话落一次。
@@ -188,12 +195,20 @@ export async function pushPermissionMode(sessionId?: string, mode: SandboxMode =
  *   3. 发 `/permission <preset>` 会话命令。
  * ★ 必须在 `prompt()` 之前 await —— 新会话的沙箱策略由 DSH 预设决定，晚一步首页提问就用错档。
  * 自身不抛：失败只记 warn（界面选中态照旧，留待 DSH 补挂）。
+ *
+ * @param scope 窗口归属；写成功后把权威整行并回该对话的 store 实例。
  */
-export async function syncPermissionToSession(sid: string, mode: SandboxMode = activeMode): Promise<void> {
+export async function syncPermissionToSession(
+  sid: string,
+  mode: SandboxMode = DEFAULT_PERMISSION_MODE,
+  scope: SessionScope = 'main',
+): Promise<void> {
   const rpc = createRpcClient()
+  const key = conversationKey(scope, sid)
   // 先落库（对话级持久化）再下发 —— 保证「读库优先」在下次进入会话时能取到本次选择。
   try {
-    await rpc.setSessionPermission(sid, mode)
+    const row = await rpc.setSessionPermission(sid, mode)
+    replaceSessionMeta(key, row)
   } catch (error: unknown) {
     // 落库失败只记 debug：下发继续（界面选中态不变），下次进入会话会以库里的旧值/默认回显。
     log().debug('对话级权限落库失败（继续下发会话命令）', {
@@ -272,83 +287,103 @@ function readSandboxProjection(projection: unknown): SandboxMode | null {
   return findSandbox(projection)
 }
 
-/** 读该会话的对话级权限（`dasep_session_meta.permission`；库无值/脏值返回 null → 走默认）。 */
-async function readSessionPermission(sessionId: string): Promise<SandboxMode | null> {
+/**
+ * 投影对齐：会话实际档 ≠ 目标档时补发一次 `/permission`。
+ * ★ 投影直接取 store 里那份（进会话加载一次 / follow 快照回写），**不再单发 `session/projections`**。
+ */
+async function alignPermissionFromProjection(
+  key: string,
+  sid: string,
+  target: SandboxMode,
+  projection: unknown,
+  scope: SessionScope,
+): Promise<void> {
+  let sessionMode: SandboxMode | null = null
   try {
-    const row = await createRpcClient().getSessionMeta(sessionId)
-    const saved = row?.permission
-    return saved !== null && saved !== undefined && isMode(saved) ? (saved as SandboxMode) : null
+    sessionMode = readSandboxProjection(projection)
   } catch (error: unknown) {
-    log().debug('读取对话级权限失败（按默认处理）', {
+    // 投影读不到 ⇒ sessionMode 保持 null（≠ target）⇒ 走下面的对齐下发，安全的偏保守。
+    log().debug('解析会话权限投影失败（按「需要对齐默认档」处理）', {
       op: 'read',
-      where: `${WHERE}#readSessionPermission`,
-      fields: errorFields(error, { sessionId }),
+      where: `${WHERE}#alignPermissionFromProjection`,
+      fields: errorFields(error, { key, sessionId: sid }),
     })
-    return null
   }
+  if (sessionMode !== target) await syncPermissionToSession(sid, target, scope)
 }
 
-export function useSessionPermission(sessionId?: string | null) {
-  // 初值先给部署档（读 config 是异步的），读到用户默认后立刻纠正；不做「闪一下旧值」。
-  const [mode, setModeState] = useState<SandboxMode>(DEFAULT_PERMISSION_MODE)
-  const [switching, setSwitching] = useState(false)
+export function useSessionPermission(sessionId?: string | null, scope: SessionScope = 'main') {
+  const sid = sessionId ?? null
+  const key = conversationKey(scope, sid)
+  // 员工窗口（dm/team）没有会话级 UI，只占实例不发 RPC；投影由 follow 快照回写。
+  useSessionStateLease(key, sid, true, scope === 'main')
+  const state = useSessionState(key)
 
+  /** 全局默认档（config.yml）——唯一还需要本地读的配置，不是会话数据。 */
+  const [defaultMode, setDefaultMode] = useState<SandboxMode>(DEFAULT_PERMISSION_MODE)
   /**
-   * 进入会话：显示值取**对话级权限**——先读库（表有值用值），无值再回落默认
-   * （config.yml 的 defaultPermission）。
-   *
-   * 新会话（sessionId 为 null）没会话可读：用手选暂存值（pickedMode），否则全局默认。
-   * 投影只在「会话实际档 ≠ 目标档」时用来决定要不要纠一次；投影读不到时按「需要对齐」处理。
+   * 默认档是否已读到。★ 必须等它就绪才做投影对齐：改造前 refresh() 是
+   * `await readSessionPermission() ?? await getDefaultPermission()` 之后才读投影并纠偏，
+   * 若这里抢先用部署档对齐，用户把默认设成「只读」时首问会先按 workspace-write 跑。
    */
-  const refresh = useCallback(async () => {
-    let target: SandboxMode
-    if (sessionId) {
-      target = (await readSessionPermission(sessionId)) ?? (await getDefaultPermission())
-    } else {
-      target = pickedMode ?? (await getDefaultPermission())
-    }
-    activeMode = target
-    setModeState(target)
-    if (!sessionId) return // 新窗口还没会话：只显示，下发留给 submit
-    let sessionMode: SandboxMode | null = null
-    try {
-      const proj = await createRpcClient().projections({ sessionId })
-      sessionMode = readSandboxProjection(proj)
-    } catch (error: unknown) {
-      // 投影读不到 ⇒ sessionMode 保持 null（≠ target）⇒ 走下面的对齐下发，安全的偏保守。
-      log().debug('读取会话权限投影失败（按「需要对齐默认档」处理）', {
-        op: 'read',
-        where: `${WHERE}#refresh`,
-        fields: errorFields(error, { sessionId }),
-      })
-    }
-    if (sessionMode !== target) await syncPermissionToSession(sessionId, target)
-  }, [sessionId])
+  const [defaultReady, setDefaultReady] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  /** 投影对齐只需在「实例加载完成」时跑一次；换会话/换窗口会重新跑。 */
+  const alignedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    let alive = true
+    void getDefaultPermission().then((m) => {
+      if (alive) {
+        setDefaultMode(m)
+        setDefaultReady(true)
+      }
+    })
+    return () => { alive = false }
+  }, [])
+
+  // 库值 > 用户手选（未落库）> 全局默认。全部从共享实例派生，组件不存副本。
+  const raw = state.pending.permission ?? state.meta?.permission
+  const mode: SandboxMode = isMode(raw) ? raw : defaultMode
+  const hasProjection = state.projections !== null
+
+  // 实例就绪 + 默认档读到之后用**同一份投影**做一次对齐；投影由 ensureSessionState 或 follow 快照写入桶。
+  // ★ defaultReady 必须进 deps：两条 RPC 并行，若 store 先 ready、默认档后到，门控会先 return；
+  //   不重新触发 effect 就永远不会纠偏（首问会按部署档跑，用户设的「只读」被覆盖）。
+  // mode 用 ref 读最新值，避免「默认档异步到达」把对齐 effect 又拉起来重发 /permission。
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const projectionRef = useRef(state.projections)
+  projectionRef.current = state.projections
+  useEffect(() => {
+    if (!sid || !defaultReady || state.phase !== 'ready' || !hasProjection) return
+    if (alignedKeyRef.current === key) return
+    alignedKeyRef.current = key
+    void alignPermissionFromProjection(key, sid, modeRef.current, projectionRef.current, scope)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在实例就绪/默认档读到/切会话时对齐一次，mode 变化由 setMode 自行下发
+  }, [key, sid, defaultReady, state.phase, hasProjection, scope])
+
+  const refresh = useCallback(async () => {
+    // 保留原有 API 语义：重新按当前共享快照对齐一次（不再发任何读请求）。
+    if (!sid) return
+    await alignPermissionFromProjection(key, sid, mode, state.projections, scope)
+  }, [key, sid, mode, state.projections, scope])
 
   const setMode = useCallback(
     async (next: SandboxMode) => {
       if (switching) return
-      // 乐观更新：先把选中态切过来（浮层不关，用户能看到单选已落到该项）。
-      activeMode = next
-      setModeState(next)
-      if (!sessionId) {
-        // 新会话还没建：先暂存手选值，submit 建会话后由 syncPermissionToSession 落库+下发。
-        pickedMode = next
-        return
-      }
+      // 乐观：pending 立即让本对话所有组件看到新档（新会话也能显示，等 submit 落库）。
+      setPendingSessionMeta(key, { permission: next })
+      if (!sid) return
       setSwitching(true)
       try {
         // 对话级权限：落库 dasep_session_meta.permission + 两条腿下发（只影响本会话）。
-        await syncPermissionToSession(sessionId, next)
+        await syncPermissionToSession(sid, next, scope)
       } finally {
         setSwitching(false)
       }
     },
-    [sessionId, switching],
+    [key, sid, switching, scope],
   )
 
   return { mode, setMode, switching, refresh }

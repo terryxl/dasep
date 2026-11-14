@@ -32,6 +32,12 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { getDefaultLogger } from '@dasep-ai/common'
 import {
+  conversationKey,
+  useSessionStateLease,
+  whenSessionStateReady,
+  type SessionScope,
+} from '../chat-view/store/sessionStateStore.ts'
+import {
   getWorkspaceHost,
   workspacePathKey,
   errorFields,
@@ -532,11 +538,18 @@ async function submitCreate(scope: WorkspaceScope = 'session'): Promise<void> {
 /* Hook 面：返回快照 + 动作。身份每次提交后刷新（组件按订阅重渲染）。  */
 /* ------------------------------------------------------------------ */
 
-export function useWorkspace(sessionId?: string | null) {
+export function useWorkspace(sessionId?: string | null, scope: SessionScope = 'main') {
   useSyncExternalStore(subscribe, getVersion, getVersion)
   useEffect(() => {
     ensureStarted()
   }, [])
+
+  const sid = sessionId ?? null
+  // ★ 只有「显式传了会话 id」的聊天窗实例才占会话状态实例；设置页 / 侧栏 / 首页等
+  //   无会话消费端 enabled=false，不凭空建实例、也不发请求。
+  const stateKey = conversationKey(scope, sid)
+  const bound = sessionId !== undefined && sid !== null
+  useSessionStateLease(stateKey, sid, bound, scope === 'main')
 
   // 对话级工作空间：进入会话读库回显（库有值用之，无值用默认工作空间）；并绑定 sessionId 供 select 落库。
   useEffect(() => {
@@ -546,24 +559,18 @@ export function useWorkspace(sessionId?: string | null) {
     if (sessionId !== undefined) {
       boundSessionId = sessionId
     }
-    if (!sessionId) {
+    if (!sid) {
       void applyDefaultWorkspace()
       return
     }
     let alive = true
     void (async () => {
       let saved: CurrentWorkspace | null = null
-      try {
-        const row = await getHost().rpc.getSessionMeta(sessionId)
-        const raw = row?.workspace
-        if (raw) saved = parseCurrentWorkspace(raw)
-      } catch (e) {
-        log.warn('读取对话级工作空间失败（按默认工作空间处理）', {
-          op: 'read',
-          where: 'hooks/useWorkspace.ts#useWorkspace',
-          fields: errorFields(e, { sessionId }),
-        })
-      }
+      // ★ 不再单发 sessionMeta/get：读本对话实例那一行（进会话只加载一次，四个组件共享）。
+      const snapshot = await whenSessionStateReady(stateKey, sid)
+      if (!alive || snapshot === null) return // 窗口切走 / 实例已销毁 → 放弃回显
+      const raw = snapshot.pending.workspace ?? snapshot.meta?.workspace
+      if (raw) saved = parseCurrentWorkspace(raw)
       if (!alive) return
       if (saved) commit({ current: saved })
       else await applyDefaultWorkspace()
@@ -571,7 +578,7 @@ export function useWorkspace(sessionId?: string | null) {
     return () => {
       alive = false
     }
-  }, [sessionId])
+  }, [stateKey, sid, sessionId])
 
   const current = state.current
   const currentPath = current?.path ?? null
