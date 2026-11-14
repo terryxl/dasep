@@ -31,6 +31,7 @@ import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
 import * as JsxRuntime from "react/jsx-runtime";
 import { createDshRpc } from "@dasep-ai/common";
+import { describeSettingsCached } from "@dasep-ai/component/src/chat-view/services/describeSettingsCache.ts";
 
 /** 与 host/dasep-plugins.ts#clientBundles 的返回值同形。 */
 export interface PluginClientBundle {
@@ -321,10 +322,11 @@ function createSettingsService(): PluginSettingsServices {
 
   const load = (): Promise<void> => {
     if (loaded === null) {
-      loaded = rpc
-        .call<SettingsDescribeValue>("settings/describe", { args: {} })
+      // 走全局 describe 缓存：与聊天窗模型目录、设置页共享同一份全量视图，60s 内只发一次。
+      // 浅拷贝一份再 fold —— 插件会就地改本地视图，不能反向污染共享缓存里的那份。
+      loaded = describeSettingsCached()
         .then((value) => {
-          describe = value;
+          describe = { ...(value as unknown as SettingsDescribeValue) };
           notify();
         })
         .catch((error) => {

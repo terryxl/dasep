@@ -68,6 +68,7 @@ import {
 import type { ModelCapability, OrgModels, SettingModel, SettingProvider } from '../components/setting/modelCatalog'
 import type { CustomModelDraft } from '../components/setting/AddModelDialog'
 import { invalidateModelCatalog } from '@dasep-ai/component/src/chat-view/hooks/useModelCatalog.ts'
+import { describeSettingsCached, invalidateDescribeCache } from '@dasep-ai/component/src/chat-view/services/describeSettingsCache.ts'
 
 const sharedClient: RpcClient = createRpcClient()
 
@@ -187,8 +188,9 @@ export function useConfiguredModels(): ConfiguredModelsApi {
     setError(null)
     try {
       // 目录与可配置路由表是「补全展示 / 决定写什么」的旁证；取不到不该让整个页面失败。
+      // describe 走全局缓存：本页与聊天窗模型目录共享同一份全量视图，60s 内只发一次。
       const [describe, catalog, configurable] = await Promise.all([
-        sharedClient.describeSettings(),
+        describeSettingsCached(),
         sharedClient.modelCatalog().catch((e: unknown) => {
           log.warn('读取模型目录失败（降级为空）', { op: 'read', where: 'hooks/useConfiguredModels.ts#load', fields: errorFields(e) })
           return null
@@ -241,9 +243,10 @@ export function useConfiguredModels(): ConfiguredModelsApi {
           // `editId` 只作用于**第一条**（弹窗里正在编辑的那条，恒排第一）；
           // 其余是「顺手多勾的模型」，一律按新增写入，否则会反复覆盖同一个旧条目。
           const draftEditId = index === 0 ? editId : null
-          // 每条都重取一次 describe：上一条写完后 revision 变了，
+          // 每条都重取一次 describe（强制走网络）：上一条写完后 revision 变了，
           // 拿旧快照继续写会被宿主按「基线过期」拒绝（同一家服务商连加几个模型必踩）。
-          const describe = await sharedClient.describeSettings()
+          // force=true 同时把最新视图写回全局缓存，循环结束后 load() 直接复用、不必再发。
+          const describe = await describeSettingsCached(true)
           try {
             if (draft.cap === 'llm') await writeLlmModel(sharedClient, describe, draft, draftEditId, catalogRoutes)
             else await writeDasepModel(sharedClient, describe, draft, draftEditId)
@@ -271,6 +274,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
         }
         // 对话页弹层的列表是「已声明路由 ∩ 内核目录」，刚加/改的路由要立刻可见
         invalidateModelCatalog()
+        invalidateDescribeCache()
         await load()
         if (failed.length > 0) throw new Error(`部分模型未保存：${failed.join('；')}`)
       } catch (reason) {
@@ -296,11 +300,12 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       setBusy(true)
       setError(null)
       try {
-        const describe = await sharedClient.describeSettings()
+        // 强制走网络取最新 revision；写完后 again 强制重读，校对默认选择用的是写后真值。
+        const describe = await describeSettingsCached(true)
         if (head.cap === 'llm') {
           await replaceLlmRouteModels(sharedClient, describe, head.providerId, drafts, catalogRoutes)
           // revision 已变，重新读一次再校对默认选择
-          const afterWrite = await sharedClient.describeSettings()
+          const afterWrite = await describeSettingsCached(true)
           await syncDefaultModel(
             sharedClient,
             afterWrite,
@@ -316,6 +321,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
           fields: { route: head.providerId, cap: head.cap, count: drafts.length },
         })
         invalidateModelCatalog()
+        invalidateDescribeCache()
         await load()
       } catch (reason) {
         setError(messageOf(reason))
@@ -337,7 +343,8 @@ export function useConfiguredModels(): ConfiguredModelsApi {
       setBusy(true)
       setError(null)
       try {
-        const describe = await sharedClient.describeSettings()
+        // 强制走网络取最新 revision（删除也要带正确围栏，否则 settings/conflict）。
+        const describe = await describeSettingsCached(true)
         const creds = await sharedClient.describeCredentials(refsToDescribe(describe)).catch((e: unknown): Record<string, CredentialInfo> => {
           log.warn('读取凭证状态失败（降级为空）', { op: 'read', where: 'hooks/useConfiguredModels.ts#deleteModel', fields: errorFields(e) })
           return {}
@@ -350,6 +357,7 @@ export function useConfiguredModels(): ConfiguredModelsApi {
           fields: { modelId },
         })
         invalidateModelCatalog()
+        invalidateDescribeCache()
         await load()
       } catch (reason) {
         setError(messageOf(reason))

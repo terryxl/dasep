@@ -34,6 +34,7 @@ import type {
   ModelCatalog, ModelCatalogFailure, ModelProviderGroup, ModelSelection,
 } from '../services/types.ts'
 import { getModelSelection, setModelSelection, subscribeModelSelection } from '../store/modelStore.ts'
+import { describeSettingsCached } from '../services/describeSettingsCache.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from '../services/rpcMessages.ts'
@@ -42,8 +43,8 @@ import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups, visibleP
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.model-catalog')
 
-/** 目录新鲜期：打开弹层时若缓存在此之内就直接用，不再打后端。 */
-const FRESH_MS = 60_000
+/** 目录新鲜期：打开弹层时若缓存在此之内就直接用，不再打后端。延长到 5 分钟——模型目录/路由不会频繁变，设置页改完已走 invalidateModelCatalog 清缓存。 */
+const FRESH_MS = 300_000
 
 /** 没有已声明路由时的共享空数组（避免每次渲染新造引用）。 */
 const NO_ROUTES: readonly string[] = []
@@ -81,7 +82,7 @@ const listeners = new Set<() => void>()
  * 作废缓存并叫醒所有在挂的消费方重新拉取。
  *
  * 由设置页在模型**增删成功后**调用（`hooks/useConfiguredModels.ts`）。
- * 不叫的话，60s 新鲜期内弹层会一直端出旧列表 —— 表现为「刚配好的模型
+ * 不叫的话，5 分钟新鲜期内弹层会一直端出旧列表 —— 表现为「刚配好的模型
  * 在弹层里看不见 / 刚删的还在」，正是最难自己排查的那类不一致。
  */
 export function invalidateModelCatalog(): void {
@@ -111,7 +112,7 @@ function loadView(force: boolean): Promise<CatalogView> {
     return Promise.resolve(cache.value)
   }
   if (inflight !== null) return inflight
-  const request = Promise.all([client.modelCatalog(), client.describeSettings()])
+  const request = Promise.all([client.modelCatalog(), describeSettingsCached()])
     .then(([catalog, describe]) => {
       const value: CatalogView = {
         catalog,
