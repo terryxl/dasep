@@ -5,9 +5,14 @@
  * （env `DASEP_SKILL_PACK_DIR` 可覆盖资产根），进程内只读一次。除 id → tools 映射外，
  * 补出 slash 短名 → skillId 映射，供「前端前置写引用 / 后端解析手势」复用。
  *
+ * ★ 模块技能不在 skill-pack.json 里（`dasep-modules/<mod>/skills/<id>/SKILL.md`），
+ *   故额外扫一份「技能 name / frontmatter triggers → 技能 name」别名表，让 `/openapi`
+ *   这类短名也能登记进本轮激活集（否则收紧准入后 openapi-forge 的工具永远上不了 wire）。
+ *   两条显示前提与 `dasep-module-skills.ts` 同口径：模块已注入 + 技能未被 excludes。
+ *
  * 读不到 / 结构不符 → `undefined`（消费方 fail-open：宁可多给工具，不裁错）。
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getSessionSkillRefs } from '@dasep-ai/common'
@@ -61,11 +66,128 @@ export function loadSkillPack(): SkillPackIndex | undefined {
   }
 }
 
+/* ────────────────────────────────────────────────────────────────────────────
+ * 模块技能别名表（进程内缓存一次）
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+let moduleAliasCache: Map<string, string> | undefined
+
+/** 模块根（本文件在 dasep-desktop/host/，上两级即仓库根）。 */
+function modulesRoot(): string {
+  const fromEnv = process.env.DASEP_MODULES_ROOT
+  if (typeof fromEnv === 'string' && fromEnv !== '') return fromEnv
+  return join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'dasep-modules')
+}
+
+function repoRoot(): string {
+  const fromEnv = process.env.DASEP_REPO_ROOT
+  if (typeof fromEnv === 'string' && fromEnv !== '') return fromEnv
+  return join(modulesRoot(), '..')
+}
+
+/** dasep.modules.yml 里启用的模块目录名（`dasep.business` → `dasep-business`）；无清单 → undefined。 */
+function enabledModuleDirs(): Set<string> | undefined {
+  const file = join(repoRoot(), 'dasep.modules.yml')
+  if (!existsSync(file)) return undefined
+  const ids = new Set<string>()
+  try {
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const t = line.trim()
+      if (t === '' || t.startsWith('#')) continue
+      const m = /^-\s*id\s*:\s*([\w.-]+)\s*$/.exec(t)
+      if (m !== null) ids.add(m[1].replace(/\./g, '-'))
+    }
+  } catch {
+    return undefined
+  }
+  return ids
+}
+
+/** dasep.command.yml 顶层 excludes（技能原始名）。 */
+function commandExcludes(): Set<string> {
+  const file = join(repoRoot(), 'dasep.command.yml')
+  if (!existsSync(file)) return new Set()
+  const out = new Set<string>()
+  let inSec = false
+  try {
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      if (/^\s*excludes\s*:\s*$/.test(line)) { inSec = true; continue }
+      if (!inSec) continue
+      const m = /^\s*-\s*([\w.-]+)\s*$/.exec(line)
+      if (m !== null) { out.add(m[1]); continue }
+      if (/^\s*(#|$)/.test(line)) continue
+      inSec = false
+    }
+  } catch {
+    return new Set()
+  }
+  return out
+}
+
+/** frontmatter 标量：`name: openapi-forge`。 */
+function fmScalar(raw: string, key: string): string | undefined {
+  const m = new RegExp('^' + key + '\\s*:\\s*(.+)$', 'm').exec(raw)
+  if (m === null) return undefined
+  return m[1].trim().replace(/^["']|["']$/g, '')
+}
+
+/** frontmatter 行内数组：`triggers: [/openapi, /foo]` / `slash: [...]`. */
+function fmList(raw: string, key: string): string[] {
+  const m = new RegExp('^' + key + '\\s*:\\s*\\[([^\\]]*)\\]', 'm').exec(raw)
+  if (m === null) return []
+  return m[1].split(',').map((s) => s.trim()).filter((s) => s !== '')
+}
+
+/**
+ * token（技能 name 或 frontmatter 的 triggers / slash 短名）→ 模块技能 name。
+ * 扫描失败 / 模块未启用 / 技能被 excludes → 该技能不进表（等价于不认这个手势）。
+ */
+function moduleSkillAliases(): Map<string, string> {
+  if (moduleAliasCache !== undefined) return moduleAliasCache
+  const out = new Map<string, string>()
+  try {
+    const root = modulesRoot()
+    const enabled = enabledModuleDirs()
+    const excludes = commandExcludes()
+    const mods = readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+    for (const mod of mods) {
+      if (enabled !== undefined && !enabled.has(mod)) continue
+      const skillsDir = join(root, mod, 'skills')
+      if (!existsSync(skillsDir)) continue
+      const dirs = readdirSync(skillsDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => e.name)
+      for (const sd of dirs) {
+        const file = join(skillsDir, sd, 'SKILL.md')
+        if (!existsSync(file)) continue
+        try {
+          const raw = readFileSync(file, 'utf8')
+          const name = fmScalar(raw, 'name')
+          if (name === undefined || name === '' || excludes.has(name)) continue
+          out.set(name, name)
+          for (const token of [...fmList(raw, 'triggers'), ...fmList(raw, 'slash')]) {
+            const t = token.replace(/^\//, '').trim()
+            if (t !== '') out.set(t, name)
+          }
+        } catch {
+          /* 单个技能文件读坏跳过 */
+        }
+      }
+    }
+  } catch {
+    /* 模块根不存在 → 空表，内置技能链路照常 */
+  }
+  moduleAliasCache = out
+  return out
+}
+
 /** 用户消息首段的 `/<token>` 手势正则（token = kebab / 数字 / 下划线）。 */
 const SLASH_RE = /^\s*\/([A-Za-z0-9_-]+)/
 
 /**
- * 从用户消息首段解析命中技能包的 skillId：先按技能 id 直配，再按 slash 短名映射。
+ * 从用户消息首段解析命中技能的 skillId：技能 id 直配 → slash 短名 → 模块技能 name/triggers。
  * 未命中（普通文本 / 未知 slash）→ undefined。
  */
 export function parseSkillRefFromText(text: string): string | undefined {
@@ -74,9 +196,12 @@ export function parseSkillRefFromText(text: string): string | undefined {
   if (!m) return undefined
   const token = m[1]
   const pack = loadSkillPack()
-  if (pack === undefined) return undefined
-  if (pack.ids.has(token)) return token
-  return pack.slashToId.get(token)
+  if (pack !== undefined) {
+    if (pack.ids.has(token)) return token
+    const mapped = pack.slashToId.get(token)
+    if (mapped !== undefined) return mapped
+  }
+  return moduleSkillAliases().get(token)
 }
 
 /**
@@ -84,8 +209,10 @@ export function parseSkillRefFromText(text: string): string | undefined {
  *
  * 为什么用 when 而不是 restrict deny：restrict 在挂载时固化 deny 集，且先于 admitted 快照；
  * 当轮 pre-step 才补登引用时，旧 restrict 已把技能工具剔出 visible，豁免也加不回本轮快照。
- * `when` 在 `tools.resolve` 准入阶段逐工具实时读会话激活集——前置写入 store 后，当轮 admitted
+ * `when` 在 `tools.resolve` 准入阶段逐工具实时读**本轮**激活集——前置写入 store 后，当轮 admitted
  * 即可包含已激活技能的工具。未激活 → false，不 admitted，模型看不到（与 restrict 隐藏等效）。
+ * ★ 激活集是「本轮」语义（skill-ref-store.ts）：每轮提交先 reset 再按本轮文本登记，
+ *   上一轮用过的技能不会带到下一轮，历史消息里的 `/技能` 也不回灌。
  *
  * @param skillId 该工具所属技能 id
  */

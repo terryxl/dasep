@@ -19,6 +19,9 @@
  * - `business/contractList|contractCommit|contractDetail|contractRemove`：契约关联（P1）——
  *   draft 由 openapi_write_contract 自动登记；提交把 spec JSON 固化到
  *   `~/.dasep/openapi-forge/contracts/<system>/<module>/<version>.json` + spec_hash；
+ * - `business/specFiles|contractValidate|contractImport`：契约弹出框的「多次上传」——
+ *   列工作空间 + ~/.dasep/openapi-forge 下的候选文件、校验 OpenAPI 合法性（不落库）、
+ *   通过后按独立 draft 目录**追加**一行关联（永不覆盖已有契约）；
  * - `business/forgeConfigGet|Set`：openapi-forge 配置（真源 `~/.dasep/openapi-forge/config.json`）；
  * - `business/reflectCatalog|reflectQuery`：全域数映（P3）—— 左树真源 = `dasep_business_system`
  *   + 契约行 `module_scope` + 已提交契约编译的 `ResourceSpec`；取数走已部署连接器的真实 HTTP；
@@ -48,6 +51,12 @@ import {
 } from './openapi-forge/connector.ts'
 import { buildReflectCatalog, queryReflectView } from './openapi-forge/reflect-catalog.ts'
 import {
+  listWorkspaceSpecs,
+  persistImportedSpec,
+  resolveWorkspaceSpecPath,
+  validateSpecSource,
+} from './openapi-forge/contract-import.ts'
+import {
   BusinessSystemStore,
   type BusinessSystemOpenApiRow,
   type BusinessSystemRow,
@@ -73,6 +82,9 @@ export const BUSINESS_METHODS = {
   contractCommit: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractCommit`,
   contractDetail: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractDetail`,
   contractRemove: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractRemove`,
+  contractValidate: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractValidate`,
+  contractImport: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractImport`,
+  specFiles: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/specFiles`,
   connectorDeploy: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorDeploy`,
   connectorList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorList`,
   connectorRemove: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorRemove`,
@@ -537,6 +549,73 @@ export function businessChannelMethods(): ModuleRpcMethods {
       if (!Number.isInteger(contractId)) throw new Error('缺少契约 id')
       await requireStore().removeOpenApi(contractId)
       return { ok: true as const }
+    },
+
+    // ── 契约上传 / 验证（契约弹出框：多次上传 + 合法性检查）──────────────────
+
+    // 工作空间下可选作契约的 OpenAPI 文件（/openapi 技能产物 + 根目录里命名像规范的文档）。
+    'business/specFiles': async () => ({ files: listWorkspaceSpecs() }),
+
+    // 只校验、不落库：text（本地选的文件内容）或 path（工作空间内文件路径）二选一。
+    'business/contractValidate': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const r = validateSpecSource({
+        ...(typeof a.text === 'string' ? { text: a.text } : {}),
+        ...(typeof a.path === 'string' ? { path: a.path } : {}),
+      })
+      const { spec: _spec, ...dto } = r
+      return dto
+    },
+
+    // 导入：校验通过 → 独立 draft 目录 → 追加一行关联（不覆盖已有草稿，可反复上传多份）。
+    'business/contractImport': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      if (systemId === '') throw new Error('缺少系统 id')
+      const store = requireStore()
+      if ((await store.getSystem(systemId)) === null) throw new Error(`业务系统不存在: ${systemId}`)
+      const path = typeof a.path === 'string' ? a.path.trim() : ''
+      let text = typeof a.text === 'string' ? a.text : ''
+      if (text.trim() === '' && path === '') throw new Error('没有可导入的内容：请选择工作空间文件或本地文件')
+      if (text.trim() === '' && path !== '') {
+        text = readFileSync(resolveWorkspaceSpecPath(path), 'utf8')
+      }
+      const checked = validateSpecSource({ text })
+      if (!checked.ok || checked.spec === null) {
+        throw new Error(`OpenAPI 校验未通过：${checked.errors.join('；') || '文档不合法'}`)
+      }
+      const moduleScope = typeof a.moduleScope === 'string' ? a.moduleScope.trim() : ''
+      const version = typeof a.version === 'string' && a.version.trim() !== ''
+        ? a.version.trim()
+        : `v${Date.now().toString(36)}`
+      const sourceName = typeof a.sourceName === 'string' ? a.sourceName : path !== '' ? basename(path) : 'pasted'
+      const saved = persistImportedSpec({
+        systemId,
+        moduleScope,
+        version,
+        spec: checked.spec,
+        validation: checked,
+        sourceText: text,
+        sourceName,
+      })
+      await store.addOpenApi({
+        systemId,
+        moduleScope,
+        version,
+        draftPath: saved.draftPath,
+        status: 'draft',
+        specHash: saved.specHash,
+        endpoints: saved.endpoints,
+      })
+      return {
+        ok: true as const,
+        systemId,
+        moduleScope,
+        version,
+        draftPath: saved.draftPath,
+        specHash: saved.specHash,
+        endpoints: saved.endpoints,
+      }
     },
 
     // ── P2 一键生成工具 / 移除工具 ──────────────────────────────────────────

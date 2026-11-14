@@ -34,6 +34,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
 import { splitQuotes, type QuoteRef, type MessageModelRequest } from '@dasep-ai/common'
 import { COPY_METADATA_TIP, writeClipboard } from './lib/messageMetadata'
+import { phaseLabelOf, type TurnPhase } from './turnPhase'
 import styles from './chat-messages.module.scss'
 
 /** 本组件只用到 ChatMessage 的最小子集（结构兼容 useChatSession 的 ChatMessage）。 */
@@ -71,6 +72,12 @@ interface EmployeeChatMessagesProps {
    * max-tokens 空回复说明（而不是一直空着）。
    */
   turnRunning?: boolean
+  /**
+   * 执行阶段（2026-11-14 关键节点状态）：父级从投影运行轮末端活动判定
+   * （上下文准备中 / 思考中 / 工具执行中 / 上下文压缩中 / 结果整理中，见 turnPhase.ts）。
+   * 替代原来一成不变的「回复中… / 思考执行中…」；缺省回退通用「思考执行中…」。
+   */
+  phase?: TurnPhase | null
   /** 是否有更早消息可加载。 */
   hasMore: boolean
   loadingMore?: boolean
@@ -225,6 +232,7 @@ const MessageRow = memo(function MessageRow({
   onMention,
   onQuote,
   showThinking,
+  phase,
   showEmptyReplyHint,
   selectionActive,
   selected,
@@ -245,6 +253,8 @@ const MessageRow = memo(function MessageRow({
   onMention?: (name: string) => void
   onQuote?: (q: QuoteRef) => void
   showThinking: boolean
+  /** 执行阶段（2026-11-14 关键节点状态，见组件 props 注释与 turnPhase.ts）；缺省回退「思考执行中…」。 */
+  phase?: TurnPhase | null
   /** 最后一条 AI 消息且回合已结束仍无正文 → 气泡里按回复样式给 max-tokens 空回复说明（不再空白）。 */
   showEmptyReplyHint: boolean
   /** 多选模式进行中：隐藏 hover 按钮、显示 checkbox、点行=切换选中。 */
@@ -468,11 +478,11 @@ const MessageRow = memo(function MessageRow({
             {aiActions}
           </div>
         )}
-        {/* 思考执行瞬态：仅在流式/working 时显示，结束即隐藏 */}
+        {/* 思考执行瞬态：仅在流式/working 时显示，结束即隐藏；文案 = 当前执行阶段（关键节点状态） */}
         {showThinking && (
           <div className={styles.thinking}>
             <span className={styles.thinkingDot} />
-            回复中…
+            {phaseLabelOf(phase)}
           </div>
         )}
         {/* 正文气泡 */}
@@ -525,6 +535,7 @@ const MessageRow = memo(function MessageRow({
     prev.executorMentionName === next.executorMentionName &&
     prev.executorAvatar === next.executorAvatar &&
     prev.showThinking === next.showThinking &&
+    prev.phase === next.phase &&
     prev.showEmptyReplyHint === next.showEmptyReplyHint &&
     prev.onMention === next.onMention &&
     prev.onQuote === next.onQuote &&
@@ -547,6 +558,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     hardStopped = false,
     retryFailure = null,
     turnRunning = false,
+    phase = null,
     hasMore,
     loadingMore,
     status,
@@ -866,6 +878,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
                 onMention={onMention}
                 onQuote={onQuote}
                 showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
+                phase={phase}
                 showEmptyReplyHint={m.role === 'ai' && m.text === '' && (i !== lastAiIndex || !(working || turnRunning))}
                 selectionActive={selMode}
                 selected={selIds.has(m.id)}
@@ -896,7 +909,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
               </div>
               <div className={styles.thinking}>
                 <span className={styles.thinkingDot} />
-                思考执行中…
+                {phaseLabelOf(phase)}
               </div>
             </div>
           </div>

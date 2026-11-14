@@ -191,11 +191,15 @@ export class BusinessSystemStore {
     await this.db.exec('DELETE FROM dasep_business_system_openapi WHERE system_id = ?', [id])
   }
 
-  /** 记录一份 OpenAPI 契约关联（draft / committed / approved）。committedPath 为空表示尚未提交。 */
-  async addOpenApi(rec: { systemId: string; moduleScope: string; version?: string; draftPath?: string; committedPath?: string; status?: string; specHash?: string }): Promise<void> {
+  /**
+   * 追加一份 OpenAPI 契约关联（draft / committed / approved）。
+   * 与 recordDraftOpenApi 的区别：**永不覆盖**，一次上传就是一行 —— 契约弹出框的
+   * 「多次上传 / 列表多条」靠它；/openapi 技能重录草稿才走 recordDraftOpenApi 的原地覆盖。
+   */
+  async addOpenApi(rec: { systemId: string; moduleScope: string; version?: string; draftPath?: string; committedPath?: string; status?: string; specHash?: string; endpoints?: number; coverageRatio?: number; coverageGaps?: number }): Promise<void> {
     await this.db.exec(
-      `INSERT INTO dasep_business_system_openapi (system_id, module_scope, version, draft_path, committed_path, status, spec_hash, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%s','now') * 1000)`,
+      `INSERT INTO dasep_business_system_openapi (system_id, module_scope, version, draft_path, committed_path, status, spec_hash, endpoints, coverage_ratio, coverage_gaps, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now') * 1000)`,
       [
         rec.systemId,
         rec.moduleScope,
@@ -204,6 +208,9 @@ export class BusinessSystemStore {
         rec.committedPath ?? '',
         rec.status ?? 'draft',
         rec.specHash ?? '',
+        rec.endpoints ?? 0,
+        rec.coverageRatio ?? 0,
+        rec.coverageGaps ?? 0,
       ],
     )
   }

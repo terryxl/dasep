@@ -53,6 +53,19 @@ let dbInstance: IAppDb | null = null
 const opDisposers = new Map<string, Array<() => void>>()
 /** 当前仍启用的 serverName 集合（调用期守卫，remove 后拒绝服务）。 */
 const enabledServers = new Set<string>()
+/**
+ * op 工具的准入闸门（由 register.ts 注入，与 openapi-forge 技能工具同一份 `when`）。
+ *
+ * ★ 已部署连接器恢复出来的 op 工具也属于「技能的工具」：用户本轮没手动使用技能时
+ *   一律不进 wire。旧实现 `reg.register(..., {})` 恒可见，部署过一次就永久常驻上下文。
+ *   未注入时（非 DSH 进程 / 单测直调）保持不绑 when 的旧行为，由调用方自行兜底。
+ */
+let opToolGate: ((context: { agent?: unknown }) => boolean) | undefined = undefined
+
+/** 注入 op 工具准入闸门；registerForgeModuleTools 在恢复 op 工具之前调用。 */
+export function setOpToolGate(gate: ((context: { agent?: unknown }) => boolean) | undefined): void {
+  opToolGate = gate
+}
 
 export function setForgeToolRegistry(reg: ToolRegistry | null): void {
   toolRegistry = reg
@@ -202,7 +215,10 @@ function registerOpTools(dep: ForgeDeployment): void {
   const disposers: Array<() => void> = []
   for (const op of dep.ops) {
     try {
-      const d = reg.register(buildOpTool(dep.serverName, dep.baseUrl, dep.credRef, op), {})
+      // ★ op 工具也是「技能的工具」：与契约生产/连接器管理工具共用同一份 when 准入闸门，
+      //   用户本轮没手动使用 openapi-forge 技能时一律不进 wire（含重启后恢复的部署实例）。
+      const d = reg.register(buildOpTool(dep.serverName, dep.baseUrl, dep.credRef, op),
+        opToolGate !== undefined ? { when: opToolGate } : {})
       if (typeof d === 'function') disposers.push(d as () => void)
     } catch (error) {
       logCatch(log(), { ...WHERE, fn: 'registerOpTools' }, error, { tool: op.name })

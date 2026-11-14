@@ -76,6 +76,18 @@ export interface IDmReplyStore {
     list(employeeId: string, options?: { chatKind?: 'dm' | 'task'; taskId?: string; limit?: number }): Promise<DmReply[]>
     /** 取全部仍在执行中的任务（DSH 重启后接管/兜底用）。 */
     listPending(): Promise<DmReply[]>
+    /**
+     * 同参去重（2026-11-14 防重复提交）：找最近一条「同员工 + 同档位 + 同任务类型 +
+     * 同原话」且状态为 pending / done 的任务行；没有返回 null。failed / consumed 不算 ——
+     * 失败要允许重发，结果处理完允许再跑一轮。
+     */
+    findLatestActiveDuplicate(input: {
+        employeeId: string
+        chatKind?: 'dm' | 'task'
+        taskId?: string
+        jobKind: string
+        userText: string
+    }): Promise<DmReply | null>
 }
 
 /** 单条记录上限（原话/应答都按字符截断，防超长正文撑爆表）。 */
@@ -156,6 +168,32 @@ export function createDmReplyStore(db: IAppDb): IDmReplyStore {
             await db.exec(`UPDATE dasep_dm_reply SET ${sets.join(', ')} WHERE id = ?`, vals)
             const rows = await db.query<Record<string, unknown>>(
                 `SELECT ${COLS} FROM dasep_dm_reply WHERE id = ?`, [id],
+            )
+            return rows.length > 0 ? toWire(rows[0]!) : null
+        },
+
+        async findLatestActiveDuplicate(input) {
+            // 入参与落库同口径：trim + clip（user_text 落库时截到 MAX_TEXT_CHARS，比较必须一致）。
+            const employeeId = typeof input.employeeId === 'string' ? input.employeeId.trim() : ''
+            const jobKind = typeof input.jobKind === 'string' ? input.jobKind.trim() : ''
+            if (employeeId === '' || jobKind === '' || input.userText.trim() === '') return null
+            const chatKind = input.chatKind === 'task' ? 'task' : 'dm'
+            const taskId = chatKind === 'task' && typeof input.taskId === 'string' && input.taskId.trim() !== ''
+                ? input.taskId.trim()
+                : null
+            const rows = await db.query<Record<string, unknown>>(
+                taskId !== null
+                    ? `SELECT ${COLS} FROM dasep_dm_reply
+                       WHERE employee_id = ? AND chat_kind = ? AND task_id = ? AND job_kind = ? AND user_text = ?
+                         AND job_status IN ('pending', 'done')
+                       ORDER BY created_at DESC, id DESC LIMIT 1`
+                    : `SELECT ${COLS} FROM dasep_dm_reply
+                       WHERE employee_id = ? AND chat_kind = ? AND task_id IS NULL AND job_kind = ? AND user_text = ?
+                         AND job_status IN ('pending', 'done')
+                       ORDER BY created_at DESC, id DESC LIMIT 1`,
+                taskId !== null
+                    ? [employeeId, chatKind, taskId, jobKind, clip(input.userText)]
+                    : [employeeId, chatKind, jobKind, clip(input.userText)],
             )
             return rows.length > 0 ? toWire(rows[0]!) : null
         },

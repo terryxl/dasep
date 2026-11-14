@@ -1034,11 +1034,23 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         // post-execute 登记，这里按同一个手势正则把引用到的内置技能补进 skill-ref-store，
         // 使该技能 allow_tools 进入豁免集（否则技能工具全被 deny，引用后无响应）。幂等。
         {
+          // ★ 只认「本轮最后一条直接用户消息」（2026-11-14 用户口径）。旧实现把
+          // payload.messages 全量历史喂给 parseInvokedPackSkillIds，历史里出现过的
+          // `/技能` 每个 step 都被重新补登 → 即使前端每轮重置，历史技能也会立刻回灌，
+          // 表现为「用过一次技能后工具永久常驻」。这里收窄成最后一条 user 消息，
+          // 且只做 add（不清空），不覆盖前端 setSkillRef 已经算好的本轮判定。
           const refSid = sessionIdOf(agent)
-          const invoked = invokedPackSkillIds((payload as { messages?: unknown } | undefined)?.messages)
+          const raw = (payload as { messages?: unknown } | undefined)?.messages
+          const userMsgs = Array.isArray(raw)
+            ? (raw as Array<{ role?: unknown; source?: { kind?: unknown } }>).filter(
+                (m) => (m?.source as { kind?: unknown } | undefined)?.kind === 'user' || m?.role === 'user',
+              )
+            : []
+          const currentTurn = userMsgs.length > 0 ? [userMsgs[userMsgs.length - 1]] : []
+          const invoked = invokedPackSkillIds(currentTurn)
           if (invoked.length > 0) {
             for (const skillId of invoked) addSessionSkillRef(refSid, skillId)
-            log().info('显式 /技能 引用补登 skillRef', {
+            log().info('显式 /技能 引用补登 skillRef（仅本轮用户消息）', {
               where: 'dasep-auto-tool-profile/pre-step#skill-ref',
               fields: { sessionId: refSid, skills: invoked },
             })

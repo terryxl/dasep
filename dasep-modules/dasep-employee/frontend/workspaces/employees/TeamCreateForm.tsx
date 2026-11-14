@@ -254,8 +254,10 @@ export function TeamCreateFields({ state, employees }: {
   const [moreOpen, setMoreOpen] = useState(false)
   // 下拉候选（2026-11-12）：内置管家排第一，其余按库里原序。群成员默认不勾管家，
   // 团队协调者默认选中管家；两处共用同一份候选，避免成员/协调者名单漂移。
+  // 2026-11-14：已停用的员工不进成员/协调者候选（用户要求：创建群时成员列表不显示已禁用员工）；
+  // 内置管家不参与此过滤（它是群协调者默认人选，且内置员工不存在「停用」语义）。
   const builtin = employees.find((e) => e.isBuiltin === true)
-  const realEmployees = employees.filter((e) => e.isBuiltin !== true)
+  const realEmployees = employees.filter((e) => e.isBuiltin !== true && e.status !== 'disabled')
   const memberCandidates = builtin !== undefined ? [builtin, ...realEmployees] : realEmployees
 
   return (

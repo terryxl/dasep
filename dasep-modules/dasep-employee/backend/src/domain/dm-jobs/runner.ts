@@ -98,6 +98,31 @@ export function createDmJobRunner(store: IDmReplyStore): IDmJobRunner {
                 fields: { jobKind: input.jobKind, employeeId: input.employeeId },
             })
         }
+        // 2026-11-14 防重复提交（用户实报：同一业务描述连发两条，起了两个重复任务）：
+        // 同员工 + 同档位 + 同类型 + 同原话的任务若仍处于 pending / done，直接复用已有行
+        // 返回，不再落第二条。failed / consumed 不算 —— 失败要允许重发，结果处理完
+        // （确认/取消）允许再跑一轮。查询失败不阻断主流程：宁可偶尔多跑一次也不能让任务起不来。
+        try {
+            const dup = await store.findLatestActiveDuplicate({
+                employeeId: input.employeeId,
+                chatKind: input.chatKind,
+                taskId: input.taskId,
+                jobKind: input.jobKind,
+                userText: input.userText,
+            })
+            if (dup !== null) {
+                log().info('重复任务已跳过（存在同参 pending/done 任务）', {
+                    where: 'domain/dm-jobs/runner.ts#start.dedupe',
+                    fields: { existingJobId: dup.id, existingStatus: dup.jobStatus, jobKind: input.jobKind, employeeId: input.employeeId },
+                })
+                return dup
+            }
+        } catch (err) {
+            log().warn('后台任务去重查询失败（忽略并继续）', {
+                where: 'domain/dm-jobs/runner.ts#start.dedupe',
+                fields: { error: errorToText(err) },
+            })
+        }
         const row = await store.append({
             employeeId: input.employeeId,
             chatKind: input.chatKind,

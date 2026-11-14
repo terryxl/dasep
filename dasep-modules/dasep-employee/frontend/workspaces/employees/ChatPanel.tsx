@@ -44,6 +44,7 @@ import {
   useChatSession,
   ChainLog,
   ICONS,
+  toast,
   // 单聊 MCP-UI：复用任务对话页同款「事件投影 → AI 消息挂表单」逻辑
   useChatProjection,
   getMockUiForTool,
@@ -74,6 +75,7 @@ import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
 import type { QuoteJumpRequest } from './EmployeeChatMessages'
+import { turnPhaseOf } from './turnPhase'
 import styles from './employees.module.scss'
 
 /** 最多同时携带 6 条引用（与新建任务 Chat 页同口径，超出截断）。 */
@@ -343,6 +345,18 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     }
     return false
   }, [chat.events])
+
+  /**
+   * 执行阶段（2026-11-14 关键节点状态）：从投影运行轮的末端活动判定当前阶段
+   * （上下文准备中 / 思考中 / 工具执行中 · 动作 / 上下文压缩中 / 结果整理中），
+   * 语义对齐主程序「思考执行」执行块，只显示关键节点（判定逻辑见 turnPhase.ts）。
+   * 传给 EmployeeChatMessages：替代原来一成不变的「回复中… / 思考执行中…」。
+   */
+  const runningTurn = projection.runningIndex !== null ? projection.turns[projection.runningIndex] ?? null : null
+  const turnPhase = useMemo(
+    () => turnPhaseOf({ turn: runningTurn, streaming: chat.streaming, working: chat.working || turnRunning }),
+    [runningTurn, chat.streaming, chat.working, turnRunning],
+  )
 
   /**
    * 「本次任务拆分」卡片锚点（2026-10-31 改：按**批次**，不按任务板全量）。
@@ -697,8 +711,19 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
      * 报错一律进管家回复气泡（reply_text），不吞、不只留在日志或卡片里。
      */
     if (classifyIntent(text.trim()).intent === 'createTeam') {
-      if (dm.hasPending) return
       const business = text.trim()
+      // 2026-11-14 防重复提交（用户实报：同一业务描述连发两条 → 两个重复任务/两条一样的回复）：
+      // 与已有某轮「同原话且任务仍在执行或已成功」完全一致 → 直接跳过并给一句 toast。
+      // 失败/已处理（consumed）的轮次不算重复 —— 报错后重发同一条是正常操作。
+      // 后端 dmJobStart 还有同参去重兜底（防「前端轮次还没读回」的竞态）。
+      const duplicated = dm.turns.some((t) =>
+        t.userText === business && (t.jobStatus === 'pending' || t.jobStatus === 'done'))
+      if (duplicated) {
+        setDraft('')
+        toast('这条内容与上一条相同，已跳过重复提交', { kind: 'info' })
+        return
+      }
+      if (dm.hasPending) return
       setDraft('')
       await dm.startJob({ jobKind: 'team-draft', userText: business })
       return
@@ -930,6 +955,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               sessionId={chat.sessionId}
               working={chat.working}
               turnRunning={turnRunning}
+              phase={turnPhase}
               stopped={chat.stopped}
               hardStopped={chat.hardStopped}
               retryFailure={chat.retryFailure}

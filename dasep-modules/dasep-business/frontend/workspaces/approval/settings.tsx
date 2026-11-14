@@ -17,6 +17,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createDshRpc } from "@dasep-ai/common";
+import { settingsStyles } from "@dasep-ai/component";
 import styles from "../business-system/business-system.module.scss";
 
 // 与 backend/src/business-rpc.ts / approval-channel.ts 同源（模块内约定）。
@@ -211,7 +212,8 @@ export default function ApprovalSettings() {
       <div className={styles.apToolbar}>
         <span className={styles.apToolbarHd}>待我审批 {pendingList.length} 单</span>
         <select
-          className={styles.apSelect}
+          className={settingsStyles.select}
+          style={{ marginLeft: "auto", width: 180 }}
           value={systemId}
           onChange={(e) => setSystemId(e.target.value)}
           aria-label="按业务系统过滤"

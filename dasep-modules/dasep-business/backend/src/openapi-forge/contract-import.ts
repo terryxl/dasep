@@ -1,0 +1,382 @@
+/**
+ * 契约「上传 / 验证」后端支撑（设置 → 业务系统 → 系统接入 → 契约弹出框）。
+ *
+ * 与 openapi_write_contract 的区别：
+ * - write_contract 是会话里 /openapi 技能六步流程的终点，产物在工作目录 draft.yaml；
+ * - 这里是**用户从工作空间里挑一份已经生成的 OpenAPI**（或本地选文件）直接登记成契约，
+ *   一次一份、可反复上传多份，每份单独占一个 draft 目录和一行关联记录。
+ *
+ * 落盘布局（与 business-rpc.ts#contractCommit 完全兼容）：
+ *   openapi-forge/<systemId>/contract/upload-<module>-<stamp>/
+ *     ├── draft.json              ← 规范化后的 spec（commit 读它）
+ *     ├── source.<json|yaml>      ← 上传原文（留档，不参与编译）
+ *     └── contract-manifest.json  ← version / specHash（commit 读它）
+ *   draft_path 指向 draft.json；dirname(draft_path) 就是 commit 要找的 draftDir。
+ *
+ * ★ 路径安全：所有读入路径必须落在工作空间根目录内（resolve + 前缀校验），
+ *   且只认 .json/.yaml/.yml、单文件 ≤ 2MB —— 设置页是本地功能，不做任意文件读取。
+ */
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { forgeRoot } from '@dasep-ai/storage'
+import { countOperations } from './compile.ts'
+import { parseYaml, yamlErrorMessage } from './yaml.ts'
+
+/** 允许的文件后缀（匹配文件名尾部，不是整串 —— `draft.json` 要能过）。 */
+const SPEC_EXT = /\.(json|ya?ml)$/i
+/** 扫描时跳过的目录（大目录 / 非契约产物）。 */
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', '.svn', 'vendor', 'dist', 'build', 'target', 'out',
+  'corpus', 'coverage', '.workbuddy', '.cache', 'test-results', 'artifacts', 'deployments',
+])
+/** 单文件上限（2MB）；扫描条数上限。 */
+const MAX_BYTES = 2 * 1024 * 1024
+const MAX_FILES = 200
+/** 工作空间根目录（/openapi 技能的 draft 相对 cwd 写，导入也落这里）。 */
+export function workspaceRoot(): string {
+  return process.cwd()
+}
+
+/**
+ * 允许读入的根目录（两个，缺一不可）：
+ * - 当前进程工作空间：`openapi-forge/<systemId>/contract/draft.yaml` 等技能产物；
+ * - `~/.dasep/openapi-forge`：`contracts/<系统>/<模块>/<版本>.json` 已提交契约、配置等。
+ * DSH 进程 cwd 与聊天会话 cwd 可能不同，只认一个根会漏掉用户真正生成的文件。
+ */
+export function allowedRoots(): string[] {
+  return [resolve(workspaceRoot()), resolve(forgeRoot())]
+}
+
+/** 工作空间里可选的 OpenAPI 产物。 */
+export interface SpecFileDto {
+  /** 绝对路径（后端读入用；不回传前端做任意路径拼接）。 */
+  path: string
+  /** 相对工作空间根目录的展示路径。 */
+  relPath: string
+  name: string
+  size: number
+  updatedAt: number
+  /** draft=契约草稿 / build=编译产物 / spec=其它命名含规范关键字的文件。 */
+  kind: 'draft' | 'build' | 'spec'
+}
+
+/** 校验结果（前端「验证」按钮直接渲染）。 */
+export interface SpecValidation {
+  ok: boolean
+  errors: string[]
+  warnings: string[]
+  format: 'json' | 'yaml' | 'unknown'
+  specVersion: string
+  title: string
+  endpoints: number
+  pathCount: number
+  serverUrl: string
+  specHash: string
+}
+
+/** 路径是否落在任一允许根内（防 ../ 穿越）。 */
+function isInsideAllowed(abs: string, roots: string[]): boolean {
+  const a = resolve(abs)
+  return roots.some((r) => a === r || a.startsWith(r + sep))
+}
+
+/** 把入参路径解析成「允许根内、可读」的绝对路径；不合法直接抛。 */
+export function resolveWorkspaceSpecPath(input: string): string {
+  const roots = allowedRoots()
+  // 绝对路径直接用；相对路径按「工作空间 → forge 根」依次尝试
+  const candidates = isAbsolute(input)
+    ? [resolve(input)]
+    : roots.map((r) => resolve(r, input))
+  const p = candidates.find((c) => isInsideAllowed(c, roots) && existsSync(c))
+  if (p === undefined) {
+    throw new Error(`文件不存在或不在允许目录内：${input}（可选范围：工作空间 openapi-forge/ 与 ~/.dasep/openapi-forge/）`)
+  }
+  if (!SPEC_EXT.test(basename(p))) throw new Error(`只支持 .json / .yaml / .yml：${basename(p)}`)
+  const size = statSync(p).size
+  if (size > MAX_BYTES) throw new Error(`文件超过 2MB（${(size / 1024).toFixed(0)} KB）：${basename(p)}`)
+  return p
+}
+
+/** 递归收集候选文件（深度 ≤ 4，跳过 SKIP_DIRS；不抛错，扫不到就返回空）。 */
+function walk(dir: string, root: string, depth: number, out: SpecFileDto[]): void {
+  if (depth > 4 || out.length >= MAX_FILES) return
+  let names: string[]
+  try {
+    names = readdirSync(dir).map(String)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    if (out.length >= MAX_FILES) return
+    const full = join(dir, name)
+    let st: ReturnType<typeof statSync>
+    try {
+      st = statSync(full)
+    } catch {
+      continue
+    }
+    if (st.isDirectory()) {
+      if (!SKIP_DIRS.has(name) && !name.startsWith('.')) walk(full, root, depth + 1, out)
+      continue
+    }
+    if (!st.isFile() || !SPEC_EXT.test(name)) continue
+    // ndjson / lock / 保险库 / 配置 / manifest 之类不是规范文档（secrets.json 尤其不能进下拉）
+    if (/ndjson|package-lock|tsconfig|manifest|secrets|config\.json/i.test(name)) continue
+    if (st.size > MAX_BYTES || st.size === 0) continue
+    const lower = name.toLowerCase()
+    const kind: SpecFileDto['kind'] =
+      lower.startsWith('draft.') ? 'draft'
+        : lower.startsWith('build.') ? 'build'
+          : 'spec'
+    out.push({
+      path: full,
+      relPath: relative(root, full).split('\\').join('/'),
+      name,
+      size: st.size,
+      updatedAt: st.mtimeMs,
+      kind,
+    })
+  }
+}
+
+/**
+ * 列出工作空间下可选作契约的 OpenAPI 文件。
+ *
+ * 两个来源：① `openapi-forge/**`（/openapi 技能生成的 draft/build，一定收）；
+ * ② 工作空间根下 2 层内文件名含 openapi/swagger/spec 的文档（用户手工放的）。
+ */
+export function listWorkspaceSpecs(): SpecFileDto[] {
+  const out: SpecFileDto[] = []
+  const ws = resolve(workspaceRoot())
+  const fr = resolve(forgeRoot())
+  const wsForge = join(ws, 'openapi-forge')
+  if (existsSync(wsForge)) walk(wsForge, ws, 0, out)
+  walk(ws, ws, 0, out)
+  if (existsSync(fr)) walk(fr, fr, 0, out)
+
+  const wsForgePrefix = wsForge + sep
+  const frPrefix = fr + sep
+  const seen = new Set<string>()
+  const filtered = out.filter((f) => {
+    const abs = resolve(f.path)
+    if (seen.has(abs)) return false
+    seen.add(abs)
+    // 前缀只是给下拉看的来源标识，path 仍是真实绝对路径
+    if (abs.startsWith(wsForgePrefix)) {
+      f.relPath = `工作区/${f.relPath}`
+      return true
+    }
+    if (abs.startsWith(frPrefix)) {
+      f.relPath = `已提交/${f.relPath}`
+      return true
+    }
+    if (/openapi|swagger|spec|api[-_.]?doc/i.test(f.relPath)) {
+      f.relPath = `工作区/${f.relPath}`
+      return true
+    }
+    return false
+  })
+  return filtered.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_FILES)
+}
+
+/** JSON 优先、失败再 YAML；两者都不成立返回 null。 */
+function parseSpecText(text: string): { doc: unknown; format: 'json' | 'yaml' } | { error: string } {
+  const body = text.replace(/^\ufeff/, '')
+  try {
+    return { doc: JSON.parse(body) as unknown, format: 'json' }
+  } catch {
+    /* 落到 YAML */
+  }
+  try {
+    return { doc: parseYaml(body), format: 'yaml' }
+  } catch (err) {
+    const head = body.slice(0, 160).toLowerCase()
+    const hint = head.includes('<!doctype html') || head.includes('<html') ? '内容是 HTML 页面，不是 OpenAPI 文档' : yamlErrorMessage(err)
+    return { error: `既不是合法 JSON 也不是可解析的 YAML：${hint}` }
+  }
+}
+
+/**
+ * 拆外层包装：/openapi 技能的 `build.json`、以及已提交契约
+ * `<version>.json` 都是 `{ systemId, spec, … }`，裸的不是 OpenAPI 文档。
+ * 命中时取 `spec` 再校验，并在结果里写明，避免用户以为选错文件。
+ */
+function unwrapSpec(doc: unknown): { doc: unknown; note?: string } {
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return { doc }
+  const o = doc as Record<string, unknown>
+  if (o.paths === undefined && typeof o.spec === 'object' && o.spec !== null) {
+    const inner = o.spec as Record<string, unknown>
+    if (inner.paths !== undefined) {
+      return { doc: inner, note: '已从外层包装（build.json / 已提交契约）中提取 spec 字段' }
+    }
+  }
+  return { doc }
+}
+
+const METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
+
+/** 稳定 hash（key 排序，避免同一份文档因为键顺序不同被判成两份）。 */
+export function stableSpecHash(spec: Record<string, unknown>): string {
+  const stable = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(stable)
+    if (v !== null && typeof v === 'object') {
+      const o = v as Record<string, unknown>
+      const out: Record<string, unknown> = {}
+      for (const k of Object.keys(o).sort()) out[k] = stable(o[k])
+      return out
+    }
+    return v
+  }
+  return createHash('sha256').update(JSON.stringify(stable(spec)), 'utf8').digest('hex')
+}
+
+/**
+ * 校验一份 OpenAPI 文档是否合法（不写盘、不入库）。
+ *
+ * 硬错误：不是对象 / 没有 paths / paths 下没有方法级条目 / 版本字段类型不对。
+ * 软警告：缺 info.title / 缺 servers 或 baseUrl / operation 没有 responses / 未声明版本。
+ */
+export function validateOpenApiDoc(doc: unknown, format: 'json' | 'yaml' | 'unknown' = 'unknown'): SpecValidation {
+  const empty: SpecValidation = {
+    ok: false, errors: [], warnings: [], format, specVersion: '', title: '',
+    endpoints: 0, pathCount: 0, serverUrl: '', specHash: '',
+  }
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) {
+    return { ...empty, errors: ['文档根节点必须是对象'] }
+  }
+  const spec = doc as Record<string, unknown>
+  const paths = spec.paths
+  if (typeof paths !== 'object' || paths === null || Array.isArray(paths)) {
+    return { ...empty, errors: ['缺少 paths（OpenAPI 文档必须有 paths 对象）'] }
+  }
+
+  const entries = Object.entries(paths as Record<string, unknown>)
+  let pathCount = 0
+  let opsWithoutResponses = 0
+  for (const [, item] of entries) {
+    if (typeof item !== 'object' || item === null) continue
+    let hasMethod = false
+    for (const [key, val] of Object.entries(item as Record<string, unknown>)) {
+      if (!METHODS.has(key.toLowerCase())) continue
+      hasMethod = true
+      if (typeof val !== 'object' || val === null || (val as Record<string, unknown>).responses === undefined) {
+        opsWithoutResponses++
+      }
+    }
+    if (hasMethod) pathCount++
+  }
+  const errors: string[] = []
+  if (pathCount === 0) errors.push('paths 下没有任何方法级接口（get/post/put/delete/patch…）')
+
+  let specVersion = ''
+  if (typeof spec.openapi === 'string') specVersion = `OpenAPI ${spec.openapi}`
+  else if (spec.swagger === '2.0') specVersion = 'Swagger 2.0'
+  else if (spec.swagger !== undefined) errors.push(`swagger 字段值应为 '2.0'，实际为 ${String(spec.swagger)}`)
+
+  const warnings: string[] = []
+  if (specVersion === '') warnings.push('未声明 openapi / swagger 版本，将按 OpenAPI 3 处理')
+  const info = spec.info as Record<string, unknown> | undefined
+  const title = typeof info?.title === 'string' ? info.title : ''
+  if (title === '') warnings.push('缺少 info.title（建议补上，便于契约清单识别）')
+
+  let serverUrl = ''
+  const servers = spec.servers as Array<{ url?: string }> | undefined
+  if (Array.isArray(servers) && typeof servers[0]?.url === 'string') serverUrl = servers[0].url
+  else if (typeof spec.host === 'string') {
+    const scheme = Array.isArray(spec.schemes) && typeof spec.schemes[0] === 'string' ? spec.schemes[0] : 'https'
+    serverUrl = `${scheme}://${spec.host}${typeof spec.basePath === 'string' ? spec.basePath : ''}`
+  }
+  if (serverUrl === '') warnings.push('文档里没有 servers[0].url / host，部署工具时需要手工填 baseUrl')
+  if (opsWithoutResponses > 0) warnings.push(`${opsWithoutResponses} 个接口没有 responses 定义（不影响编译，但覆盖报告会偏低）`)
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    format,
+    specVersion,
+    title,
+    endpoints: countOperations(spec),
+    pathCount,
+    serverUrl,
+    specHash: stableSpecHash(spec),
+  }
+}
+
+/** 从「原文」或「工作空间文件路径」取一份文档并校验。 */
+export function validateSpecSource(input: { text?: string; path?: string }): SpecValidation & { spec: Record<string, unknown> | null } {
+  let text = input.text ?? ''
+  let format: 'json' | 'yaml' | 'unknown' = 'unknown'
+  if (text === '' && typeof input.path === 'string' && input.path !== '') {
+    const p = resolveWorkspaceSpecPath(input.path)
+    text = readFileSync(p, 'utf8')
+    format = /\.json$/i.test(p) ? 'json' : 'yaml'
+  }
+  if (text.trim() === '') {
+    return { ...validateOpenApiDoc(null, 'unknown'), errors: ['没有可校验的内容：请选择文件或粘贴文档'], spec: null }
+  }
+  const parsed = parseSpecText(text)
+  if ('error' in parsed) {
+    return {
+      ...validateOpenApiDoc(null, format),
+      errors: [parsed.error],
+      spec: null,
+    }
+  }
+  const unwrapped = unwrapSpec(parsed.doc)
+  const result = validateOpenApiDoc(unwrapped.doc, parsed.format)
+  if (unwrapped.note !== undefined && result.ok) {
+    result.warnings = [unwrapped.note, ...result.warnings]
+  }
+  return { ...result, spec: result.ok ? (unwrapped.doc as Record<string, unknown>) : null }
+}
+
+/**
+ * 把一份已校验的 spec 落成一条 draft 契约（独立目录，不覆盖同模块的其它草稿）。
+ * 返回 draftPath（写进关联行）与统计信息，由 business-rpc 负责 INSERT。
+ */
+export function persistImportedSpec(args: {
+  systemId: string
+  moduleScope: string
+  version: string
+  spec: Record<string, unknown>
+  validation: SpecValidation
+  sourceText?: string
+  sourceName?: string
+}, root = workspaceRoot()): { draftPath: string; dir: string; specHash: string; endpoints: number } {
+  const segment = (args.moduleScope === '' ? 'default' : args.moduleScope)
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .slice(0, 40)
+  const stamp = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`
+  const dir = join(root, 'openapi-forge', args.systemId, 'contract', `upload-${segment}-${stamp}`)
+  mkdirSync(dir, { recursive: true })
+
+  const draftPath = join(dir, 'draft.json')
+  writeFileSync(draftPath, `${JSON.stringify(args.spec, null, 2)}\n`, 'utf8')
+
+  // 原文留档（后缀按来源名 / 校验出的格式推断）
+  const ext = /\.ya?ml$/i.test(args.sourceName ?? '') || args.validation.format === 'yaml' ? 'yaml' : 'json'
+  if (typeof args.sourceText === 'string' && args.sourceText.trim() !== '') {
+    writeFileSync(join(dir, `source.${ext}`), args.sourceText, 'utf8')
+  }
+  writeFileSync(
+    join(dir, 'contract-manifest.json'),
+    `${JSON.stringify({
+      version: args.version,
+      specHash: args.validation.specHash,
+      generatedAt: new Date().toISOString(),
+      origin: 'upload',
+      sourceName: args.sourceName ?? '',
+      specVersion: args.validation.specVersion,
+      title: args.validation.title,
+    }, null, 2)}\n`,
+    'utf8',
+  )
+  return {
+    draftPath: relative(root, draftPath).split('\\').join('/'),
+    dir,
+    specHash: args.validation.specHash,
+    endpoints: args.validation.endpoints,
+  }
+}

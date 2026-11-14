@@ -70,16 +70,18 @@ async function syncFormRefToSession(sid: string, text: string): Promise<void> {
 /**
  * 把「本轮显式 `/技能` 引用」前置写入 DSH 进程内镜像（`sessionMeta/setSkillRef`）。
  *
- * 与 syncFormRefToSession 同款时序：必须在 `prompt()` 之前 await。技能工具注册时挂的 `when`
- * 准入条件在本轮 `tools.resolve` 准入阶段实时读这份镜像 —— 前置写入后当轮 admitted 快照即
- * 包含已引用技能的工具，不必等下一轮 resolve 重建。后端解析首段 `/<skill-id>` / slash 短名，
- * 未命中 no-op；失败只 warn、不阻断发送（残留只是「少给工具」，不误伤其它能力）。
+ * ★ **每轮都必须下发，不能只在文本以 `/` 开头时才推**（2026-11-14 用户口径：
+ *   「所有技能及技能的工具，用户没有手动使用技能，严禁加到上下文」）。后端 `setSkillRef`
+ *   会先清空上一轮登记再按本轮文本重新解析；若这里 early-return，上一轮激活过的技能
+ *   就会永久留在镜像里，后续普通消息（「你好」）仍带着整批技能工具进 wire。
+ *
+ * 与 syncFormRefToSession 同款时序：必须在 `prompt()` 之前 await。`when` 准入条件在本轮
+ * `tools.resolve` 阶段实时读这份镜像；失败只 warn、不阻断发送（多给/少给都不误伤其它能力）。
  */
 async function syncSkillRefToSession(sid: string, text: string): Promise<void> {
-  if (!text.trim().startsWith("/")) return;
   try {
     await client.setSessionSkillRef(sid, text);
-    log.debug("技能引用状态已下发", {
+    log.debug("技能引用状态已下发（本轮重置）", {
       op: "apply",
       where: "useChatSession.ts#syncSkillRefToSession",
       fields: { sessionId: sid },

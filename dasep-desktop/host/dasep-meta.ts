@@ -30,7 +30,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ensureDigitalEmployeeSchema, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
 import { createAppDbAt, ensureMetaSchema, createSessionMetaStore, createMessageMetaStore, readDesktopConfig } from '@dasep-ai/storage'
 import { type IEmployeeSessionStore, type EmployeeSession } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
-import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, addSessionSkillRef } from '@dasep-ai/common'
+import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, addSessionSkillRef, resetSessionSkillRefs } from '@dasep-ai/common'
 import { parseSkillRefFromText } from './dasep-skill-pack-index.ts'
 
 export const name = 'dasep-meta'
@@ -694,6 +694,10 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
              */
             case 'setSkillRef': {
                 const sessionId = argString(args, 'sessionId')
+                // ★ 本轮语义（2026-11-14 用户口径）：每轮提交都是一次全新判定，先清掉
+                // 上一轮（含历史 /技能 残留），再按本轮文本登记。前端每轮都调本方法，
+                // 无引用时 skillId 为空 → 清空后保持空集 → 技能工具全部不进 wire。
+                resetSessionSkillRefs(sessionId)
                 let skillId = typeof args.skillId === 'string' ? args.skillId.trim() : ''
                 if (skillId === '') {
                     skillId = parseSkillRefFromText(typeof args.text === 'string' ? args.text : '') ?? ''

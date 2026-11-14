@@ -2,7 +2,8 @@
  * 数字员工设置页 · 版式（顶栏 + 左竖列子菜单 + 右内容区）。
  *
  * 口径照抄壳「系统管理 · 参数配置」（dasep-desktop/src/styles/param-settings.module.scss）：
- * 子菜单 170px / gap 4 / var(--line-soft) 右边线 / var(--win-body-bg) 同底色；
+ * 子菜单 170px / gap 4 / var(--line-soft) 右边线 / 无独立底色（2026-11-13 起与模块
+ * 「业务系统」页一致，继承 .win-main 的 --work-bg，不再用 --win-body-bg 铺色块）；
  * 选中态 var(--brand-16) + inset 1px var(--brand-45)（与 .sub-on 完全一致）；
  * 内容区 padding 16px 22px 24px。
  *
@@ -29,7 +30,9 @@
   gap: 4px;
   padding: 14px 12px;
   border-right: 1px solid var(--line-soft);
-  background: var(--win-body-bg);
+  /* 2026-11-13：与模块「业务系统」页口径统一 —— 二级菜单不铺独立底色，
+     继承设置弹窗 .win-main 的 --work-bg；原先的 --win-body-bg(=--bg) 会多出一块色差。 */
+  background: transparent;
   overflow-y: auto;
 }
 

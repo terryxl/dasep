@@ -22,6 +22,17 @@ import { deleteFtsBySessionIds } from './longconv-fts.ts'
 const log = () => getDefaultLogger('dasep-employee.store')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/employee-store.ts' }
 
+/**
+ * 员工头像随机池（2026-11-14）：id 与前端 `employeeAvatars.tsx#AVATAR_CHOICES` 的稳定键
+ * 对齐（a01–a36，目录只追加不改动）。创建员工未指定头像时随机取一个，避免全员同款默认
+ * 人形（用户要求「员工创建的时候，头像要随机」）。渲染端对未知 id 有名字映射兜底，
+ * 目录后续追加不影响这里。
+ */
+const EMPLOYEE_AVATAR_IDS: readonly string[] = Array.from({ length: 36 }, (_, i) => `a${String(i + 1).padStart(2, '0')}`)
+function randomAvatarId(): string {
+    return EMPLOYEE_AVATAR_IDS[Math.floor(Math.random() * EMPLOYEE_AVATAR_IDS.length)]!
+}
+
 // ---------------------------------------------------------------------------
 // 行 → 领域对象（JSON 列反序列化 + 脏值归一）
 // ---------------------------------------------------------------------------
@@ -352,8 +363,12 @@ export function createEmployeeStore(db: IAppDb): import('../domain/index.ts').IE
             const capabilityTags = input.capabilityTags !== undefined
                 ? [...new Set(input.capabilityTags.map((t) => t.trim()).filter((t) => t !== ''))]
                 : parseCapabilityTags(prev?.capability_tags ?? null)
-            // 头像 id（显式传覆盖，含 null=清除；未传保留旧值；新员工默认 null=按名字映射/默认头像）
-            const avatar = input.avatar !== undefined ? input.avatar : (prev?.avatar ?? null)
+            // 头像 id（显式传覆盖，含 null=清除；未传保留旧值）
+            // 2026-11-14：**新建**且未传 → 随机取一个目录头像（用户要求创建时头像随机，
+            // 避免新建员工全是同款默认人形）；编辑未传仍保留旧值，显式 null 仍是清除。
+            const avatar = input.avatar !== undefined
+                ? input.avatar
+                : (prev?.avatar ?? (prev === undefined ? randomAvatarId() : null))
             // 关联表白名单替换：仅当显式传入 skills / capabilityAllowlist 时替换（未传 = 保留现有）
             const skillsProvided = input.skills !== undefined
             const capsProvided = input.capabilityAllowlist !== undefined

@@ -106,6 +106,8 @@ import {
   evalAssets,
   locateView,
   viewAccess,
+  // 全域数映 `#` 候选源检索（dasep-business 的 reflect chunk 按名取，2026-11-13 产物比对补齐）
+  searchViews,
   // 数字员工向导「已配置 LLM」投影 —— 2026-10-29 起**不在 common**（员工模块私有领域层，
   // 模块前端经 @domain alias 自取并打进自己的 bundle），故此处不再需要保全。
   // 资料库相对时间
@@ -147,6 +149,11 @@ import {
   resolveActionIntent,
   consumeReflectLocate,
   requestQuoteAsk,
+  // 全域数映列表页（dasep-business）：2026-11-13 全模块产物逐名比对发现这 3 个
+  // 被 Rollup 从 vendor-shim 的 export{...} 摇掉，business chunk 一加载就报缺导出。
+  useTableDataVersion,
+  useReflectLocateRequest,
+  getBusinessHost,
   // 聊天 / 通用 UI
   MarkdownText,
   // 模型调用链面板（数字员工群聊「推理链路」tab 复用，2026-11-04）
@@ -348,4 +355,9 @@ import {
   pickUserQuestion,
   submitUserQuestion,
   skipUserQuestion,
+  // 2026-11-13 全模块产物逐名比对补齐（dasep-business 全域数映 / `#` 候选源）
+  searchViews,
+  useTableDataVersion,
+  useReflectLocateRequest,
+  getBusinessHost,
 };

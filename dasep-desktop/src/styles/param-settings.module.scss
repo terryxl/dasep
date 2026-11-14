@@ -16,7 +16,9 @@
   gap: 4px;
   padding: 14px 12px;
   border-right: 1px solid var(--line-soft);
-  background: var(--win-body-bg);
+  /* 2026-11-13：与模块「业务系统」页口径统一 —— 二级菜单不铺独立底色，
+     继承设置弹窗 .win-main 的 --work-bg；原先的 --win-body-bg(=--bg) 会多出一块色差。 */
+  background: transparent;
   overflow-y: auto;
 }
 .sub-item {

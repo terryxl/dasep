@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { getDefaultLogger, getSessionSkillRefs, logCatch } from '@dasep-ai/common'
 import { readForgeConfig } from '@dasep-ai/storage'
 import { forgeTools } from './index.ts'
-import { forgeConnectorTools, restoreForgeOpTools, setForgeToolRegistry, type ToolRegistry } from './connector.ts'
+import { forgeConnectorTools, restoreForgeOpTools, setForgeToolRegistry, setOpToolGate, type ToolRegistry } from './connector.ts'
 import { applyForgeConfig } from './config.ts'
 import { type ForgeToolDefinition } from './types.ts'
 
@@ -115,7 +115,7 @@ function withConfig(tool: ForgeToolDefinition): ForgeToolDefinition {
 /**
  * 注册全部 openapi-forge 工具：
  *  - 契约生产 6 工具 + 连接器管理 4 工具（绑 openapi-forge 技能 when 准入）
- *  - 启动时恢复已部署系统的 op 工具（不绑 when，始终可用）
+ *  - 启动时恢复已部署系统的 op 工具（同上，绑同一份 when；不绑则部署过一次就永久常驻 wire）
  * registry 缺失（非 DSH 进程）→ 安全 no-op。
  */
 export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
@@ -128,6 +128,9 @@ export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
   setForgeToolRegistry(registry)
 
   const when = skillToolWhen('openapi-forge')
+  // ★ 恢复出来的 op 工具必须与上面这批工具共用同一个准入闸门：部署过连接器后
+  //   「没手动使用技能却常驻 wire」是用户口径明令禁止的（2026-11-14）。
+  setOpToolGate(when)
   let registered = 0
 
   for (const tool of forgeTools()) {

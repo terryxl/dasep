@@ -1,34 +1,44 @@
 /**
- * 进程内「本会话已激活（引用）的技能」共享 store。
+ * 进程内「**本轮**用户手动使用的技能」共享 store。
  *
- * ## 为什么需要它（2026-10-19 用户口径：「技能是关的，只有引用技能才出来」）
+ * ## 口径（用户 2026-11-14）
  *
- * 基础办公技能包的 42 个工具（officeRead 28 + officeWrite 14）注册在 DSH `ctx.tools`
- * 是**全局**的：完全控制档 pin 成 strong 后不再有任何东西隐藏它们 → 66 个工具全量进
- * wire，每请求固定烧 6.6k tok，且模型会去试一堆与当前任务无关的 office 工具。
+ * 所有技能及技能的工具，用户本轮没有手动使用技能，一律不准进上下文。
+ * 因此激活集是**本轮**语义，不是「会话级累积」：某一轮 `/docx` 激活过的技能，
+ * 下一轮只发一句「你好」时必须自动清空，技能工具全部退出 wire。
  *
- * 预期语义与业务表四工具一致：**本会话激活了哪个技能，那个技能 `skill-pack.json`
- * `tools` 里的工具才上 wire**；`skill` 工具本身（interactive 组）常驻可见。
+ * （旧实现是会话级累积、只在会话删除时才清，导致「用过一次技能 → 之后每一轮
+ * 工具都常驻」；这正是用户口径下最典型的漏口。）
  *
- * ## 谁写它
+ * ## 生命周期
  *
- * DSH 侧 `tools/post-execute`：模型调用内核 `skill` 工具**成功执行后**（= 已过审批、
- * 技能正文已注入）登记 `args.name`。放 post-execute 而不是 pre-execute，是因为
- * pre-execute 在审批**之前**——用户拒绝激活时不能留下登记。技能正文注入后模型的
- * 下一次请求会重新走 assemble，此时工具已在 wire 里。
+ *  - 每轮用户提交（`useChatSession.submit` → `sessionMeta/setSkillRef`）：
+ *    后端先 `resetSessionSkillRefs(sid)` 清掉上一轮，再按**本轮文本**解析
+ *    `/<skill-id>` / slash 短名 / 显式 skillId 登记。无引用 → 空集。
+ *  - 同一轮内模型成功调用内核 `skill` 工具（`tools/post-execute`）：
+ *    `addSessionSkillRef` 追加到本轮集合，供本轮后续 step 使用（不 reset）。
+ *  - 下一轮提交再次 reset —— 历史消息里的 `/技能` 不会回灌。
  *
- * 判定消费方（与 formRef 同款分工，判定入口 `host/dasep-capability.ts`）：
- *  - 工具面：`dasep-auto-tool-profile` 在 `system-prompt/assemble` 按「已激活技能的
- *    allow_tools 并集」裁 wire tools；`tools/pre-execute` 对幻觉调用兜底拒绝。
+ * ## 消费方
+ *
+ *  - 工具面：`dasep-skill-pack-index#skillToolWhen` / 模块侧同名实现（`tools.resolve` 实时判定）；
+ *    `dasep-auto-tool-profile` 的 assemble 裁剪 / light 档豁免 / pre-execute 兜底；
+ *  - 提示面与工具面共用这一份镜像，不各自嗅探。
  *
  * ## 缺省值
  *
- * 未登记 = 空集（技能工具全部隐藏）。误判代价是「模型少一批用不上的工具」，
- * 与 formRef 缺省方向一致；技能正文一旦激活即登记，不会误伤正常引用流。
+ * 未登记 = 空集（技能工具全部隐藏）。误判代价只是「少一批用不上的工具」，
+ * 方向与安全边界一致（fail-closed）。
  */
 
-/** sessionId → 已激活技能 id 集合（会话级，不随回合清空：激活过的技能本会话持续可用）。 */
+/** sessionId → 本轮已激活技能 id 集合（每轮用户提交时由 setSkillRef 重置）。 */
 const active = new Map<string, Set<string>>()
+
+/** 清空某会话上一轮的登记（每轮提交前调用；空集即「本轮未手动使用技能」）。 */
+export function resetSessionSkillRefs(sessionId: string): void {
+    if (sessionId === '') return
+    active.delete(sessionId)
+}
 
 /** 登记一次技能激活（幂等；skillId 非法值静默忽略）。 */
 export function addSessionSkillRef(sessionId: string, skillId: string): void {
@@ -41,7 +51,7 @@ export function addSessionSkillRef(sessionId: string, skillId: string): void {
     set.add(skillId)
 }
 
-/** 读某会话已激活技能 id 列表（未登记 → 空数组）。顺序不保证稳定。 */
+/** 读某会话本轮已激活技能 id 列表（未登记 → 空数组）。顺序不保证稳定。 */
 export function getSessionSkillRefs(sessionId: string | undefined): readonly string[] {
     if (typeof sessionId !== 'string' || sessionId === '') return []
     const set = active.get(sessionId)

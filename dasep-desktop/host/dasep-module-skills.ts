@@ -3,8 +3,10 @@
  *
  * 真源约定：`dasep-modules/<module-id>/skills/<skill-id>/SKILL.md`（技能随模块自治，
  * 是「所有内容全部放模块内」的落点；接云端后随模块整包发布，desktop 不持有业务技能）。
- * 作用：把各模块技能注册进 DSH `ctx.skills`，供模型在创作 / 摘要 / 业务流程中调用
- * （modelInvocable=true：模型可自动调用；userInvocable=true：用户 / 命令可显式引用）。
+ * 作用：把各模块技能注册进 DSH `ctx.skills`，供用户显式 `/技能` 引用时加载正文。
+ * ★ modelInvocable=false（与内置办公技能同口径）：技能名/描述不进 `<available_skills>`
+ *   目录、模型不可自动调用 —— 用户没手动使用技能时，技能本身及其工具严禁进上下文
+ *   （2026-11-14 用户口径）。userInvocable=true 保留 `/` 手势这条唯一入口。
  * 注册 id 统一为 `<module-id>.<skill-id>`，跨模块同名天然隔离。
  *
  * 为什么挂在这（必须与 agent/skill 注册表同进程）：`ctx.skills` 只存在于 DSH 进程；
@@ -248,7 +250,11 @@ function buildCandidates(root: string): SkillCandidate[] {
         candidates.push({
           name: nm,
           description: desc,
-          invocation: { modelInvocable: true, userInvocable: true },
+          // ★ 与内置办公技能（dasep-skill-pack.ts）同口径：模型侧目录/工具一律排除，
+          //   只在用户显式 `/技能` 引用时由 vendor tool-skill 的 pre-step 注入正文。
+          //   modelInvocable=true 会让技能名+描述进 <available_skills> 目录（上下文），
+          //   并教模型「任务匹配就自动调 skill 工具」——违反「没手动用就不进上下文」口径。
+          invocation: { modelInvocable: false, userInvocable: true },
           source: 'module:' + mod,
           rank: MODULE_SKILL_RANK,
           provider: NAME,
@@ -292,7 +298,7 @@ function registerModulePack(scope: PluginContext): boolean {
   }
   try {
     skills.registerProvider(() => provider)
-    log().info(NAME + ': 已注册 ' + candidates.length + ' 个模块技能（modelInvocable=true / userInvocable=true）')
+    log().info(NAME + ': 已注册 ' + candidates.length + ' 个模块技能（modelInvocable=false = 不进上下文 / userInvocable=true = 仅 / 引用）')
   } catch (error) {
     logCatch(log(), { ...WHERE, fn: 'registerProvider' }, error, { count: candidates.length })
   }
