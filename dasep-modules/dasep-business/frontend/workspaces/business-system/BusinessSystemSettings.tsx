@@ -32,9 +32,9 @@ type SubId = keyof typeof PAGES;
 
 /** 二级导航项（`saasOnly` 的项只在 SaaS 部署下渲染）。 */
 const SUBMENU: readonly { id: SubId; label: string; saasOnly?: boolean }[] = [
+  { id: "openapi-forge", label: "契约生成" },
   { id: "systems", label: "系统接入" },
   { id: "approval", label: "业务审批", saasOnly: true },
-  { id: "openapi-forge", label: "契约生成" },
 ] as const;
 
 export default function BusinessSystemSettings() {

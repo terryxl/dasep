@@ -98,6 +98,13 @@ export interface DesktopConfig {
     preferenceEnabled: boolean
     /** 技能自动调用总开关（设置·通用）：true = 模型按 DSH 默认逻辑自动调用技能；false = 禁止自动使用，仅 / 引用可用。 */
     skillAutoInvoke: boolean
+    /**
+     * 审批状态轮询（设置·通用）：聊天页授权条后台拉 approval/pending 的节奏。
+     * enabled 默认 false（关闭 = 空闲期零后台请求）；idleSec 空闲频率（秒），默认 30。
+     * 消费在 dasep-component PermissionAskBar（每拍现读 approvalPollStore，改完即时生效）；
+     * 字段级钳制（5–3600）在 store 侧做，这里只保证键放行 + 默认值。
+     */
+    approvalPoll: { enabled: boolean; idleSec: number }
     /** 聊天标签（config 通常缺省 → 内置默认标签）。 */
     chatTags: unknown[]
     /** 工具档（auto / manual，dasep-auto-tool-profile 读）。 */
@@ -152,6 +159,11 @@ export const DESKTOP_CONFIG_SCHEMA: IPluginConfigSchema = {
     preferenceInjectPrompt: { type: 'boolean', default: false, description: '偏好：自动收集（默认关闭，用户设置页显式开启）' },
     preferenceEnabled: { type: 'boolean', default: false, description: '偏好：启用个人偏好系统（默认关闭，与原前端 preferenceSettingsStore DEFAULT=false 一致；config.yml 现值 true 为用户显式开启）' },
     skillAutoInvoke: { type: 'boolean', default: false, description: '技能自动调用总开关（true = 模型按 DSH 默认逻辑自动调用技能；false = 禁止自动使用，仅 / 引用可用）' },
+    approvalPoll: {
+        type: 'object',
+        default: { enabled: false, idleSec: 30 },
+        description: '审批状态轮询（设置·通用）：enabled 开关（默认关闭 = 空闲期零后台请求）+ idleSec 空闲频率（秒，默认 30）；消费在 dasep-component PermissionAskBar',
+    },
     chatTags: { type: 'array', default: [], description: '聊天标签（缺省用内置默认）' },
     mode: { type: 'string', default: 'auto', description: '工具档（auto / manual）' },
     knowledgePersonal: {

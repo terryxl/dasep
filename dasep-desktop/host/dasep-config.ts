@@ -35,7 +35,28 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { patchDesktopConfig, readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
-import { getDefaultLogger, getDbRoot, logCatch, PREFERENCE_FILENAME } from '@dasep-ai/common'
+import { getDefaultLogger, getDbRoot, logCatch, normalizeLogConfig, PREFERENCE_FILENAME } from '@dasep-ai/common'
+
+/**
+ * §4.2 R5：全局日志级别（config/app.json `logging.level`）。
+ *
+ * 与 dasep-core `dasep-tools` 的 `log/level` **同一真源、同一归一化函数**，只是换了出口：
+ * 启动期 `dasep-config/get` 本来就要发一次（前端 `getDesktopConfig()` 有模块级单飞缓存），
+ * 把级别捎带回去，前端 `initUiLogLevel` 就不再单独发 `dasep/log/level`，省一次启动往返。
+ */
+function readGlobalLogLevel(): string {
+  try {
+    const dir = typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : ''
+    if (dir === '') return 'info'
+    const raw = JSON.parse(readFileSync(join(dir, 'app.json'), 'utf8')) as { logging?: unknown }
+    const level = normalizeLogConfig(raw?.logging).level
+    // trace 前端不收（RANK 无 trace），映射到 debug（前端最低级）——语义一致：全收。
+    return level === 'trace' ? 'debug' : level
+  } catch {
+    // 配置缺失 / 损坏：回落 info（与 dasep-core getLogLevel 的默认一致）。
+    return 'info'
+  }
+}
 
 export const name = 'dasep-config'
 
@@ -193,7 +214,9 @@ export function apply(ctx: unknown): void {
         if (key === 'get') {
           // 返回「默认值叠加 + 类型校验」后的完整生效配置（统一走 storage desktop-config 的
           // readDesktopConfig），前端各 store 直接读字段、保留各自业务兜底，不再各写读文件。
-          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: readDesktopConfig() } })
+          // §4.2 R5：额外捎带 logLevel（真源 config/app.json），合并掉启动期 dasep/log/level。
+          const value = { ...(readDesktopConfig() as unknown as Record<string, unknown>), logLevel: readGlobalLogLevel() }
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value } })
           return
         }
         if (key === 'set') {

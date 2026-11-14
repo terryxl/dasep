@@ -2000,18 +2000,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         model: sel.model,
         ...(sel.reasoningEffort === undefined ? {} : { reasoningEffort: sel.reasoningEffort }),
       })
-      .then(async () => {
-        // 对话级模型：把会话模型选择也落库 dasep_session_meta.model（只影响本会话，不写全局默认）。
-        try {
-          await client.setSessionModel(sid, JSON.stringify(sel));
-        } catch (err: unknown) {
-          log.warn("同步对话级模型到会话落库失败", {
-            op: "apply",
-            where: "useChatSession.ts#syncModelToSession",
-            fields: errorFields(err, { sessionId: sid, provider: sel.provider, model: sel.model }),
-          });
-        }
-        log.info("会话就绪，已同步当前模型到 DSH", {
+      .then(() => {
+        // 2026-11-14：这里**不写库**。用户口径是「只有输入框下面主动选模型才允许
+        // `sessionMeta/setModel`」；本函数只在「本轮新建会话 + 用户在打开前选过模型」
+        // 时由 submit 调用，作用是把已选模型装到 DSH 会话，落库应由 select() 负责。
+        log.info("新会话已装好当前模型到 DSH", {
           op: "apply",
           where: "useChatSession.ts#syncModelToSession",
           fields: { sessionId: sid, provider: sel.provider, model: sel.model },
@@ -2052,8 +2045,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         reasoningEffort: sel?.reasoningEffort ?? null,
       },
     });
-    // 会话就绪后，把当前模型选择补同步给 DSH（若选模型时会话未建、selectModel 漏同步）。
-    void syncModelToSession(activeId);
+    // 2026-11-14：切进已有会话**不再**自动同步模型（用户口径：只有在输入框下面主动
+    // 选模型才允许设置/写库）。新会话首问的路径仍在 submit 里 await syncModelToSession，
+    // 保证第一条提问用用户刚选的模型；此处只做「打开」，不产生任何模型设置请求。
     return () => {
       followCloseRef.current?.();
       followCloseRef.current = null;
@@ -2306,7 +2300,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         if (isFirstQuestion) {
           void autoTitleFromFirstQuestion(sid, trimmed)
             .catch(() => undefined)
-            .then(() => refreshSessionList())
+            .then(() => refreshSessionList({ force: true }))
             .catch(() => undefined);
         }
         log.info("聊天提交成功", {
@@ -2512,7 +2506,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         if (!aliveRef.current) return;
         setActiveId(nextId);
         // 新会话（fork/新建）已产生 → 通知共享会话列表刷新，侧栏/浮层立即出现（否则要等窗口焦点变化才刷新）。
-        void refreshSessionList();
+        // force：数据确实变了，必须绕过 §4.1 复用窗口，不能等窗口过期才显示。
+        void refreshSessionList({ force: true });
       } catch (e) {
         if (aliveRef.current) {
           log.warn("新会话切换失败（fork/新建）", {

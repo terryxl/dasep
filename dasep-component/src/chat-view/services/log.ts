@@ -61,7 +61,9 @@ const RANK: Record<DasepLogLevel, number> = { debug: 1, info: 2, warn: 3, error:
 /**
  * 前端日志阈值（与后端 FileLogStore 同一份 `config/app.json` 的 `logging.level`）。
  * - 默认 'info'（与后端默认一致）：拉取失败 / 未完成时行为与后端一致，阈值不打架；
- * - 启动时经 `dasep/log/level` RPC 拉真实配置覆盖（见 {@link initUiLogLevel}）；
+ * - 启动时复用启动期必发的 `dasep-config/get`（host 在返回值里捎带 `logLevel`，
+ *   真源同为 config/app.json）拉真实配置覆盖（见 {@link initUiLogLevel}）——§4.2 R5：
+ *   不再为这一项单独发 `dasep/log/level`；
  * - 低于阈值的级别（默认 info 时 = debug）**只打 console、不入队 RPC**——
  *   后端本来也会按同一阈值丢弃，这里提前挡掉，省 RPC 通道与落盘量；
  * - error 恒入队（对齐后端 bypass 语义：error 无视等级阈值强制落盘）。
@@ -242,11 +244,17 @@ export function createUiRpcLogSink(): ILogSink {
 export function initUiLogLevel(): void {
     if (levelInitStarted) return
     levelInitStarted = true
+    // §4.2 R5：不再单独发 `dasep/log/level`。启动期 `getDesktopConfig()` 本来就会被多个
+    // store 触发（client.ts 有模块级 TTL + 并发单飞），host 在 config/get 里捎带 logLevel，
+    // 这里复用同一次请求即可，省掉一次启动关键路径往返。
+    // 旧版 host 不返回该字段时保持默认 info（与后端默认一致，前后端阈值不打架）。
     void rpc()
-        .getLogLevel()
-        .then((res) => {
-            const level = res?.level
-            if (level && RANK[level] !== undefined) minRank = RANK[level]
+        .getDesktopConfig()
+        .then((cfg) => {
+            const level = cfg?.logLevel
+            if (typeof level === 'string' && RANK[level as DasepLogLevel] !== undefined) {
+                minRank = RANK[level as DasepLogLevel]
+            }
         })
         .catch(() => {
             /* 保持默认 info */

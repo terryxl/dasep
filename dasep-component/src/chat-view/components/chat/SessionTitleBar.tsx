@@ -69,7 +69,7 @@ export default function SessionTitleBar({
         fields: errorFields(err, { sessionId }),
       });
       toast("标题修改失败，已还原", { kind: "error" });
-      void refreshSessionList();
+      void refreshSessionList({ force: true });
     }
   };
 

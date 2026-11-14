@@ -232,7 +232,7 @@ export default function WorkspaceExplorer({
       .setSessionTitle(id, title)
       .catch((err: unknown) => {
         log.error("重命名持久化失败（浮层），重新拉取", { op: "update", where: "components/workspace/WorkspaceExplorer.tsx#renameTask", fields: errorFields(err, { sessionId: id }) });
-        void refreshSessionList();
+        void refreshSessionList({ force: true });
       });
   };
 
@@ -261,7 +261,7 @@ export default function WorkspaceExplorer({
           label: "撤销",
           onClick: () => {
             rpc.unarchiveSession(id)
-              .then(() => { void refreshSessionList(); })
+              .then(() => { void refreshSessionList({ force: true }); })
               .catch((err: unknown) => {
                 log.warn("撤销归档失败（浮层）", { op: "unarchive", where: "components/workspace/WorkspaceExplorer.tsx", fields: errorFields(err, { sessionId: id }) });
                 toast("撤销归档失败", { kind: "error" });
@@ -320,7 +320,7 @@ export default function WorkspaceExplorer({
     });
     try {
       await rpc.unarchiveSession(id);
-      void refreshSessionList();
+      void refreshSessionList({ force: true });
       toast("已撤销归档", { kind: "success" });
     } catch (err: unknown) {
       log.warn("撤销归档失败（浮层）", {

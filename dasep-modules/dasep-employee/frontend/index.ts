@@ -7,22 +7,17 @@ import { defineBundle } from '@dasep-ai/common'
 import EmployeeMarketCard from './market/EmployeeMarketCard'
 import EmployeeMarketDetail from './market/EmployeeMarketDetail'
 import PluginCard from './plugins/PluginCard'
-import { startPendingWatch } from './lib/pending-watch'
+// 待办巡检（startPendingWatch）已移到数字员工主页 workspaces/employees/Employees.tsx：
+// 只在用户停留在该页时启动，离开即销毁（2026-11-14 用户口径），不再挂在 bundle activate。
 
 export default defineBundle({
   id: 'dasep.employee',
   version: '0.1.0',
   requires: [],
   activate(ctx) {
-    // 待办提醒（2026-11-01）：四类「等人点头」的待办增加时主动提示一次。
-    // **必须挂在 activate 而不是员工页的 effect**：待办是后台发生的，人不打开员工页
-    // 就什么都不知道（详见 lib/pending-watch.ts 顶部）。这里不 await、失败也静默 ——
-    // 提醒坏掉绝不能拖住整个模块装配。
-    try {
-      startPendingWatch()
-    } catch {
-      /* 提醒是旁路：装配失败只影响提示，不影响工作台 */
-    }
+    // 待办提醒巡检不再挂在 activate（2026-11-14 用户口径）：`taskPendingSummary` 只在
+    // 数字员工主页挂载期间启动，离开页面立即销毁，避免人停在别的页面也每 60s 吃一拍。
+    // 启动 / 停止见 workspaces/employees/Employees.tsx 的 useEffect。
     ctx.registerWorkspace({
       id: 'employee.employees',
       caption: '数字员工',

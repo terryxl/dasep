@@ -12,18 +12,22 @@
  * 正好把这条链路要解决的问题藏起来。**拿不到 = 未连云**（灰），这才是诚实的。
  * 唯一例外是本模块内避免无变化重渲染（见 {@link same}）——那只是引用稳定性，不是状态缓存。
  *
- * ## 轮询
+ * ## 检测时机（2026-11-14 定版：不轮询）
  *
- * **有订阅者才轮询**（同 taskCenterStore）：默认 60s 一拍，无订阅者时停表，
- * 窗口重新获得焦点时**立刻补一拍**。
- * 60s 的选择：写侧 10s 一写、桥侧 TTL 30s —— 纯等轮询最坏 ~90s 才感知到变化，
- * 但云链接只在登录 / 登出时变（低频事件），且「登录完切回窗口」这一下就由焦点补拍兜住了，
- * 不必为此每 15s 白打一次接口。
+ * **只在页面打开时检测一次。** 原先 60s `setInterval` + 窗口 focus 补拍
+ * （见 docs/dasep/task-chat-request-audit.zh.md §4.3 R12）在 122 秒停留窗口里白打 3 次
+ * `/api/dasep-cloud/status`；而云链接只在登录 / 登出时变，用户口径是「不要轮询，只在
+ * 打开的时候检测一次」。现在：
+ *  - 首个订阅者挂载时 `fetchOnce()` 一次；
+ *  - 模块级 `checked` 保证页面生命周期内，即便胶囊因切菜单卸载/重挂也不再发第二次；
+ *  - 60s 定时器与 `focus` 监听一并移除（不做任何后台补拍）。
+ *
+ * 代价是登录/登出后不会自动变色 —— 这是本次口径明确接受的取舍；需要即时感知时再说。
  *
  * ## 日志
  *
- * 读失败在轮询路径上会重复发生（桥还没加载 / dasep-host 没起），故**按内容变化 + 60s
- * 时间窗限流**，不然后台每次轮询一条错误能把 app.log 刷满。
+ * 读失败按「内容变化 + 60s 时间窗」限流（现在只有一次请求，限流保留以防将来增加
+ * 手动刷新入口时把 app.log 刷满）。
  */
 
 import { useSyncExternalStore } from "react";
@@ -35,8 +39,6 @@ import { getDefaultLogger } from "@dasep-ai/common"
 const client = createRpcClient();
 const WHERE = "store/cloudLinkStore.ts";
 
-/** 轮询周期（ms）。 */
-const POLL_MS = 60_000;
 /** 同类失败的最短重记间隔（ms）。 */
 const ERROR_LOG_WINDOW_MS = 60_000;
 
@@ -50,7 +52,8 @@ export interface CloudLinkSnapshot {
 
 let snapshot: CloudLinkSnapshot = { status: null, error: null };
 const listeners = new Set<() => void>();
-let timer: ReturnType<typeof setInterval> | null = null;
+/** 页面生命周期内是否已完成「打开时的一次检测」。 */
+let checked = false;
 let inFlight = false;
 let lastLoggedError = { text: "", at: 0 };
 
@@ -107,26 +110,18 @@ async function fetchOnce(): Promise<void> {
   }
 }
 
-/** 窗口重新获得焦点时补一拍：轮询放到 60s 后，「登录完切回窗口」不必再等一分钟。 */
-function onWindowFocus(): void {
-  void fetchOnce();
-}
-
-/** 订阅快照变化（配合 useSyncExternalStore）；首个订阅者到来时开表，最后一个走了停表。 */
+/**
+ * 订阅快照变化（配合 useSyncExternalStore）。
+ * 只在首个订阅者到来时发一次检测请求；**没有定时器、没有 focus 监听**（见文件头）。
+ */
 export function subscribeCloudLink(onChange: () => void): () => void {
   listeners.add(onChange);
-  if (listeners.size === 1 && timer === null) {
+  if (!checked) {
+    checked = true;
     void fetchOnce();
-    timer = setInterval(() => void fetchOnce(), POLL_MS);
-    window.addEventListener("focus", onWindowFocus);
   }
   return () => {
     listeners.delete(onChange);
-    if (listeners.size === 0 && timer !== null) {
-      clearInterval(timer);
-      timer = null;
-      window.removeEventListener("focus", onWindowFocus);
-    }
   };
 }
 

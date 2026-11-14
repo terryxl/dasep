@@ -142,19 +142,30 @@ export function relativeTime(updatedAt: number): string {
  */
 const EMP_SESSION_ID_TTL_MS = 10_000
 let _empSessionIdsCache: { ids: ReadonlySet<string>; at: number } | null = null
-export async function fetchEmployeeSessionIds(): Promise<ReadonlySet<string>> {
+/** §4.1 R3：并发单飞。只有时间戳缓存时，两个侧栏消费者同一 tick 各读一次会穿透成 2 个 RPC。 */
+let _empSessionIdsInflight: Promise<ReadonlySet<string>> | null = null
+export function fetchEmployeeSessionIds(): Promise<ReadonlySet<string>> {
   const now = Date.now();
   if (_empSessionIdsCache !== null && now - _empSessionIdsCache.at < EMP_SESSION_ID_TTL_MS) {
-    return _empSessionIdsCache.ids;
+    return Promise.resolve(_empSessionIdsCache.ids);
   }
-  try {
-    const ids = await createDshRpc().call<string[]>("dasep-employee/employee/sessionIds", { args: {} });
-    const set = new Set<string>(Array.isArray(ids) ? ids : []);
-    _empSessionIdsCache = { ids: set, at: now };
-    return set;
-  } catch {
-    return _empSessionIdsCache?.ids ?? new Set<string>();
-  }
+  // 已有在途请求：复用同一个 Promise，并发入口再多也不会放大。
+  if (_empSessionIdsInflight !== null) return _empSessionIdsInflight;
+  const request = (async () => {
+    try {
+      const ids = await createDshRpc().call<string[]>("dasep-employee/employee/sessionIds", { args: {} });
+      const set = new Set<string>(Array.isArray(ids) ? ids : []);
+      _empSessionIdsCache = { ids: set, at: Date.now() };
+      return set as ReadonlySet<string>;
+    } catch {
+      // 降级：取不到（员工模块未就绪等）→ 上一拍缓存或空集，不过滤员工会话，可接受。
+      return _empSessionIdsCache?.ids ?? new Set<string>();
+    }
+  })().finally(() => {
+    if (_empSessionIdsInflight === request) _empSessionIdsInflight = null;
+  });
+  _empSessionIdsInflight = request;
+  return request;
 }
 
 /**
@@ -350,7 +361,7 @@ export function useSidebarSessions({
           where: `${where}#renameSession`,
           fields: errorFields(err, { sessionId: id }),
         });
-        void refreshSessionList();
+        void refreshSessionList({ force: true });
       });
     },
     [rpc, where],
@@ -386,7 +397,7 @@ export function useSidebarSessions({
                     // 本地先从归档集合移除（对称于 markSessionLocallyDeleted），
                     // 不依赖 workspace/follow 帧；再刷新列表兜底。
                     markSessionLocallyRestored(id);
-                    void refreshSessionList();
+                    void refreshSessionList({ force: true });
                   })
                   .catch((err: unknown) => {
                     log.warn("撤销归档失败", {
@@ -494,7 +505,7 @@ export function useSidebarSessions({
         });
         try {
           const childId = await forkSessionWithTitle(rpc, id);
-          void refreshSessionList();
+          void refreshSessionList({ force: true });
           onOpenChat(childId);
           toast("已在新会话中继续", { kind: "success" });
         } catch (e) {

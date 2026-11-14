@@ -56,6 +56,11 @@ import {
   respondApproval,
   hasRespondedApproval,
 } from "../../store/approvalPendingStore";
+import {
+  getApprovalPollConfig,
+  initApprovalPollConfig,
+  subscribeApprovalPoll,
+} from "../../store/approvalPollStore";
 
 const log = getDefaultLogger("dasep-ui.permission-ask");
 
@@ -73,15 +78,12 @@ const APPROVAL_ASK_TIMEOUT_MS = 120_000;
  * 必须及时拿到用户决定。
  */
 const POLL_MS_ACTIVE = 800;
-/**
- * 轮询「慢拍」间隔（ms）：**回合已结束且无挂起 ask** 时用。
- *
- * ★ 自适应节奏的由来：原先无论有没有待审都固定 800ms 一拍，而本组件在**任何打开的聊天页**
- *   都常驻挂载 ⇒ 停在聊天页就是 1.25 rps 的常驻流量（「点开会话后一堆请求」的主要来源）。
- *   但回合没在跑时**不可能冒出新 ask**（ask 由模型调用工具触发），空列表快拍毫无收益。
- *   挂载时会立即 `poll()` 一次，所以「进页面时已有待审」不受慢拍影响。
- */
-const POLL_MS_IDLE = 4_000;
+/* 慢拍（空闲期）已改由设置项驱动：设置 · 通用 · 审批状态轮询（store/approvalPollStore.ts）。
+ * 默认关闭（2026-11-14 用户口径）= 空闲期不排慢拍、零后台请求，只在挂载/切会话拍一拍 +
+ * 快拍路径（回合在跑/有挂起 800ms）；新回合开始时 working 变化重启轮询 effect，审批条不丢。
+ * 开启后空闲期按设置的 idleSec（默认 30s）定时拍 —— 详见 schedule() 与 store 头注释。
+ * （自适应节奏的由来：本组件在任何打开的聊天页常驻挂载，原先固定 800ms 一拍 = 1.25 rps
+ * 常驻流量，是「点开会话后一堆请求」的主要来源；回合没在跑时不可能冒出新 ask，空拍无收益。） */
 /** 倒计时刷新间隔（ms）：条上「剩余 Ns」每秒更新。 */
 const TICK_MS = 1_000;
 
@@ -155,6 +157,12 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
     return () => window.clearInterval(t);
   }, []);
 
+  // 审批轮询配置（设置 · 通用 · 审批状态轮询）：挂载时补一次幂等读取（inited 去重，
+  // 不会重复打 config 桥；启动期别处已 init 过则这里立刻拿到真实值）。
+  useEffect(() => {
+    void initApprovalPollConfig();
+  }, []);
+
   useEffect(() => {
     if (!sessionId && !multiScope) {
       // 会话切走：清空本地兜底列表（共享 store 保留 —— ToolCard 按 callId 锚定的存量 ask
@@ -168,7 +176,7 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
     let alive = true;
     let stopped = false;
     let timer: number | undefined;
-    /** 本拍是否拉到挂起 ask —— 与 `working` 一起决定下一拍节奏（见 POLL_MS_IDLE 注释）。 */
+    /** 本拍是否拉到挂起 ask —— 与 `working` 一起决定下一拍节奏（见文件头慢拍说明）。 */
     let hasPending = false;
     const poll = async () => {
       if (!alive || answeringRef.current) return;
@@ -236,21 +244,44 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
         // 通道瞬断/服务未就绪：保持现状，下一轮再试（不弹错误打断用户）。
       }
     };
-    /** 排下一拍：回合在跑或有挂起 ask ⇒ 快拍；都否 ⇒ 慢拍（见 POLL_MS_IDLE 注释）。 */
+    /**
+     * 排下一拍：回合在跑或有挂起 ask ⇒ 快拍；都否 ⇒ 慢拍（设置 · 通用 · 审批状态轮询）。
+     * 关闭（默认）时**不排慢拍** —— 空闲期零后台请求，循环停摆；新回合开始时 working
+     * 变化重启本 effect（deps 含 working）立即拍一拍，配置订阅（下方）也会在开关
+     * 打开时唤醒循环。先清旧定时器，避免改配置时新旧两拍堆叠。
+     */
     const schedule = (): void => {
       if (stopped || !alive) return;
+      if (timer !== undefined) window.clearTimeout(timer);
       const fast = working || hasPending;
-      timer = window.setTimeout(() => void run(), fast ? POLL_MS_ACTIVE : POLL_MS_IDLE);
+      if (fast) {
+        timer = window.setTimeout(() => void run(), POLL_MS_ACTIVE);
+        return;
+      }
+      const cfg = getApprovalPollConfig();
+      if (cfg.enabled) {
+        timer = window.setTimeout(
+          () => void run(),
+          Math.max(POLL_MS_ACTIVE, cfg.idleSec * 1000),
+        );
+      }
+      // 关闭（默认）：不排慢拍（见文件头「慢拍已改由设置项驱动」说明）。
     };
     const run = async (): Promise<void> => {
       await poll();
       schedule();
     };
+    // 配置变化：立刻重拍一拍 —— 开关打开时唤醒已停摆的空闲循环；改频率 / 关闭时
+    // 本拍照常，下一拍按新配置走（订阅随 effect 卸载退订）。
+    const unsubPollCfg = subscribeApprovalPoll(() => {
+      if (!stopped && alive && !answeringRef.current) void run();
+    });
     // 立即跑一拍（挂载 / 切会话时立刻拿到存量待审，慢拍不影响首屏）。
     void run();
     return () => {
       alive = false;
       stopped = true;
+      unsubPollCfg();
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [rpc, sessionId, working, multiScope, scopeKey]);

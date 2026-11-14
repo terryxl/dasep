@@ -19,6 +19,12 @@ import { createDshStreamClient } from "../services/stream.ts";
 import { getDefaultLogger } from "@dasep-ai/common";
 import { errorFields } from "../services/log.ts";
 import type { SessionListItem } from "../services/types.ts";
+import {
+  nextUnchangedStreak,
+  reuseWindowMs,
+  sessionListFingerprint,
+  shouldSkipRefresh,
+} from "./sessionListThrottle.ts";
 
 const log = getDefaultLogger("dasep-ui.session-list");
 
@@ -54,6 +60,16 @@ const listeners = new Set<() => void>();
 let inflight: Promise<void> | null = null;
 let started = false;
 let workspaceStreamStarted = false;
+
+// ── §4.1 重复搬运抑制（2026-11-14） ────────────────────────────────────────
+// 抓包实测：122 秒内 session/list 被拉 9 次、198 KB/次、内容全同。策略见
+// sessionListThrottle.ts：连续未变 → 递增复用窗口；内容一变 → 立即归零。
+/** 上次 `session/list` 成功拉取完成时刻（0 = 尚无基线）。 */
+let lastSuccessfulAt = 0;
+/** 上次结果的指纹（只含前端消费字段，不含 projections）。 */
+let lastFingerprint = "";
+/** 连续「拉回来和上次一样」的次数。 */
+let unchangedStreak = 0;
 
 /**
  * 「真删除」会话的本地墓碑。
@@ -156,26 +172,26 @@ export function getSessionListSnapshot(): SessionListState {
 /**
  * 拉取会话列表 +（可选）元数据/墓碑。
  *
- * ★ **拆分 aux（sessionMeta/list + listDeleted）**：这两份数据几乎不随会话运行而变化，
- *   原先却每次 `fetchAll` 都跟着 `session/list` 一起拉 —— 于是「后台会话跑着时 3s 一轮、
- *   每轮 3 个请求」。拆分后：
- *   - 高频路径（sessionActivityStore 的 3s 轮询，只为刷新 running 状态）走 `includeAux=false`，
- *     只拉 `session/list`；元数据/墓碑交给 `AUX_TTL_MS` 兜底（默认 5 分钟至多再拉一次）。
- *   - 事件驱动路径（挂载 / 焦点 / 删除 / 改名 / 还原）走默认 `includeAux=true`，全量刷新。
- *   - 即便高频路径跳过了 aux，只要距上次 aux 超过 TTL 也会补拉，保证不会长期陈旧。
+ * ★ **aux 段真门禁（2026-11-14，文档 §4.1 R1）**：`sessionMeta/list` + `listDeleted` 这两份
+ *   数据只在「用户改标题/置顶/工作空间标签、真删除」时才会变。旧实现写的是
+ *   `if (includeAux || now - lastAuxAt > AUX_TTL_MS)`，而事件驱动路径默认 `aux=true`，
+ *   **无条件短路掉 5 分钟 TTL** ⇒ 每次 focus / mount / setActiveSession 都白拉 19.7 KB 元数据
+ *   + 墓碑（抓包 122 秒内 9 次、9 次全同）。现在只有「TTL 到期」或「写操作 force」才拉：
+ *   - 首次挂载 `lastAuxAt=0` ⇒ 必拉，侧栏首屏不受影响；
+ *   - 改名 / 置顶失败回滚 / autoTitle / setSessionWorkspace 后的刷新传 `force:true` ⇒ 立即拉真值；
+ *   - 其余事件路径只拉 `session/list`，aux 由 5 分钟 TTL 兜底防长期陈旧。
  *
- * TTL 从 30s 放到 5 分钟：元数据（标题/置顶）和墓碑几乎只在用户自己操作时变，
- * 而**每次改名/删除/置顶都会走上面的事件驱动路径立刻全量刷新**，所以兜底只需要
- * 「防止长期陈旧」，不需要稠到 30s —— 否则后台会话一跑，侧栏每 30s 就白拉两个接口。
+ * ★ `aux:false` 的高频路径（3s running 轮询、回合结束补刷、员工页切换）同样受 TTL 兜底，
+ *   但**不受 §4.1 的复用窗口约束** —— 它们本来就是为了刷新 running 状态，不能合并掉。
  */
 const AUX_TTL_MS = 5 * 60 * 1000;
 let lastAuxAt = 0;
 
-async function fetchAll(includeAux: boolean): Promise<void> {
+async function fetchAll(includeAux: boolean, forceAux: boolean): Promise<void> {
   const rpc = createRpcClient();
   const now = Date.now();
-  // aux 段：元数据 + 全局墓碑。仅在显式要求或距上次超过 TTL 时才拉，避免高频轮询陪跑。
-  if (includeAux || now - lastAuxAt > AUX_TTL_MS) {
+  // aux 段：只在 TTL 到期或写操作强制时拉，事件驱动路径不再无条件陪跑。
+  if (forceAux || now - lastAuxAt > AUX_TTL_MS) {
     const [metaRows, deletedIds] = await Promise.all([
       rpc.listSessionMeta().then(
         (v) => v,
@@ -218,12 +234,18 @@ async function fetchAll(includeAux: boolean): Promise<void> {
       log.warn("加载会话列表失败（保持上一次结果）", {
         op: "read",
         where: "store/sessionListStore.ts#fetchAll",
-        fields: errorFields(err, { includeAux }),
+        fields: errorFields(err, { includeAux, forceAux }),
       });
       return null;
     },
   );
   if (sessionsResult === null) return;
+  // §4.1 R2/R4：记录本次结果指纹与「连续未变」计数，供 refreshSessionList 决定能否复用。
+  // 失败路径上面已 return ⇒ 不推进 lastSuccessfulAt，下一次刷新仍会真拉。
+  const fingerprint = sessionListFingerprint(sessionsResult);
+  unchangedStreak = nextUnchangedStreak(unchangedStreak, lastFingerprint, fingerprint);
+  lastFingerprint = fingerprint;
+  lastSuccessfulAt = Date.now();
   // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
   // 两份墓碑（localStorage + host 全局）取并集 —— 侧栏与工作空间搜索浮层都吃这一份结果。
   const noTombstone = deletedTombstones.size === 0 && serverTombstones.size === 0;
@@ -236,7 +258,14 @@ async function fetchAll(includeAux: boolean): Promise<void> {
   log.info("会话列表已刷新", {
     op: "read",
     where: "store/sessionListStore.ts#fetchAll",
-    fields: { served: sessionsResult.length, visible: visible.length, aux: includeAux },
+    fields: {
+      served: sessionsResult.length,
+      visible: visible.length,
+      aux: includeAux,
+      forceAux,
+      unchangedStreak,
+      reuseWindowMs: reuseWindowMs(unchangedStreak),
+    },
   });
   emit();
 }
@@ -276,18 +305,39 @@ function startWorkspaceFollow(): void {
 /**
  * 重新拉取会话列表与元数据（并发去重：同时多处调用只发一次请求）。
  *
- * @param opts.aux 是否一并拉取元数据/墓碑。高频轮询（只为刷新 running 状态）传 `false`
- *   以省请求；省略 = `true`（全量，用于挂载 / 焦点 / 删除 / 改名 / 还原等事件）。
- *   即便传 `false`，距上次 aux 超过 `AUX_TTL_MS` 时 `fetchAll` 内部也会兜底补拉，
- *   不会长期陈旧。
+ * @param opts.aux 是否一并拉取元数据/墓碑。高频轮询（只为刷新 running 状态）传 `false`；
+ *   省略 = `true`。**两种取值现在都受 `AUX_TTL_MS` 真门禁约束**，只有 `force` 能绕过。
+ * @param opts.force 写操作后的刷新（新建/fork、autoTitle、撤销归档、改名失败回滚、
+ *   setSessionWorkspace）必须传 `true`：立即真拉 `session/list`、并强制补拉 aux（拿真值回滚）。
+ *   不传时，若距上次成功拉取在「内容感知复用窗口」内且数据一直没变，直接复用现有 state，
+ *   不发网络请求 —— 见 `sessionListThrottle.ts` 与文档 §4.1。
+ *
+ * 注意 `aux:false` 的高频轮询不受复用窗口约束（它们有自己的 3s/回合结束节流语义，
+ * 且目的就是刷新 running 状态，合并掉会让转圈不更新）。
  */
-export function refreshSessionList(opts?: { aux?: boolean }): Promise<void> {
-  const includeAux = opts?.aux ?? true;
-  if (!inflight) {
-    inflight = fetchAll(includeAux).finally(() => {
-      inflight = null;
-    });
+/** 当前 in-flight 刷新是否由 force 发起（决定 force 调用能否直接复用它）。 */
+let inflightForce = false;
+
+export function refreshSessionList(opts?: { aux?: boolean; force?: boolean }): Promise<void> {
+  const force = opts?.force ?? false;
+  // 并发重叠优先单飞：4 个 useSessionList 消费者同一 tick 的调用仍只发一次。
+  // 例外：force（写操作后要拿 aux 真值回滚）不能复用一次非强制刷新，否则 aux 段会被跳过；
+  // 等它在途结束后再强制拉一次，同时保留「多个并发 force 只发一次」的单飞语义。
+  if (inflight) {
+    if (!force || inflightForce) return inflight;
+    return inflight.then(() => refreshSessionList(opts));
   }
+  const includeAux = opts?.aux ?? true;
+  const highFrequency = opts?.aux === false;
+  const elapsedMs = lastSuccessfulAt === 0 ? Number.POSITIVE_INFINITY : Date.now() - lastSuccessfulAt;
+  if (shouldSkipRefresh({ force, highFrequency, unchangedStreak, elapsedMs })) {
+    return Promise.resolve();
+  }
+  inflightForce = force;
+  inflight = fetchAll(includeAux, force).finally(() => {
+    inflight = null;
+    inflightForce = false;
+  });
   return inflight;
 }
 
@@ -385,6 +435,7 @@ export function setSessionLocallyTitle(id: string, title: string): void {
 /**
  * Hook：订阅共享会话列表。首次挂载自动拉取一次 + 订阅 workspace/follow，
  * 并在窗口重新获得焦点 / 页面重新可见时再拉一次（新建会话在别处发生后回到窗口即同步）。
+ * focus 路径不再带 aux、且受 §4.1 复用窗口保护：数据一直没变时调用会被合并掉。
  */
 export function useSessionList(): SessionListState {
   const snap = useSyncExternalStore(subscribeSessionList, getSessionListSnapshot);

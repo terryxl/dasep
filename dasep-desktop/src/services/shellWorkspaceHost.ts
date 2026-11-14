@@ -23,7 +23,7 @@ export function installShellWorkspaceHost(): void {
       // 用户选了工作空间、会话却要等下次窗口聚焦才挪窝。
       setSessionWorkspace: (sessionId, workspace) =>
         rpc.setSessionWorkspace(sessionId, workspace).then((row) => {
-          void refreshSessionList();
+          void refreshSessionList({ force: true });
           return row;
         }),
       createWorkspace: (path, title) => rpc.createWorkspace(path, title),

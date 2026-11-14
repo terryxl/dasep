@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModelCatalog, type CatalogModelRow } from "../../hooks/useModelCatalog"
-import { getModelLabel, setModelLabel } from "../../store/modelStore";
+import { getModelLabel, setModelLabel, setModelSelection } from "../../store/modelStore";
 import type { ModelSelection } from "../../services/types";
 import { activeEffortId, autoEffortOptions, EFFORT_AUTO_ID, effortOptions, providerLabel } from "./catalogView.ts";
 import { modelButtonLabel } from "./modelButtonLabel.ts";
@@ -168,27 +168,43 @@ export default function ModelPicker({
     };
   }, []);
 
-  // 对话级模型：进入会话读库回显（表有值用表值）——该会话存了模型选择就对齐到它。
-  // 对齐走 select：会 setPicked + setModelSelection + selectModel 下发 + 落库（幂等）。
+  // 对话级模型回显（2026-11-14 用户口径）：**只有用户在输入框下面主动选模型才允许
+  // 调 `sessionMeta/setModel` 写库**。切进一个对话只是「读回显」，绝不能顺手写一次库：
+  //  - 库里有值 → 只做本地指针回显 + `session/selectModel` 下发（把该会话存的模型装到
+  //    DSH 会话，保证对话级模型生效），**不调 setSessionModel**；
+  //  - 库里没值 → 清空本地指针，current 自然回落 `catalog.default`（设置·模型与智能
+  //    的主模型），不写库、不干预；
+  //  - 读库失败 → 保持当前显示，不弹错。
+  // `select()` 仍只由用户点击模型时调用（那里才会落库）。
   useEffect(() => {
     if (!sessionId) return;
     let alive = true;
     void (async () => {
       try {
         const row = await client.getSessionMeta(sessionId);
+        if (!alive) return;
         const raw = row?.model;
-        if (!raw) return; // 无库值：用目录当前/默认，不干预
+        if (!raw) {
+          setModelSelection(null); // 取不到对话模型 → 全部走主模型（默认配置）
+          return;
+        }
         const parsed = parseSessionModel(raw);
-        if (!parsed || !alive) return;
-        await select(parsed, sessionId);
+        if (!parsed) return;
+        setModelSelection(parsed);
+        await client.selectModel({
+          sessionId,
+          provider: parsed.provider,
+          model: parsed.model,
+          ...(parsed.reasoningEffort === undefined ? {} : { reasoningEffort: parsed.reasoningEffort }),
+        });
       } catch (e) {
-        /* 读库失败不干预当前显示（目录当前/默认兜底），不弹错 */
+        /* 读库/下发失败不干预当前显示（目录当前/默认兜底），不弹错 */
       }
     })();
     return () => {
       alive = false;
     };
-  }, [sessionId, select]);
+  }, [sessionId]);
 
 
   const closeDetail = () => {

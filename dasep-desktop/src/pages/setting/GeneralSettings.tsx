@@ -51,6 +51,13 @@ import {
   setSkillAutoInvoke,
 } from "../../store/skillAutoInvokeStore";
 import {
+  useApprovalPollConfig,
+  initApprovalPollConfig,
+  setApprovalPollConfig,
+  APPROVAL_POLL_IDLE_SEC_MIN,
+  APPROVAL_POLL_IDLE_SEC_MAX,
+} from "@dasep-ai/component/src/chat-view/store/approvalPollStore.ts";
+import {
   useLongConversationConfig,
   initLongConversationSettings,
   setLongConversationConfig,
@@ -281,6 +288,60 @@ export default function GeneralSettings() {
 
   const applySkillAutoInvoke = (next: boolean): void => {
     void setSkillAutoInvoke(next).then((ok) => setSkillAutoInvokeFailed(!ok));
+  };
+
+  // ── 业务审批 · 审批状态轮询（开关 + 空闲频率合并成一项联动；2026-11-14 用户口径：
+  //    默认关闭、默认 30 秒；开关打开才显示秒数输入、关闭隐藏；改动直接保存，
+  //    不显示「已保存 / 未保存」——失败只落 app.log 的 dasep-ui.approvalPoll）──
+  // 真源 = config.yml 顶层 `approvalPoll` 键（dasep-config 桥，同「技能自动调用」等
+  // 同桥同文件）；消费在 chat 侧 PermissionAskBar#schedule（每排下一拍现读 + 订阅
+  // 本 store），所以这里改完即时生效，不必重启 / 重进会话。
+  const pollCfg = useApprovalPollConfig();
+  // 秒数输入的草稿态：blur / Enter 才提交并夹取（与上面 NumRow 同款行为，但这里是
+  // 行内小输入框、与开关同排联动显示）。越界夹取时闪红边提示，不弹窗。
+  const [idleDraft, setIdleDraft] = useState<string>(() => String(pollCfg.idleSec));
+  const [idleBad, setIdleBad] = useState(false);
+  const idleBadTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    void initApprovalPollConfig();
+  }, []);
+
+  // 外部值变化（挂载回填 / 回读归一）→ 同步草稿；输入过程中 value 不变，不会打断输入。
+  useEffect(() => {
+    setIdleDraft(String(pollCfg.idleSec));
+  }, [pollCfg.idleSec]);
+
+  useEffect(
+    () => () => {
+      if (idleBadTimer.current !== null) window.clearTimeout(idleBadTimer.current);
+    },
+    [],
+  );
+
+  const applyApprovalPoll = (patch: { enabled?: boolean; idleSec?: number }): void => {
+    void setApprovalPollConfig(patch);
+  };
+
+  const commitIdleSec = (): void => {
+    const text = idleDraft.trim();
+    const n = text === "" ? Number.NaN : Number(text);
+    if (!Number.isFinite(n)) {
+      // 空 / 非法：回退到已生效值，绝不把脏值写进配置
+      setIdleDraft(String(pollCfg.idleSec));
+      return;
+    }
+    const clamped = Math.min(
+      APPROVAL_POLL_IDLE_SEC_MAX,
+      Math.max(APPROVAL_POLL_IDLE_SEC_MIN, Math.round(n)),
+    );
+    if (clamped !== pollCfg.idleSec) applyApprovalPoll({ idleSec: clamped });
+    setIdleDraft(String(clamped));
+    if (clamped !== n) {
+      setIdleBad(true);
+      if (idleBadTimer.current !== null) window.clearTimeout(idleBadTimer.current);
+      idleBadTimer.current = window.setTimeout(() => setIdleBad(false), 900);
+    }
   };
 
   // ── 默认操作权限（读一次 + 写回；同「任务并发阀门」：设置页不需要轮询）──
@@ -877,6 +938,50 @@ export default function GeneralSettings() {
                 <span>{workspaceLabel}</span>
                 {ICONS["down"]}
               </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 业务审批：审批状态轮询（2026-11-14 用户口径，单独成块放最下）——
+            开关与空闲频率合并成一项联动：开关打开才显示秒数输入，关闭隐藏。
+            改动直接保存（无「已保存/未保存」提示，失败落 app.log dasep-ui.approvalPoll）。
+            消费在 chat 侧 PermissionAskBar#schedule（每拍现读 + 订阅 store），改完即时生效。 */}
+        <section className={styles.card}>
+          <div className={styles.gt}>业务审批</div>
+          <div className={styles.row}>
+            <div className={styles.rowMain}>
+              <div className={styles.lb}>审批状态轮询</div>
+              <div className={styles.ds}>
+                控制聊天页是否在后台定时刷新待审批的授权请求。关闭（默认）时只在进入会话和回合执行期间即时轮询，空闲时不产生任何后台请求；开启后按右侧频率定时刷新。
+              </div>
+            </div>
+            <div className={styles.val}>
+              {pollCfg.enabled ? (
+                <>
+                  <input
+                    className={idleBad ? `${s.num} ${s.numBad}` : s.num}
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="审批轮询频率（秒）"
+                    title="空闲期轮询间隔（秒），最小 5，最大 3600；回合执行期间始终 800ms 快拍"
+                    style={{ width: 72, textAlign: "right" }}
+                    value={idleDraft}
+                    onChange={(e) => setIdleDraft(e.target.value)}
+                    onBlur={commitIdleSec}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        commitIdleSec();
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        setIdleDraft(String(pollCfg.idleSec));
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <span className={styles.hint}>秒</span>
+                </>
+              ) : null}
+              <Toggle on={pollCfg.enabled} onChange={(on) => applyApprovalPoll({ enabled: on })} />
             </div>
           </div>
         </section>

@@ -38,6 +38,7 @@ import type { TeamMenuAction } from './TeamMenu'
 import type { EmpTabRow } from './Sidebar'
 import { useEmployeeActivity } from './useEmployeeActivity'
 import { errText, usePins, type EmpSettingTarget } from './shared'
+import { startPendingWatch } from '../../lib/pending-watch'
 import styles from './employees.module.scss'
 
 // ── 拆分组件：全部懒加载（Vite 自动分包，弹窗/面板打开时才拉取）──
@@ -262,6 +263,23 @@ export default function Employees() {
         else toast(`刷新失败：${errText(err)}`, { kind: 'error' })
       })
   }
+
+  useEffect(() => {
+    // 待办巡检（taskPendingSummary）**只在数字员工主页挂载期间运行，离开立即销毁**
+    // （2026-11-14 用户口径）。原先挂在 bundle activate 上，与用户在哪页无关，导致
+    // 主程序/其它页面停留时也每 60s 打一拍。startPendingWatch 幂等（先停上一轮），
+    // 返回的 stop 清 timer + window 单例句柄。
+    let stop: (() => void) | null = null
+    try {
+      stop = startPendingWatch()
+    } catch {
+      /* 提醒是旁路：失败不影响工作台 */
+    }
+    return () => {
+      stop?.()
+      stop = null
+    }
+  }, [])
 
   useEffect(() => {
     // 壳层 ModuleWorkspace 渲染模块页面时不传 active prop（其它模块 workspace 均为

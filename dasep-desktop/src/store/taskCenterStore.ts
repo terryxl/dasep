@@ -137,8 +137,17 @@ let polling = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollSeq = 0;
 
-/** 一拍轮询：台账 + 全局审批。任何一失败都只记 lastError，不清数据（抖动不让列表闪空）。 */
+/**
+ * 一拍轮询：台账 + 全局审批。任何一失败都只记 lastError，不清数据（抖动不让列表闪空）。
+ *
+ * ★ 2026-11-14 总闸：**没有订阅者就不发任何请求** —— `dasep-task/list` /
+ *   `approval/pending` / `approval/ticket-list` 三条都出自这一拍。原先 `syncPolling()`
+ *   已做到「无订阅者停表」，但裁决后的主动刷新（respondApprovalTicket）与手动刷新这两条
+ *   事件驱动路径，仍可能在面板已关闭时打一发。用户口径是「离开页面必须销毁」，
+ *   所以把门控下沉到 pollOnce 本身，而不是依赖每个调用方各自记得判。
+ */
 async function pollOnce(): Promise<void> {
+  if (listeners.size === 0) return;
   const seq = ++pollSeq;
   const c = client();
   try {
