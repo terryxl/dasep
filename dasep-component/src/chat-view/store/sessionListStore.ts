@@ -170,6 +170,18 @@ export function getSessionListSnapshot(): SessionListState {
 }
 
 /**
+ * 距上次 `session/list` 成功拉取的毫秒数（无基线 = Infinity）。
+ *
+ * 供 `sessionActivityStore` 的 3s running 轮询判断「本次 tick 能不能合并掉」：
+ * 若距上次拉取 < 一个轮询周期（focus / visibilitychange / 切会话刚触发过刷新），
+ * 那份刷新已带回最新 running 状态，轮询就跳过这一拍，不重复拉全量 198KB。
+ * 后台会话静默期没有外部刷新时仍每 `POLL_MS` 真拉一次，running 检测灵敏度不变。
+ */
+export function sessionListPullAgeMs(): number {
+  return lastSuccessfulAt === 0 ? Number.POSITIVE_INFINITY : Date.now() - lastSuccessfulAt;
+}
+
+/**
  * 拉取会话列表 +（可选）元数据/墓碑。
  *
  * ★ **aux 段真门禁（2026-11-14，文档 §4.1 R1）**：`sessionMeta/list` + `listDeleted` 这两份

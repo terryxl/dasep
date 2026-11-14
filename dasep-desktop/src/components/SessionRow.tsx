@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isPlaceholderTitle } from "@dasep-ai/component/src/chat-view/store/sessionTitle.ts";
+import { warmSessionHistory } from "@dasep-ai/component/src/chat-view/services/sessionWarmup.ts";
 import {
   IconPencil,
   IconArchive,
@@ -69,6 +70,25 @@ export default function SessionRow({
   const [draft, setDraft] = useState(session.title);
   const rowRef = useRef<HTMLDivElement>(null);
 
+  // 悬停预热（2026-11-14）：老会话首次打开 vendor 冷加载要 ~2s（与快照体积无关），
+  // 热过一次后 ~370ms。悬停 150ms 即后台发一次同窗口 session/page 预热，点击时秒开。
+  // 快速扫过侧栏（<150ms/行）不会触发；预热并发上限在 sessionWarmup 内部控制。
+  const hoverTimerRef = useRef<number | null>(null);
+  const clearHoverTimer = () => {
+    if (hoverTimerRef.current !== null) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  };
+  const armHoverWarm = () => {
+    clearHoverTimer();
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      warmSessionHistory(session.id);
+    }, 150);
+  };
+  useEffect(() => clearHoverTimer, []);
+
   // 点击行外关闭弹出层（点击其它行的操作按钮时同样会走到这里，自动收起上一个菜单）
   // 菜单 Portal 到 body，不在 rowRef 子树里，需按 [data-more-menu] 标记单独判。
   useEffect(() => {
@@ -132,6 +152,8 @@ export default function SessionRow({
       className={active ? `${shell.sess} ${shell.active}` : shell.sess}
       ref={rowRef}
       onClick={onRowClick}
+      onMouseEnter={armHoverWarm}
+      onMouseLeave={clearHoverTimer}
     >
       <span className={shell.t}>{session.title}</span>
       {session.state === "running" ? (

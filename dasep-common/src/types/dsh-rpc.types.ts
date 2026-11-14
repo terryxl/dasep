@@ -128,8 +128,12 @@ export interface DshUpdateQueueValue {
 /** `session/page` 历史分页请求。 */
 export interface DshPageRequest {
   readonly address: DshSessionAddress
-  /** 从对应 follow opening 帧取到的含首 log cut。 */
-  readonly throughSeq: number
+  /**
+   * 含首 log cut。**可选**：省略 = 取读到的日志末尾（vendor 真源
+   * `session-controller/src/types.ts` 同为可选，`history/controller.ts:214`
+   * 省略时回落 `observation.cursor`）——侧栏悬停预热走的就是省略路径。
+   */
+  readonly throughSeq?: number
   readonly beforeSeq?: number
   readonly maxMessages?: number
   readonly turnWindow?: {

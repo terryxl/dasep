@@ -28,7 +28,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { getDefaultLogger } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
-import { getSessionListSnapshot, refreshSessionList, subscribeSessionList } from './sessionListStore.ts'
+import { getSessionListSnapshot, refreshSessionList, sessionListPullAgeMs, subscribeSessionList } from './sessionListStore.ts'
 import type { SessionListItem } from '../services/types.ts'
 
 const log = getDefaultLogger('dasep-ui.session-activity')
@@ -139,6 +139,10 @@ function syncPolling(sessions: readonly SessionListItem[]): void {
     pollTimer = setInterval(() => {
       // ★ 这一轮只为刷新 running 状态 ⇒ 只拉 session/list，不陪跑元数据/墓碑
       //   （sessionListStore 内部有 AUX_TTL_MS 兜底，不会长期陈旧）。
+      // ★ 合并外部刷新：距上次列表拉取 < 一个轮询周期（focus / visibilitychange /
+      //   切会话刚触发过刷新）时跳过这一拍 —— 那份刷新已带回最新 running，无需再拉全量 198KB。
+      //   后台会话静默期没有外部刷新，仍每 POLL_MS 真拉一次，running 检测灵敏度不变。
+      if (sessionListPullAgeMs() < POLL_MS) return
       void refreshSessionList({ aux: false })
     }, POLL_MS)
   } else if (!need && pollTimer !== null) {
