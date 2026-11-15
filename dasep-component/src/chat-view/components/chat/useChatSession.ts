@@ -21,6 +21,7 @@ import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getD
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { forkSessionWithTitle } from "../../services/forkSession.ts";
 import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
+import { rememberAbortReason } from "../../store/abortReasonStore";
 import { errorFields } from "../../services/log.ts"
 import { refreshSessionList } from "../../store/sessionListStore";
 import { describeModelError, friendlyModelError } from "../../services/modelProfile";
@@ -321,6 +322,10 @@ export interface ChatSession {
   events: readonly ProjectionEvent[];
   /** 最近一次成功提交、等待回复中/超时未产出的用户文本；null=无可重试。 */
   retryableText: string | null;
+  /** 客户端自动停止本轮的原因（30s 首帧超时 / 静默看门狗）；null=没自动停过或已复位。
+   *  DSH 侧这类停止与「用户点停止」同为 `turn/end aborted`，投影 endMessage 为 null，
+   *  渲染层（ChatHistory）用本字段把原因补进「回复中断」标记，仅挂在最后一轮。 */
+  abortReason: string | null;
   submit(text: string, opts?: { requestId?: string; mode?: FollowupMode }): Promise<boolean>;
   /**
    * 登记一条「打断模式（steer）执行中追加消息」的 requestId（2026-11-04）。
@@ -808,6 +813,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const [loadingMore, setLoadingMore] = useState(false);
   // 最近一次成功提交、等待回复中/超时未产出的用户文本：供「重试本消息」条件渲染与重发。
   const [retryableText, setRetryableText] = useState<string | null>(null);
+  /** 客户端「自动停止」的原因（30s 首帧超时 / 静默看门狗）。
+   *  DSH 侧这类停止只会记 `turn/end reason.kind=aborted`（用户点了停止也是同一种），
+   *  投影里 `endMessage` 恒为 null → 气泡上只剩「回复中断」四个字，用户不知道发生了什么
+   *  （2026-11-15 实报：「回复中断」后面应该带上错误信息）。这里把**客户端真实原因**留给渲染层，
+   *  由 ChatHistory 只挂在「最后一轮」上，避免污染历史轮。用户手动停止时清空 → 保持中性。 */
+  const [abortReason, setAbortReason] = useState<string | null>(null);
   // ── 执行中追加：已发送、正排在 DSH 队列里等待执行的本地 FIFO 镜像 ──
   // 草稿点「发送」且受理成功 → enqueueFollowup 入队；DSH 开始处理（turn/start）→ 移出第一条；
   // itemId 由 follow 流 `agent/inbox/spliced` 事件回填（updateQueue 依赖它）。
@@ -1688,6 +1699,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setStatus("loading");
     setError(null);
     setErrorKind(null);
+    // 自动停止原因随会话切换/重开一并复位（否则上一会话的中断原因会挂到新会话末轮）。
+    setAbortReason(null);
     // 排队镜像与会话绑定：切会话/重开必须清空（DSH 侧真源仍保留，重连后不再重建本地镜像）。
     queuedRef.current = [];
     setQueuedFollowups([]);
@@ -1776,6 +1789,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setStreaming(false);
     setError(`本轮已超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出，已自动停止：可能是模型服务卡住或网络中断。可点击重试本消息`);
     setErrorKind("error");
+    const abortMsg = `本轮超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出（模型服务卡住或网络中断），已自动停止`;
+    setAbortReason(abortMsg);
+    // 落盘留痕：刷新 / 切会话回来仍能看到原因（DSH 侧只记 aborted，投影里没有 endMessage）。
+    rememberAbortReason(sid, abortMsg);
     setRetryableText(lastUserTextRef.current);
     touchActivity();
   }, [clearPending, touchActivity]);
@@ -2362,8 +2379,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           void client.cancel({ sessionId: sid }).catch((e: unknown) => {
             log.warn("超时取消运行失败", { op: "cancel", where: "useChatSession.ts#submit-timeout", fields: errorFields(e, { sessionId: sid }) });
           });
-          setError("模型未响应：请检查模型配置与网络连接（API Key / 服务商 / 网络），可点击重试本消息");
+          // 文案要能解释「为什么没回复」：30 秒连一个字都没有，多半是模型通道限流/过载
+          // （例：豆包 429 code 1305「该模型当前访问量过大」）或网络中断，而非本地配置写错。
+          setError("模型未响应（30 秒内没有任何输出）：模型通道可能限流/过载或网络中断，可切换模型后点「重试本消息」");
           setErrorKind("error");
+          const abortMsg = "30 秒内没有任何模型输出（限流/过载或网络中断），客户端已自动停止本轮";
+          setAbortReason(abortMsg);
+          rememberAbortReason(sid, abortMsg);
           // 关键：超时即「后端未在 30s 内收敛」，若只设错误而不清 working，
           // ExecutionBlock 会永久停在「思考执行」扫描态（active 持续为真），
           // Composer 也卡在停止按钮、无法发送/重试。主动清零执行态，让卡片折叠、恢复可交互。
@@ -2410,6 +2432,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     if (!sid) return;
     // 先清掉「等待首回复」超时挂起：避免后端已收敛（turn/end aborted）但 30s 超时未到时误报「模型未响应」。
     clearPending();
+    // 用户主动停止 = 中性语义（气泡只显示「已停止」），清掉自动停止原因。
+    setAbortReason(null);
     // 乐观清零执行态：即便后端卡死、永远不回 turn/end，点击「停止」也能立即解冻
     // （折叠执行块、Composer 恢复可发送），不必傻等 30s 超时兜底。
     setWorking(false);
@@ -2750,6 +2774,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     chain,
     events,
     retryableText,
+    /** 客户端自动停止（首帧超时 / 静默看门狗）的中文原因；null=没自动停过或已复位。
+     *  渲染层只把它挂到最后一轮，避免历史轮被污染（见 ChatHistory 的 isLastTurn）。 */
+    abortReason,
     submit,
     cancel,
     /** T5 闸门：排队位次（Composer 上方的「排队中」条）。 */

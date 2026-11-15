@@ -34,6 +34,7 @@ import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thin
 import { useModelDisplayName } from "../../hooks/useModelCatalog";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
+import { findAbortReasonIn, listAbortReasons } from "../../store/abortReasonStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
@@ -104,6 +105,7 @@ export default function ChatHistory({
   status,
   error,
   turnError,
+  abortReason,
   hasMore,
   loadingMore,
   onLoadMore,
@@ -155,6 +157,11 @@ export default function ChatHistory({
   turnError?: string | null;
   /** 最近一次提交未产出回复的用户文本（超时后可重试）。 */
   retryableText?: string | null;
+  /** 客户端自动停止本轮的中文原因（首帧超时 / 静默看门狗）。
+   *  这类停止在 DSH 侧只记 `aborted`（与用户点停止同一种），投影 endMessage 恒为 null，
+   *  气泡上原本只剩「回复中断」四个字；本字段让原因**留在气泡里**（2026-11-15 用户要求）。
+   *  仅对最后一轮生效。 */
+  abortReason?: string | null;
   hasMore: boolean;
   loadingMore?: boolean;
   onLoadMore: () => void;
@@ -513,6 +520,17 @@ export default function ChatHistory({
 
   // 轮次稳定 key（user 消息 id 优先；欢迎语等无 user 的轮用 ai 消息 id）。
   const turnIdOf = (t: Turn): string => t.userMsg?.id ?? t.aiMsg?.id ?? "";
+  /** 末轮 key：`abortReason`（客户端自动停止原因）只允许挂在最后一轮。
+   *  历史轮的 aborted 都是「用户手动停止」，不能被当前这一次超时原因污染。 */
+  const lastViewTurnId = viewTurns.length > 0 ? turnIdOf(viewTurns[viewTurns.length - 1]!) : "";
+  /** 「客户端自动停止」原因的本地留痕（store/abortReasonStore）。
+   *  内存态 `abortReason` 只覆盖本次挂载期间的那一次；刷新 / 切会话回来靠这份留痕还原，
+   *  否则用户只能看到一条没有原因的「回复中断」（2026-11-15 实报「没保存下来」）。 */
+  const abortReasonEntries = useMemo(
+    () => listAbortReasons(sessionId),
+    // 会话切换 / 轮次推进 / 新原因写入时重读（写入都发生在这两种时机之后）。
+    [sessionId, turns.length, abortReason],
+  );
   // AI 气泡可见性（2026-11-05 灰空泡修复）：失败尝试的流式条目为防闪烁不再立即清除
   // （见 useChatSession#applyStreamFrame end 分支），可能只有 reasoning 甚至全空 ——
   // 正文为空且无附件的 aiMsg 不渲染气泡（否则是一块灰色空泡，用户实报），让位给
@@ -615,6 +633,12 @@ export default function ChatHistory({
   // 渲染单个轮次（user + ai 消息）。虚拟列表模式与非虚拟模式共用。
   const renderTurn = (turn: Turn, _ti: number) => {
     const id = turnIdOf(turn);
+    // 「客户端自动停止」原因：优先内存态（只给末轮），其次本地留痕（按该轮 endAt 就近匹配，
+    // 刷新后仍能还原）。用户手动停止两条都没有 → 保持中性「回复中断」。
+    const turnPt = projectTurnOf(turn);
+    const turnAbortReason =
+      (id === lastViewTurnId ? abortReason ?? null : null) ??
+      (turnPt?.status === "aborted" ? findAbortReasonIn(abortReasonEntries, turnPt.endAt ?? null) : null);
     const turnCompactions = compactionsByTurn.map.get(id);
     return (
             <Boundary key={id} label={id}>
@@ -702,13 +726,25 @@ export default function ChatHistory({
                         - interrupted（流被切断）→ 红色「回复中断：原因」，无原因给通用提示
                         - error（模型报错）→ 红色「回复失败：原因」，无原因给通用提示 */}
                     {!turn.active && !retryFailed && pt !== undefined && pt.status === "aborted" && (
-                      <div
-                        className={chat.noReplyTip}
-                        aria-label="回复中断"
-                        title="用户已停止本轮回复"
-                      >
-                        {ICONS["stop"]}回复中断
-                      </div>
+                      turnAbortReason ? (
+                        // 客户端自动停止（首帧超时 / 静默看门狗）：DSH 只记 aborted(user)，
+                        // 原因来自 turnAbortReason，必须写在气泡上而不是只闪一下 toast。
+                        <div
+                          className={`${chat.noReplyTip} ${chat.noReplyTipError}`}
+                          aria-label="回复中断"
+                          title={turnAbortReason}
+                        >
+                          {ICONS["stop"]}回复中断：{turnAbortReason}
+                        </div>
+                      ) : (
+                        <div
+                          className={chat.noReplyTip}
+                          aria-label="回复中断"
+                          title="用户已停止本轮回复"
+                        >
+                          {ICONS["stop"]}回复中断
+                        </div>
+                      )
                     )}
                     {!turn.active && !retryFailed && pt !== undefined && pt.status === "interrupted" && (
                       <div
@@ -772,6 +808,7 @@ export default function ChatHistory({
                   stopped={stopped === true && turn === turns[turns.length - 1]}
                   hardStopped={hardStopped === true && turn === turns[turns.length - 1]}
                   turnError={turnError && turn === turns[turns.length - 1] ? turnError : undefined}
+                  abortReason={turnAbortReason}
                   totalMs={
                     turn.userMsg && turn.aiMsg
                       ? turn.aiMsg.at.getTime() - turn.userMsg.at.getTime()
@@ -1125,6 +1162,7 @@ const MessageRow = memo(function MessageRow({
   stopped,
   hardStopped,
   turnError,
+  abortReason,
   totalMs,
   startTs,
   alwaysShow,
@@ -1179,6 +1217,10 @@ const MessageRow = memo(function MessageRow({
   /** 最近一轮模型调用报错的中文文案（仅最后一条 AI 消息传入）——渲染在「（已中断）」后面，
    *  让错误原因留在消息原地，而不是只在 5 秒 toast 里闪过（2026-11-06）。 */
   turnError?: string;
+  /** 客户端自动停止本轮的原因（首帧超时 / 静默看门狗，仅最后一轮传入）。
+   *  DSH 侧 `aborted` 不区分「用户点停止」和「客户端超时取消」，投影 endMessage 为 null，
+   *  这里把真实原因补进「回复中断」标记（2026-11-15）。 */
+  abortReason?: string | null;
   /** 本轮思考+执行共用时（ms）：由外层按「AI 回复时间 - 用户提问时间」传入。 */
   totalMs?: number;
   /** 本轮开始时间（ms 时间戳，= 该轮用户消息 at）：视图切换重挂载时计时不归零。 */
@@ -2202,6 +2244,21 @@ const MessageRow = memo(function MessageRow({
         {interruptedBody && (() => {
           const isAborted = pt?.status === "aborted";
           const inlineError = turnError ?? pt?.endMessage ?? null;
+          // 自动停止（超时/看门狗）与手动停止在事件流里都是 aborted：用 abortReason 区分，
+          // 有原因就走「红色 + 原因」，没原因才是用户自己点停止的中性样式。
+          const autoStopReason = isAborted ? abortReason ?? null : null;
+          if (autoStopReason) {
+            return (
+              <div
+                className={`${chat.interruptedBody} ${chat.interruptedBodyError}`}
+                aria-label="回复中断"
+                title={autoStopReason}
+              >
+                {ICONS["stop"]}
+                <span>回复中断：{autoStopReason}</span>
+              </div>
+            );
+          }
           if (isAborted) {
             return (
               <div

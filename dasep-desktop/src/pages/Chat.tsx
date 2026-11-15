@@ -878,6 +878,7 @@ export default function Chat({
           status={session.status}
           error={session.error}
           turnError={session.error}
+          abortReason={session.abortReason}
           retryableText={session.retryableText}
           hasMore={session.hasMore}
           loadingMore={session.loadingMore}
