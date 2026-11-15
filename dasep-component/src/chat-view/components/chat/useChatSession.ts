@@ -335,6 +335,13 @@ export interface ChatSession {
    */
   registerSteerFollowup(requestId: string): void;
   cancel(): void;
+  /**
+   * 视图层移除**未落盘**消息（`rpc:*` / `stream:*`，messageId 为 null）。
+   * 这类条目在 DSH 会话日志里没有 `user/message` 事件，host 的 surface replace
+   * 无从定位，只能从本地镜像剔除；同时清掉对应的 pendingSubmit 防重挂载复活。
+   * 不改 DSH 日志，已落盘消息请用 host 的 `removeMessages`。
+   */
+  removeLocalMessages(ids: readonly string[]): void;
   loadMore(): Promise<void>;
   /** 重试打开会话历史流（错误/断流后重新 follow）。 */
   retryOpen(): void;
@@ -2586,20 +2593,40 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     })();
   }, [flush]);
 
-  /* 暂时禁用删除（删除功能整体下线；DSH 聊天契约本无删除端点，仅视图层 removedIds 过滤）
-  const removeMessage = useCallback(
-    (id: string) => {
-      log.debug("删除消息", {
+  /**
+   * 本地移除**未落盘**的临时条目（乐观 `rpc:*` / 流式 `stream:*`，`messageId === null`）。
+   *
+   * 场景：提交后 DSH 在写 `user/message` 之前就报错 / 被中断（例：技能加载失败
+   * `loaded skill name must be a string`），会话日志里只有 `turn/start` + `turn/end(error)`，
+   * 界面却留着「用户气泡 + 思考执行 + 回复中断」这一整轮。host 的 dasep-message-delete
+   * 是按 messageId 定位 surface 节点做 replace 的，对这类条目**无从下手**（surface 上压根
+   * 没有消息节点），只能由视图层剔除 —— 这也是它们能被多选删除的唯一途径。
+   *
+   * 两件事必须一起做，否则「删了又回来」：
+   *  - `removedRef`：commit 里 durable / stream / optimistic 三路条目都按它过滤；
+   *  - `pendingSubmits` 跨组件实例镜像：切页重挂载时会把未 claim 的提问恢复成气泡
+   *    （10 分钟 TTL），只清被删的那些 rpcId，别误伤仍在排队的提交。
+   *
+   * 与 host 删除的区别：不改 DSH 日志、不追加 surface replace 事件。这些条目本来就没有
+   * 落盘消息，镜像清掉后刷新 / 重开会话也不会复活。
+   */
+  const removeLocalMessages = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      const sid = activeIdRef.current ?? "";
+      removedRef.current = new Set([...removedRef.current, ...ids]);
+      for (const id of ids) {
+        if (id.startsWith("rpc:")) clearPendingSubmit(sid, id.slice(4));
+      }
+      log.debug("本地移除未落盘消息", {
         op: "remove",
-        where: "useChatSession.ts#removeMessage",
-        fields: { sessionId: activeId ?? null, messageId: id },
+        where: "useChatSession.ts#removeLocalMessages",
+        fields: { sessionId: sid, count: ids.length },
       });
-      removedRef.current = new Set(removedRef.current).add(id);
       flush();
     },
-    [activeId, flush],
+    [flush],
   );
-  */
 
   /**
    * 按需加载历史 chain：snapshot 时不遍历构建，用户展开执行过程块时调用。
@@ -2818,7 +2845,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     retryOpen,
     retryLastMessage,
     createNewSession,
-    // removeMessage, // 暂时禁用删除
+    /** 批量删除中「未落盘条目」的视图层剔除（见上方实现注释）。 */
+    removeLocalMessages,
     loadChain,
   };
 }

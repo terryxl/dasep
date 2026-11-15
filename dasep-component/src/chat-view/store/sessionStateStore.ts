@@ -208,7 +208,9 @@ function destroyBucket(key: string, bucket: Bucket): void {
 
 /**
  * 确保某对话的会话状态已加载。**每个对话独立、且同桶内只发一次**：
- * 一次 `sessionMeta/get`（保留 host 的模式镜像副作用）+ 一次 `session/projections`。
+ * 一次 `sessionMeta/get`（保留 host 的模式镜像副作用）；`session/projections` **不进关键路径**——
+ * 它由 `session/follow` 快照帧自带并 `adoptSessionProjections` 回写，这里只在后台做「follow
+ * 未带投影」的极少数边界兜底，绝不阻塞 `phase`（历史消息渲染只看 follow 状态，本就不依赖投影）。
  *
  * 新会话（sessionId 为空）没有可读的库行与投影，直接置 ready，不发任何请求；
  * 等 submit 建完会话、key 变成带真实 id 的新桶时再真正加载。
@@ -229,42 +231,48 @@ export function ensureSessionState(key: string, sessionId: string | null): Promi
   bucket.state = { ...bucket.state, phase: "loading" };
   emit();
   const task = (async (): Promise<void> => {
-    const [metaResult, projections] = await Promise.all([
-      readSessionMeta(sessionId).then((result) => {
-        if (!result.ok) {
-          log.warn("读取会话元数据失败（该对话保持原显示，不按「库里没值」处理）", {
-            op: "read",
-            where: "store/sessionStateStore.ts#ensureSessionState",
-            fields: {
-              key,
-              sessionId,
-              error: result.error instanceof Error ? result.error.message : String(result.error),
-            },
-          });
-        }
-        return { ok: result.ok, row: result.row };
-      }),
-      rpc.projections({ sessionId }).catch((err: unknown) => {
-        log.debug("读取会话投影失败（该对话按空投影处理）", {
+    // ★ 元数据一回来就置 ready 并回发；投影**不进关键路径**（见函数头注释）。
+    const metaResult = await readSessionMeta(sessionId).then((result) => {
+      if (!result.ok) {
+        log.warn("读取会话元数据失败（该对话保持原显示，不按「库里没值」处理）", {
           op: "read",
           where: "store/sessionStateStore.ts#ensureSessionState",
-          fields: { key, sessionId, error: err instanceof Error ? err.message : String(err) },
+          fields: {
+            key,
+            sessionId,
+            error: result.error instanceof Error ? result.error.message : String(result.error),
+          },
         });
-        return null;
-      }),
-    ]);
+      }
+      return result;
+    });
     // ⚠️ 只写给发起这次加载的那个桶：加载期间窗口可能已切走、桶已被销毁。
     if (buckets.get(key) !== bucket) return;
-    const meta = metaResult.row;
-    const failed = !metaResult.ok && projections === null;
     bucket.state = {
-      meta,
-      projections,
+      ...bucket.state,
+      meta: metaResult.row,
       pending: EMPTY_PENDING,
       metaOk: metaResult.ok,
-      phase: failed ? "error" : "ready",
+      phase: metaResult.ok ? "ready" : "error",
     };
     emit();
+    // 后台兜底：follow 快照已带投影时这里只是幂等重复；缺失（极少数边界）时补齐。
+    // 绝不阻塞 `phase` —— 历史消息渲染只看 follow 状态，本接口慢也不影响首屏。
+    try {
+      const projections = await rpc.projections({ sessionId });
+      if (buckets.get(key) !== bucket) return;
+      // 不覆盖 follow 快照已写入的更权威投影；仅当仍为空时补。
+      if (bucket.state.projections === null) {
+        bucket.state = { ...bucket.state, projections };
+        emit();
+      }
+    } catch (err: unknown) {
+      log.debug("读取会话投影失败（该对话按空投影处理）", {
+        op: "read",
+        where: "store/sessionStateStore.ts#ensureSessionState",
+        fields: { key, sessionId, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
   })().finally(() => {
     const current = buckets.get(key);
     if (current !== bucket) return;

@@ -7,17 +7,17 @@ import styles from "../../styles/market.module.scss";
 /**
  * openapi-forge 的试用提示词：只在该技能的详情弹窗里展示，点一下即可复制。
  *
- * 每条都以 `/openapi` 开头 —— 这个技能是 userInvocable（模型不可自动调用），必须由真人
+ * 每条都以 `/openapi-forge` 开头 —— 这个技能是 userInvocable（模型不可自动调用），必须由真人
  * 在输入框里显式引用；带上触发符后，复制粘贴就能直接发送，不用再手动选技能。
  * 系统地址是占位示例，用前换成自己的目标地址。
  */
 const OPENAPI_FORGE_PROMPTS: readonly string[] = [
-  "/openapi 对 https://ops.example.com 生成接口契约：先探测它自带的 OpenAPI/Swagger，命中就直接用，不要录制。",
-  "/openapi https://admin.example.com 没有接口文档，帮我录制生成一份 OpenAPI 契约初稿，浏览器我自己登录。",
-  "/openapi 检查 https://erp.example.com 能不能访问；连不上就直接说明，不要转成录制。",
-  "/openapi 把上次下单流程和这次退货流程两批语料合并重编契约，并重新出覆盖报告。",
-  "/openapi 给我这份契约的覆盖缺口清单，列出哪些导航页面还没走到，并标出建议补录的页面。",
-  "/openapi 把刚生成的契约注册成本地可用的 DSH 工具，凭据我稍后在设置里填，不要上传任何数据。",
+  "/openapi-forge 对 https://ops.example.com 生成接口契约：先探测它自带的 OpenAPI/Swagger，命中就直接用，不要录制。",
+  "/openapi-forge https://admin.example.com 没有接口文档，帮我录制生成一份 OpenAPI 契约初稿，浏览器我自己登录。",
+  "/openapi-forge 检查 https://erp.example.com 能不能访问；连不上就直接说明，不要转成录制。",
+  "/openapi-forge 把上次下单流程和这次退货流程两批语料合并重编契约，并重新出覆盖报告。",
+  "/openapi-forge 给我这份契约的覆盖缺口清单，列出哪些导航页面还没走到，并标出建议补录的页面。",
+  "/openapi-forge 把刚生成的契约注册成本地可用的 DSH 工具，凭据我稍后在设置里填，不要上传任何数据。",
 ];
 
 const listStyle: CSSProperties = {
@@ -122,7 +122,7 @@ export default function SkillDetail({
               <div className={styles.dlSecT}>试用提示词</div>
               <p className={styles.dlSecB}>
                 点一下复制，粘贴到输入框就能直接发送（已带{" "}
-                <code className={styles.dlCode}>/openapi</code> 触发符）；地址请换成你自己的目标系统。
+                <code className={styles.dlCode}>/openapi-forge</code> 触发符）；地址请换成你自己的目标系统。
               </p>
               <ul style={listStyle}>
                 {OPENAPI_FORGE_PROMPTS.map((prompt, index) => (

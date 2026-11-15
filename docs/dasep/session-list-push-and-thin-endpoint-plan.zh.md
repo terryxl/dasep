@@ -265,3 +265,90 @@ host 侧因此按 `Iterable<string>` 归一化，**不假设容器类型**。
 - `task-chat-request-audit.zh.md` §14.5/§14.6 → 「推送 + 每次连接一次基线」。
 - `dsh-rpc-endpoints.md` 增 `$events` 与 `dasep-sessions/list`。
 - `config.zh.md` 记 `active-packages` 增项。
+
+---
+
+## 9. 运行期故障：「这个会话打不开了」（骨架屏常驻）
+
+### 9.1 现象
+`/openapi-forge` 会话（`session-e416b1f7-…`）打开后永远灰条骨架 + 气泡占位，左侧其它会话正常；
+DevTools Network 里 `modelCatalog / describe / get / projections / listBySession / selectModel` 长时间 pending。
+
+### 9.2 排查（服务端全部排除）
+| 探针 | 结果 |
+| ---- | ---- |
+| `session/follow` 快照 | `snapshot records=17 cursor=16`，81 ms 建连 |
+| `$events` + `session/follow` 同 mux | 正常，两条都回 item（`ready` / `snapshot`） |
+| `session/selectModel`（opencode-local/opencode/big-pickle） | `200` / 66 ms，`ok:true` |
+| `session/projections`（有/无投影） | 66–931 ms 正常回包 |
+
+补记 RPC 约定：URL `/api/<channel>/<method>` 的 body `method` 必须写 `<channel>/<method>` 全串，
+只写末段会被 gateway 判 `bad-request: method "x" does not match endpoint`（本轮 `sel-probe` 因此失败过一次）。
+
+### 9.3 根因（前端，与本次改造叠加）
+1. 该会话的持久化里**没有任何 `user/message`**：三轮提问只以 `agent/inbox/spliced` 进过 inbox，
+   紧接着 `removedCount:1` 移除（三轮都在把用户消息落库*之前*就 `turn/end reason=error`
+   `loaded skill name must be a string` 结束了）。
+2. 投影因此「有轮次、零消息行」。`session/list` 的 `blank` 位仍判该会话「有历史」（`has`）。
+3. `ChatHistory.tsx` 的骨架屏卸载条件写成「`messages.length > 0` 且 `initScrolled`」——
+   零消息时该条件**永不成立**，`skelMounted` 一直为 true，叠上 `renderHistory=false`，
+   于是永久骨架屏。它跟服务端无关，所以换会话能开、这个会话开不了。
+
+### 9.4 修法（已落地）
+`dasep-component/src/chat-view/components/chat/ChatHistory.tsx`：
+- 新增 `EMPTY_HISTORY_GRACE_MS = 800` 与 `emptyGaveUp` state：`status === 'ready'` 且 `messages.length === 0`
+  时起 800 ms 宽限，超时即认「确实是空会话」（宽限用于兜住 `setStatus('ready')` 与 `flush()` 的 RAF 合帧差）。
+- `renderHistory` / `skelMounted` / `skelFading` 三处判定统一改用 `stillWaitingHistory = mayHaveHistory && !emptyGaveUp`，
+  零消息且宽限用尽 → 骨架屏释放、走空态。
+- `npx tsc -p tsconfig.check.json --noEmit` 通过。
+
+### 9.5 复测
+重启 DSH（`Stop-Process` 18818 → dev-all 拉起，新 pid 26400）+ 页面 `Ctrl+R`：
+`/openapi-forge` 打开后骨架屏约 8–10 s 内释放，不再常驻；`session/follow` 快照仍 `records=17`。
+
+### 9.6 仍未解决
+- 该会话打开偏慢（ready 约 8–10 s，其它会话 1 s 级），未定位到具体是哪一条 RPC 拖慢，
+  读空会话时多等这几秒不影响正确性，但值得后续单独查。
+- 该会话历史里**没有任何可显示的消息**（三轮失败发生在提问落库之前），修复 `dasep-module-skills.ts`
+  后新建会话重发 `/openapi-forge` 才能真正验证模块技能链路。
+---
+
+## 10. 模块技能的工具上不了 wire（`/openapi-forge` 引用了却没工具）
+
+### 10.1 现象
+新会话（15:48:06）发 `/openapi-forge http://localhost:3000/admin/param …`，
+「请求底座」只有 10 个工具：`ask_user_question, edit, present, write, glob, grep, read, read_image, skill, web_fetch`，
+`openapi_*` 一个都没有。模型于是改用 provider 自带的 `opencode:bash` 乱试（15:48–15:52 一串 `opencode:bash` 审批），
+3 分半后用户手工中断（`turn/end reason=aborted user`）。
+
+### 10.2 排查
+| 事实 | 证据 |
+| ---- | ---- |
+| 工具**注册**成功 | `openapi-forge tools: 已注册 10 个工具`（每次启动都有，pid 16432/26400/26756/29216） |
+| 技能**引用**写入成功 | `dasep-meta 技能引用状态已更新 {sessionId: session-e416b1f7…, skillId: openapi-forge}` |
+| 结构：只有一个 `request/header`，`tools=10, openapi=0` | 会话 zstd 解帧逐条比对 |
+| light 档「摘除清单」里**明确含**那 10 个 `openapi_*` | `auto 工具档=light…{"count":56,"tools":[…,"openapi_probe_source",…,"openapi_remove_local_connector"]}` |
+
+根因：`dasep-auto-tool-profile` 的「已激活技能豁免集」`skillKeepFor → allowedSkillTools` 只读
+`assets/skill-pack.json` 的 `map`（9 个内置办公技能）。**模块技能不在 skill-pack.json 里**，
+所以 `/openapi-forge` 的 `allow_tools` 永远进不了豁免集 → light 档把它们当「非核心」整批摘掉 →
+注册侧 `tools.register(def, { when: skillToolWhen('openapi-forge') })` 的准入形同虚设
+（visible 都没了，when 再 true 也上不了 wire）。
+
+### 10.3 修法
+`dasep-desktop/host/dasep-skill-pack-index.ts`（共享读取层，`dasep-auto-tool-profile` 的 `skillPack()` 委托它）：
+- 新增 `moduleSkillTools()`：扫 `dasep-modules/<mod>/skills/<dir>/SKILL.md`，读 frontmatter
+  `name` + `allow_tools`，过滤条件与 `dasep-module-skills.ts` 同口径（模块已注入 + 技能未被 `dasep.command.yml` excludes）。
+- `loadSkillPack()` 把模块技能并进 `map` / `ids` / `all`（json 读不到也不再直接 return，只要任一侧有内容就产出索引）。
+  这样三处同时受益：`allowedSkillTools`（light 豁免集）、`parseSkillRefFromText`（`/openapi-forge` 短名）、
+  `parseInvokedPackSkillIds`（pre-step 按本轮用户消息补登技能引用，**在 applyProfile 之前**执行）。
+
+### 10.4 验证
+- frontmatter 解析实跑：`name=openapi-forge`、`allow_tools` 10 项全出。
+- `npx tsc -p tsconfig.host.json --noEmit` 通过；`node --test tests/auto-tool-profile.test.ts` 36/36 pass。
+- DSH 重启（pid 29216）后 `openapi-forge tools: 已注册 10 个工具` 正常。
+- 端到端（发一轮看 wire）待用户在新会话里重试确认；届时 `light` 摘除清单里不应再出现 `openapi_*`。
+
+### 10.5 顺带结论
+15:48 那次模型「能用 shell」是**假象**：那是 `opencode-local` provider 自己的 `opencode:bash`，
+不是 DSH 的 `pwsh`；DSH 侧工具清单仍是被 light 档裁剩的 10 个。

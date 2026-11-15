@@ -39,7 +39,9 @@
  * 前端第三个选项传 `remember='session'` → 除回合记忆外再写一份 `sessionGrants`，**跨回合有效
  * 但不出本会话**：`noteTurn` 不清它，`agent/disposed` → `clearTurnMarks` 一并清，进程重启即失。
  * skill-guard 询问前读统一入口 `hasGrant`（回合 ∪ 会话）直接放行，不再走 ask 通道。
- * 沙箱提权（'once'）没有矩阵格子，不提供也不接受该记忆（fail-safe）。
+ * 沙箱提权（'once'）2026-11-15 起也可带 `grantKey`（v3 补丁登记，键 = `escalation:工具:目录`）：
+ * 用户点「始终允许」写会话记忆，fs/shell 自动提权补丁下次先查 `hasGrant` 命中即免弹直接放行。
+ * 但「仅本次允许」仍只放行当次、不写任何记忆（回合记忆仅策略询问有）。
  *
  * ## 与 sandbox-mode-store 同款
  *
@@ -100,7 +102,11 @@ export interface ApprovalAskView {
      * 默认 `true`（fail-safe：认不出宁可当「提权」高亮，也不悄悄许诺「本回合免问」）。
      */
     escalation: boolean
-    /** 同格判定的键（矩阵 `source`，如 `tools.webFetch`）；仅 `scope === 'turn'` 时存在。 */
+    /**
+     * 同格判定的键。策略询问 = 矩阵 `source`（如 `tools.webFetch`）；沙箱提权 =
+     * v3 补丁登记的 `escalation:工具:目录`（2026-11-15 起，供「始终允许」写会话记忆）。
+     * 缺省 = 不可记忆（「始终允许」不出现）。
+     */
     grantKey?: string
 }
 
@@ -309,6 +315,7 @@ export function askForApproval(ask: {
             ? crypto.randomUUID()
             : `ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     // 只有「策略询问 + 有格子键」才允许本回合记忆；其余一律 once（fail-safe）。
+    // grantKey 只要存在就随 view 下发（2026-11-15 v3：提权 ask 也可带 grantKey 供「始终允许」）。
     const turnScoped = ask.scope === 'turn' && ask.grantKey !== undefined
     const timeoutMs =
         ask.timeoutMs !== undefined && ask.timeoutMs > 0
@@ -328,7 +335,7 @@ export function askForApproval(ask: {
         expiresAt: askedAt + timeoutMs,
         scope: turnScoped ? 'turn' : 'once',
         escalation: ask.escalation ?? !turnScoped,
-        ...(turnScoped ? { grantKey: ask.grantKey } : {}),
+        ...(ask.grantKey !== undefined ? { grantKey: ask.grantKey } : {}),
     }
     return new Promise<ApprovalOutcome>((resolve) => {
         // 超时兜底：无人操作 → 按「禁止」处理（fail-closed，模型收到拒绝即停）。
@@ -366,8 +373,10 @@ export type ApprovalRespondOutcome = { ok: true } | { ok: false; reason: 'not-fo
  * @param sessionId 回应方所属会话（可选）。给了就必须与该 ask 的会话一致 —— 多会话/多员工
  *   并发时，A 会话的授权条不能批掉 B 会话的请求（此前 `respondApproval(id)` 只认 id，
  *   谁拿到 id 都能批）。省略 = 不做归属校验（任务中心的全局汇总入口）。
- * @param remember `'session'` = 前端点「始终允许」：除回合记忆外再写一份会话级记忆。
- *   仅 `scope='turn'` 的策略询问可记；`scope='once'`（沙箱提权）静默忽略，绝不许诺做不到的事。
+ * @param remember `'session'` = 前端点「始终允许」：写一份会话级记忆。
+ *   策略询问（`scope='turn'`）额外写回合记忆（老行为）；沙箱提权（`scope='once'`）只要
+ *   view 带 `grantKey`（v3 补丁登记）也写会话记忆 —— 提权补丁下次查 `hasGrant` 免弹。
+ *   两者都没有 grantKey 时静默忽略，绝不许诺做不到的事。
  * @returns ok=true 已消费；`not-found` = 已超时/已回应/从未存在；`session-mismatch` = 归属不符。
  */
 export function respondApproval(
@@ -381,8 +390,9 @@ export function respondApproval(
     if (sessionId !== undefined && sessionId !== '' && entry.view.sessionId !== sessionId) return { ok: false, reason: 'session-mismatch' }
     pending.delete(id)
     clearTimeout(entry.timer)
-    if (allow && entry.view.scope === 'turn' && entry.view.grantKey !== undefined) {
-        grantTurn(entry.view.sessionId, entry.view.grantKey)
+    if (allow && entry.view.grantKey !== undefined) {
+        // 回合记忆只给策略询问（提权类「仅本次允许」必须只放行当次，不产生任何免弹）。
+        if (entry.view.scope === 'turn') grantTurn(entry.view.sessionId, entry.view.grantKey)
         if (remember === 'session') grantSession(entry.view.sessionId, entry.view.grantKey)
     }
     entry.settle(allow ? 'allowed-once' : 'rejected')

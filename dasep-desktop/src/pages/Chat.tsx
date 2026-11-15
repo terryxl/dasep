@@ -765,17 +765,30 @@ export default function Chat({
    *
    * 删除触发**消息事件** useChatSession#applyEvent surfaceOp=replace
    * compaction 压缩消息seq区间[startSeq,endSeq]，合并历史减少消息条数
-   * `rpc:*` / `stream:*`临时消息，messageId为null不可删除
+   * 已落盘条目（messageId 非空）走 host surface replace；`rpc:*` / `stream:*` 临时条目
+   * messageId 为 null、surface 上无节点，改由 useChatSession#removeLocalMessages 视图层剔除。
    * 删除成功通知ChatHistory刷新，RPC + 消息元数据刷新
    */
   const bulkDelete = useCallback(() => {
     const sid = session.sessionId;
     const ids = selection.selectedIds;
-    const targets = session.messages
-      .filter((m) => ids.has(m.id) && m.messageId)
+    const picked = session.messages.filter((m) => ids.has(m.id));
+    // 已落盘（有 DSH messageId）→ 交 host 做 surface replace；
+    // 未落盘的乐观 / 流式条目（`rpc:*` / `stream:*`，messageId=null）——典型就是
+    // 「提交即失败 / 回复中断」轮次，DSH 只写了 turn/start + turn/end(error)、
+    // 没有 user/message 事件 —— surface 上无节点可替换，只能视图层本地剔除。
+    const targets = picked
+      .filter((m) => m.messageId !== null)
       .map((m) => m.messageId as string);
-    if (!sid || targets.length === 0) {
+    const localIds = picked.filter((m) => m.messageId === null).map((m) => m.id);
+    if (!sid || (targets.length === 0 && localIds.length === 0)) {
       toast("未选中待删除消息", { kind: "error" });
+      selection.clear();
+      return;
+    }
+    if (localIds.length > 0) session.removeLocalMessages(localIds);
+    if (targets.length === 0) {
+      toast(`已删除${localIds.length}条消息`, { kind: "success" });
       selection.clear();
       return;
     }
@@ -783,9 +796,10 @@ export default function Chat({
       .removeMessages(sid, targets)
       .then(({ removed, missing }) => {
         const skipped = missing.length;
-        if (removed > 0) {
+        const total = removed + localIds.length;
+        if (total > 0) {
           toast(
-            skipped > 0 ? `成功删除${removed}条，${skipped}条消息不存在已跳过` : `成功删除${removed}条消息`,
+            skipped > 0 ? `成功删除${total}条，${skipped}条消息不存在已跳过` : `成功删除${total}条消息`,
             { kind: "success" },
           );
         } else if (skipped > 0) {
@@ -810,7 +824,7 @@ export default function Chat({
         );
       });
     selection.clear();
-  }, [rpc, selection, session.messages, session.sessionId]);
+  }, [rpc, selection, session.messages, session.sessionId, session.removeLocalMessages]);
 
   return (
     <ChatDropZone

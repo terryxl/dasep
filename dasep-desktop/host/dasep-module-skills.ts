@@ -165,7 +165,9 @@ interface SkillCandidate {
 interface SkillProviderLike {
   name: string
   list(): Promise<SkillCandidate[]>
-  get(candidate: SkillCandidate): Promise<{ content: string } | undefined>
+  /** 返回**完整技能定义**（name/description/invocation/source/provider/path/content，见 vendor
+   *  `validateDefinition`）；只回 `{ content }` 会被判成「name 不是字符串」而整轮报错。 */
+  get(candidate: SkillCandidate): Promise<Record<string, unknown> | undefined>
 }
 
 interface PluginContext {
@@ -289,7 +291,14 @@ function registerModulePack(scope: PluginContext): boolean {
     get: async (candidate) => {
       try {
         const parsed = parseFrontmatter(readFileSync(candidate.locator, 'utf8'))
-        return { content: parsed?.body ?? '' }
+        // ⚠️ 必须返回**完整定义**而不是 `{ content }`：vendor 的 `skills.get()` 拿到后
+        // 会跑 validateDefinition()（skill/src/index.ts:748-767），第一件事就是
+        // `typeof skill.name !== 'string'` → 抛 `loaded skill name must be a string`。
+        // 症状：任何 `/模块技能` 调用**立刻**失败，turn/end reason=error、0s、无任何回复
+        // （2026-11-15 实报：/openapi-forge 连续 3 轮都是这个错误）。
+        // 口径与 dasep-skill-pack.ts 一致：candidate 去掉内部字段 locator，其余原样带上。
+        const { locator: _locator, ...summary } = candidate
+        return { ...summary, content: parsed?.body ?? '' }
       } catch (error) {
         logCatch(log(), { ...WHERE, fn: 'get' }, error, { skill: candidate.name })
         return undefined

@@ -244,10 +244,28 @@ export default function ChatHistory({
     }, [sessionId]),
   );
   const mayHaveHistory = sessionKind === "has";
+  // 「等消息 commit」的宽限是否已耗尽（2026-11-15）：列表说「有轮次」但 follow 快照应用完
+  // 仍一条消息都没有时，骨架屏原先会**永远**挂着（实报：/openapi-forge 会话打不开、一直灰条）。
+  // 根因：该会话的用户文本只进过 inbox（`agent/inbox/spliced`），随后被 `removedCount` 移除，
+  // 持久化里没有 `user/message` → 投影 turns 有、消息行 0，`messages.length === 0` 让
+  // 「消息已渲染才开始卸载骨架」这个条件永不成立。就绪后给一段宽限，超时即认「确实是空会话」。
+  const EMPTY_HISTORY_GRACE_MS = 800;
+  const [emptyGaveUp, setEmptyGaveUp] = useState(false);
+  useEffect(() => {
+    if (status !== "ready" || messages.length > 0) {
+      setEmptyGaveUp(false);
+      return;
+    }
+    const t = setTimeout(() => setEmptyGaveUp(true), EMPTY_HISTORY_GRACE_MS);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [status, messages.length]);
+  const stillWaitingHistory = mayHaveHistory && !emptyGaveUp;
   // 是否渲染历史内容：载入中（非 ready/error）不渲染；有历史但消息尚未 commit 的空态也不渲染。
   const renderHistory =
     (status === "ready" || status === "error") &&
-    !(status === "ready" && messages.length === 0 && mayHaveHistory);
+    !(status === "ready" && messages.length === 0 && stillWaitingHistory);
   // 骨架屏覆盖层是否仍在树上：就绪后**交叉淡出**（与内容淡入同时），约 0.24s 后卸载。
   // 初值：挂载时就已就绪（如从「调用链」切回聊天视图重挂）或没有历史 → 直接不显示骨架屏。
   const [skelMounted, setSkelMounted] = useState(() => mayHaveHistory && status !== "ready");
@@ -261,16 +279,22 @@ export default function ChatHistory({
       setSkelMounted(true);
       return;
     }
+    // 就绪但宽限用尽仍然零消息 → 释放骨架屏（确实没有可等的消息）。
+    if (messages.length === 0) {
+      if (emptyGaveUp) setSkelMounted(false);
+      return;
+    }
     // 消息已渲染、且初始滚动定位（含异步内容兜底）确认完成后，才开始为卸载计时。
     // initScrolled 为 false 时保持遮罩，避免提前露出未定位的消息。
-    if (messages.length === 0 || !initScrolled) return;
+    if (!initScrolled) return;
     const t = setTimeout(() => setSkelMounted(false), 160);
     return () => {
       clearTimeout(t);
     };
-  }, [mayHaveHistory, status, messages.length, initScrolled]);
-  // 正在淡出的那次渲染：必须已完成初始滚动才开始淡出动画。
-  const skelFading = skelMounted && status === "ready" && messages.length > 0 && initScrolled;
+  }, [mayHaveHistory, status, messages.length, initScrolled, emptyGaveUp]);
+  // 正在淡出的那次渲染：必须已完成初始滚动（或已确认空会话）才开始淡出动画。
+  const skelFading =
+    skelMounted && status === "ready" && ((messages.length > 0 && initScrolled) || (messages.length === 0 && emptyGaveUp));
   // 真实标签配置（config.yml 的 chatTags，缺失回内置默认）；标签弹出层与已选圆点都用它。
   const tagOptions = useChatTags();
   // 消息标签汇总（键 = DSH MessageId）：MessageRow 上报，供左侧滚动指示条着色。
@@ -694,6 +718,22 @@ export default function ChatHistory({
                   !turn.active && retryFailure != null && turn.userMsg?.seq === retryFailure.seq;
                 return (
                   <>
+                    {/* 「提交即失败 / 回复中断」这类轮次没有 AI 正文，走的是本兜底块而不是
+                        MessageRow —— 过去因此没有 checkbox，多选删除时完全选不中。
+                        勾选它 = 勾选本轮的 user 消息（含前端乐观条目 rpc:*，未落盘），
+                        由 Chat.tsx#bulkDelete 分流到本地剔除；只在 delete 模式显示，
+                        收藏类动作需要 messageId 落库，这里不具备。 */}
+                    {selection.active && selection.mode === "delete" && (
+                      <div className={chat.heSelect} style={{ gap: 8, paddingBottom: 2 }}>
+                        <MessageSelectCheckbox
+                          checked={selection.isSelected(turn.userMsg!.id)}
+                          onToggle={() => getToggleCb(turn.userMsg!.id)?.()}
+                        />
+                        <span style={{ fontSize: 12, color: "var(--text-3)" }}>
+                          选中本轮（未生成回复）
+                        </span>
+                      </div>
+                    )}
                     <ExecutionBlock
                       groups={pt && processMode !== "compact" ? groupTurn(pt) : EMPTY_GROUPS}
                       finalAnswer={false}
@@ -764,16 +804,23 @@ export default function ChatHistory({
                         {ICONS["stop"]}回复失败：{pt.endMessage ?? "发生未知错误，请稍后重试"}
                       </div>
                     )}
-                    {/* 无 AI 正文 + 非主动停止/错误/中断：归为中断，不留空白。 */}
-                    {!turn.active && !retryFailed && pt?.status !== "aborted" && pt?.status !== "interrupted" && pt?.status !== "error" && (
-                      <div
-                        className={chat.noReplyTip}
-                        aria-label="回复中断"
-                        title="模型未输出最终回复，请稍后重试"
-                      >
-                        {ICONS["stop"]}回复中断：回复被中断，请稍后重试
-                      </div>
-                    )}
+                    {/* 无 AI 正文 + 非主动停止/错误/中断：归为中断，不留空白。
+                        2026-11-15：这类轮常见于**乐观提问还没拿到 seq**（pt 匹配不到投影轮）时
+                        本轮就已经报错（例：技能加载抛 `loaded skill name must be a string`，
+                        turn/end reason=error，0 秒结束）——此时 turnError 是唯一的原因来源，
+                        必须上屏，否则用户只看到「回复中断」完全不知道发生了什么。 */}
+                    {!turn.active && !retryFailed && pt?.status !== "aborted" && pt?.status !== "interrupted" && pt?.status !== "error" && (() => {
+                      const reason = turnAbortReason ?? turnError ?? null;
+                      return (
+                        <div
+                          className={reason ? `${chat.noReplyTip} ${chat.noReplyTipError}` : chat.noReplyTip}
+                          aria-label="回复中断"
+                          title={reason ?? "模型未输出最终回复，请稍后重试"}
+                        >
+                          {ICONS["stop"]}回复中断：{reason ?? "回复被中断，请稍后重试"}
+                        </div>
+                      );
+                    })()}
                   </>
                 );
               })()}

@@ -28,42 +28,104 @@ export interface SkillPackIndex {
 
 let cache: SkillPackIndex | undefined
 
-/** 读技能包映射（进程内缓存）；读不到 → undefined。 */
+/** 读技能包映射（进程内缓存）；json 与模块技能都读不到 → undefined。 */
 export function loadSkillPack(): SkillPackIndex | undefined {
   if (cache !== undefined) return cache
+  const map = new Map<string, readonly string[]>()
+  const all = new Set<string>()
+  const ids = new Set<string>()
+  const slashToId = new Map<string, string>()
   try {
     const base = typeof process.env.DASEP_SKILL_PACK_DIR === 'string' && process.env.DASEP_SKILL_PACK_DIR !== ''
       ? process.env.DASEP_SKILL_PACK_DIR
       : join(dirname(fileURLToPath(import.meta.url)), '..', 'assets')
     const raw: unknown = JSON.parse(readFileSync(join(base, 'skill-pack.json'), 'utf8'))
     const skills = (raw as { skills?: unknown })?.skills
-    if (!Array.isArray(skills)) return undefined
-    const map = new Map<string, readonly string[]>()
-    const all = new Set<string>()
-    const ids = new Set<string>()
-    const slashToId = new Map<string, string>()
-    for (const s of skills) {
-      if (s === null || typeof s !== 'object') continue
-      const id = (s as { id?: unknown }).id
-      const tools = (s as { tools?: unknown }).tools
-      const slash = (s as { slash?: unknown }).slash
-      if (typeof id !== 'string' || id === '' || !Array.isArray(tools)) continue
-      const names = tools.filter((t): t is string => typeof t === 'string' && t !== '')
-      map.set(id, names)
-      ids.add(id)
-      for (const n of names) all.add(n)
-      if (Array.isArray(slash)) {
-        for (const sl of slash) {
-          if (typeof sl === 'string' && sl !== '') slashToId.set(sl.replace(/^\//, ''), id)
+    if (Array.isArray(skills)) {
+      for (const s of skills) {
+        if (s === null || typeof s !== 'object') continue
+        const id = (s as { id?: unknown }).id
+        const tools = (s as { tools?: unknown }).tools
+        const slash = (s as { slash?: unknown }).slash
+        if (typeof id !== 'string' || id === '' || !Array.isArray(tools)) continue
+        const names = tools.filter((t): t is string => typeof t === 'string' && t !== '')
+        map.set(id, names)
+        ids.add(id)
+        for (const n of names) all.add(n)
+        if (Array.isArray(slash)) {
+          for (const sl of slash) {
+            if (typeof sl === 'string' && sl !== '') slashToId.set(sl.replace(/^\//, ''), id)
+          }
         }
       }
     }
-    if (map.size === 0) return undefined
-    cache = { map, all, ids, slashToId }
-    return cache
   } catch {
-    return undefined
+    /* 资产缺失/损坏 → 只剩模块技能那部分；两者都空则返回 undefined */
   }
+  // ★ 模块技能（`dasep-modules/<mod>/skills/<name>/SKILL.md`）也必须进这张表。
+  //   它们的 `allow_tools` 是「已激活技能的工具豁免集」唯一来源（dasep-auto-tool-profile
+  //   的 skillKeepFor → allowedSkillTools → pack.map），不进表 → light 档会把模块技能工具
+  //   当「非核心」整批摘掉，注册侧的 `when` 准入形同虚设，表现为「/openapi-forge 引用了、
+  //   技能正文也注入了，但请求底座里一个 openapi_* 都没有」（2026-11-15 实报）。
+  for (const [name, tools] of moduleSkillTools()) {
+    map.set(name, tools)
+    ids.add(name)
+    for (const n of tools) all.add(n)
+  }
+  if (map.size === 0) return undefined
+  cache = { map, all, ids, slashToId }
+  return cache
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * 模块技能的 allow_tools（进程内缓存一次）
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+let moduleToolCache: Map<string, readonly string[]> | undefined
+
+/**
+ * 扫描模块技能 frontmatter 的 `allow_tools`（`name` → 工具名列表）。
+ *
+ * 显示前提与 `dasep-module-skills.ts` 同口径：模块已注入（`dasep.modules.yml`）+ 技能未被
+ * `dasep.command.yml` excludes。没写 `allow_tools` 的技能不进表（不产生任何豁免）。
+ */
+function moduleSkillTools(): Map<string, readonly string[]> {
+  if (moduleToolCache !== undefined) return moduleToolCache
+  const out = new Map<string, readonly string[]>()
+  try {
+    const root = modulesRoot()
+    const enabled = enabledModuleDirs()
+    const excludes = commandExcludes()
+    const mods = readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+    for (const mod of mods) {
+      if (enabled !== undefined && !enabled.has(mod)) continue
+      const skillsDir = join(root, mod, 'skills')
+      if (!existsSync(skillsDir)) continue
+      const dirs = readdirSync(skillsDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => e.name)
+      for (const sd of dirs) {
+        const file = join(skillsDir, sd, 'SKILL.md')
+        if (!existsSync(file)) continue
+        try {
+          const raw = readFileSync(file, 'utf8')
+          const name = fmScalar(raw, 'name')
+          if (name === undefined || name === '' || excludes.has(name)) continue
+          const tools = fmList(raw, 'allow_tools').filter((t) => /^[A-Za-z0-9_-]+$/.test(t))
+          if (tools.length === 0) continue
+          out.set(name, tools)
+        } catch {
+          /* 单个技能文件读坏跳过 */
+        }
+      }
+    }
+  } catch {
+    /* 模块根不存在 → 空表，内置技能链路照常 */
+  }
+  moduleToolCache = out
+  return out
 }
 
 /* ────────────────────────────────────────────────────────────────────────────
