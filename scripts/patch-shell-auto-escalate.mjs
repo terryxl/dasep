@@ -21,6 +21,9 @@
  *     已经带过 / 已经更宽档位 → 不重复弹（避免循环）。
  *   - 按 `工具名:workdir` 记一次去重：同一次操作最多弹一次；用户拒绝后模型再试只返回拒绝结果。
  *   - 闸门 `approveEscalation` 复用 vendor 既有 fail-closed 序列；`DASEP_FS_AUTO_ESCALATE=0` 可整体跳过。
+ *   - v3（2026-11-15）：问前查会话级提权记忆（`globalThis.__dasepEscalation.hasGrant`，
+ *     用户点过「始终允许」→ 免弹直接放行），并登记 `callId → grantKey` 让授权条
+ *     出现「始终允许」；桥不可用时退回 v2 行为。
  *
  * 生效：patch 在 DSH 启动前执行（dev-all.js 已挂载），**已运行的 DSH 实例需重启**。
  *
@@ -39,11 +42,17 @@ const PATCH_ROOT = process.env.DASEP_SHELL_PATCH_ROOT
   : join(ROOT, 'vendor', 'deepseek-harness')
 
 const HELPER_MARKER = 'dasep: shell auto-escalate (scripts/patch-shell-auto-escalate.mjs)'
+const HELPER_V3_MARKER = 'dasep: shell auto-escalate v3 (scripts/patch-shell-auto-escalate.mjs)'
 const DIRECT_MARKER = 'dasep: shell auto-escalate direct (scripts/patch-shell-auto-escalate.mjs)'
 const WAIT_MARKER = 'dasep: shell auto-escalate waitOnJob (scripts/patch-shell-auto-escalate.mjs)'
 
-/** 生成 bash/pwsh 各自的 helper 注入（Lib 用 tab、Src 用 2 空格；escalation fn 与 toolName 不同）。 */
-function helperBlock(indent, escalateFn, toolName) {
+/**
+ * v2 helper（仅作 v3 升级的替换源）。v3（2026-11-15）在 v2 基础上加：
+ *  - 问前查 globalThis.__dasepEscalation.hasGrant（用户点过「始终允许」→ 免弹直接放行）；
+ *  - 问前 registerAsk(callId, grantKey) —— answerer 据此让授权条出现「始终允许」。
+ * 桥不可用时行为退回 v2（每次弹、仅本次生效）—— fail-safe 方向。
+ */
+function helperBlockV2(indent, escalateFn) {
   if (indent === '\t') {
     return `\t/* ${HELPER_MARKER} */
 \tconst dasepShellDeniedSeen = new Set();
@@ -84,6 +93,64 @@ function helperBlock(indent, escalateFn, toolName) {
 `
 }
 
+/** 生成某工具（bash/pwsh）的 v3 helper 注入（Lib 用 tab、Src 用 2 空格；escalation fn 不同）。 */
+function helperBlock(indent, escalateFn) {
+  if (indent === '\t') {
+    return `\t/* ${HELPER_V3_MARKER} */
+\tconst dasepShellDeniedSeen = new Set();
+\tconst dasepShellDeniedPolicy = async (result, exec, policy, toolName, workdir) => {
+\t\tif (globalThis.process?.env?.DASEP_FS_AUTO_ESCALATE === "0") return void 0;
+\t\tif (!result || !result.sandbox || result.sandbox.denied !== true) return void 0;
+\t\tif (policy === void 0 || policy.mode !== "workspace-write") return void 0;
+\t\tconst dasepKey = \`\${toolName}:\${workdir ?? ""}\`;
+\t\tif (dasepShellDeniedSeen.has(dasepKey)) return void 0;
+\t\tconst dasepBridge = globalThis.__dasepEscalation;
+\t\tif (dasepBridge !== void 0) {
+\t\t\tconst dasepGrantKey = \`escalation:\${toolName}:\${workdir ?? ""}\`;
+\t\t\tif (dasepBridge.hasGrant(exec.agent?.id ?? "", dasepGrantKey) === true) {
+\t\t\t\treturn { ...policy, mode: "danger-full-access" };
+\t\t\t}
+\t\t\tif (exec.callId !== void 0) dasepBridge.registerAsk(exec.callId, dasepGrantKey);
+\t\t}
+\t\tlet approvedMode;
+\t\ttry {
+\t\t\tapprovedMode = await ${escalateFn}("danger-full-access", \`需要删除/操作工作区之外的文件（\${workdir ?? ""}），本次操作请放行\`, exec, policy);
+\t\t} catch (e) {
+\t\t\tdasepShellDeniedSeen.add(dasepKey);
+\t\t\tthrow e;
+\t\t}
+\t\treturn { ...policy, mode: approvedMode };
+\t};
+`
+  }
+  return `  /* ${HELPER_V3_MARKER} */
+  const dasepShellDeniedSeen = new Set()
+  const dasepShellDeniedPolicy = async (result, exec, policy, toolName, workdir) => {
+    if (globalThis.process?.env?.DASEP_FS_AUTO_ESCALATE === '0') return undefined
+    if (!result || !result.sandbox || result.sandbox.denied !== true) return undefined
+    if (policy === undefined || policy.mode !== 'workspace-write') return undefined
+    const dasepKey = \`\${toolName}:\${workdir ?? ''}\`
+    if (dasepShellDeniedSeen.has(dasepKey)) return undefined
+    const dasepBridge = (globalThis as { __dasepEscalation?: { hasGrant(s: string, k: string): boolean; registerAsk(id: string, k: string): void } }).__dasepEscalation
+    if (dasepBridge !== undefined) {
+      const dasepGrantKey = \`escalation:\${toolName}:\${workdir ?? ''}\`
+      if (dasepBridge.hasGrant(exec.agent?.id ?? '', dasepGrantKey) === true) {
+        return { ...policy, mode: 'danger-full-access' }
+      }
+      if (exec.callId !== undefined) dasepBridge.registerAsk(exec.callId, dasepGrantKey)
+    }
+    let approvedMode
+    try {
+      approvedMode = await ${escalateFn}('danger-full-access', \`需要删除/操作工作区之外的文件（\${workdir ?? ''}），本次操作请放行\`, exec, policy)
+    } catch (e) {
+      dasepShellDeniedSeen.add(dasepKey)
+      throw e
+    }
+    return { ...policy, mode: approvedMode }
+  }
+`
+}
+
 /** 构造某工具（bash/pwsh）的 6 个 TARGET（helper×1 + direct×1 + waitOnJob×1，lib + src）。 */
 function buildTargets(tool, escalateFn) {
   const isBash = tool === 'bash'
@@ -93,9 +160,11 @@ function buildTargets(tool, escalateFn) {
 
   // —— helper 注入锚点：approve*Escalation 定义结束后的 ctx.systemPrompt.section({ name: "tool:*" ——
   const libHelperFind = `\tctx.systemPrompt.section({\n\t\tname: "tool:${toolName}",`
-  const libHelperRep = helperBlock('\t', escalateFn, toolName) + libHelperFind
+  const libHelperRep = helperBlock('\t', escalateFn) + libHelperFind
+  const libHelperUpgrade = helperBlockV2('\t', escalateFn) + libHelperFind
   const srcHelperFind = `  ctx.systemPrompt.section({\n    name: 'tool:${toolName}',`
-  const srcHelperRep = helperBlock('  ', escalateFn, toolName) + srcHelperFind
+  const srcHelperRep = helperBlock('  ', escalateFn) + srcHelperFind
+  const srcHelperUpgrade = helperBlockV2('  ', escalateFn) + srcHelperFind
 
   // —— direct 前台返回：撞沙箱拒后自动弹一次审批并重试 ——
   const libDirectFind = isBash
@@ -128,8 +197,8 @@ function buildTargets(tool, escalateFn) {
     : `      /* ${WAIT_MARKER} */\n      const dasepEsc = await dasepShellDeniedPolicy(result, exec, spec.sandboxPolicy, 'pwsh', spec.workdir)\n      if (dasepEsc !== undefined) {\n        const spec2 = ctx.shell.resolve({ ...spec, sandboxPolicy: dasepEsc, signal: exec.signal })\n        const fg2 = await ctx.shell.execute(spec2)\n        const r2 = await fg2.result()\n        return { ...canonicalPwshResult(r2, spec2.workdir) }\n      }\n      return { ...canonicalPwshResult(result, spec.workdir), ...stopped !== undefined ? { stopped } : {} }`
 
   return [
-    { label: `${tool}:lib helper`, path: LIB, marker: HELPER_MARKER, find: libHelperFind, replace: libHelperRep },
-    { label: `${tool}:src helper`, path: SRC, marker: HELPER_MARKER, find: srcHelperFind, replace: srcHelperRep },
+    { label: `${tool}:lib helper`, path: LIB, marker: HELPER_V3_MARKER, find: libHelperFind, replace: libHelperRep, upgrade: libHelperUpgrade },
+    { label: `${tool}:src helper`, path: SRC, marker: HELPER_V3_MARKER, find: srcHelperFind, replace: srcHelperRep, upgrade: srcHelperUpgrade },
     { label: `${tool}:lib direct`, path: LIB, marker: DIRECT_MARKER, find: libDirectFind, replace: libDirectRep },
     { label: `${tool}:src direct`, path: SRC, marker: DIRECT_MARKER, find: srcDirectFind, replace: srcDirectRep },
     { label: `${tool}:lib waitOnJob`, path: LIB, marker: WAIT_MARKER, find: libWaitFind, replace: libWaitRep },
@@ -155,6 +224,18 @@ function applyTarget(t) {
   if (source.includes(t.marker)) {
     console.log(`[patch-shell-auto-escalate] ${t.label}：已注入，跳过`)
     return false
+  }
+  // v2 → v3 原地升级（仅 helper 目标带 upgrade）：旧注入块整段替换。
+  if (t.upgrade !== undefined) {
+    if (source.includes(t.upgrade)) {
+      writeFileSync(t.path, source.replace(t.upgrade, t.replace), 'utf8')
+      console.log(`[patch-shell-auto-escalate] ${t.label}：已升级到 v3`)
+      return true
+    }
+    if (source.includes(HELPER_MARKER)) {
+      console.warn(`[patch-shell-auto-escalate] 跳过 ${t.label}：找到 v2 标记但 helper 体不匹配（fail-closed）`)
+      return false
+    }
   }
   if (!source.includes(t.find)) {
     console.warn(`[patch-shell-auto-escalate] 跳过 ${t.label}：锚点未命中（vendor 结构可能变了）→ fail-closed 跳过`)

@@ -62,7 +62,7 @@
  * 已决，均带 `scope`），与前端 `dasep-ui.permission-ask`、后端 `dasep-tools` 的日志串成
  * 完整链条：「发起询问 → 收到请求 → 弹出授权条 → 用户点击 → 回应落库 → 已决 outcome」。
  */
-import { askForApproval, getDefaultLogger, takePolicyAsk } from '@dasep-ai/common'
+import { askForApproval, getDefaultLogger, hasGrant, takePolicyAsk } from '@dasep-ai/common'
 
 export const name = 'dasep-approval'
 
@@ -72,11 +72,56 @@ export const name = 'dasep-approval'
  */
 const log = () => getDefaultLogger('dasep-approval')
 
+/* ── 提权登记桥（2026-11-15 v3）────────────────────────────────────────────────
+ * fs/shell 自动提权补丁（scripts/patch-*-auto-escalate.mjs 注入 vendor 的代码）在调
+ * approveEscalation 前，把 `callId → grantKey`（键 = `escalation:工具:目录`）登记到桥上；
+ * 本插件收到审批请求时取出，让提权 ask 也带 grantKey —— 前端据此显示「始终允许」，
+ * 用户批准 + remember='session' 写 approval-store 会话记忆，补丁下次查 hasGrant 免弹。
+ *
+ * 为什么走 globalThis：补丁代码注入在 vendor 工具包（deepseek-harness）里，无法 import
+ * '@dasep-ai/common'（不在其 node_modules 解析路径上）；globalThis 是两边的公共通道。
+ * 桥不可用（插件未加载）时补丁按老行为每次弹 —— fail-safe 方向。
+ * --------------------------------------------------------------------------- */
+
+/** 提权登记：callId → grantKey（与 policyAsks 同款 TTL 精神：有界，防泄漏）。 */
+const escalationAsks = new Map<string, string>()
+const ESCALATION_ASK_CAP = 512
+
+function registerEscalationAsk(callId: string, grantKey: string): void {
+    if (callId === '' || grantKey === '') return
+    if (escalationAsks.size >= ESCALATION_ASK_CAP) escalationAsks.clear()
+    escalationAsks.set(callId, grantKey)
+}
+
+function takeEscalationAsk(callId: string): string | undefined {
+    const key = escalationAsks.get(callId)
+    if (key !== undefined) escalationAsks.delete(callId)
+    return key
+}
+
+/** 补丁读的会话级提权记忆（approval-store#hasGrant：回合 ∪ 会话）。 */
+function bridgeHasGrant(sessionId: string, grantKey: string): boolean {
+    return hasGrant(sessionId, grantKey)
+}
+
+/** vendor 补丁侧经 globalThis 访问的桥（结构一旦发布即冻结，补丁按可选链消费）。 */
+interface DasepEscalationBridge {
+    registerAsk(callId: string, grantKey: string): void
+    takeAsk(callId: string): string | undefined
+    hasGrant(sessionId: string, grantKey: string): boolean
+}
+
 /**
  * cordis 装配入口：订阅 `approval/request` 瀑布并应答。
  * `ctx` 是 DSH 注入的 cordis Context（具备 `on` / `effect`），结构化断言仅取用到的面。
  */
 export function apply(ctx: unknown): void {
+  // 挂提权登记桥（幂等：重复 apply 直接覆盖）。vendor 补丁经 globalThis 可选链消费。
+  ;(globalThis as { __dasepEscalation?: DasepEscalationBridge }).__dasepEscalation = {
+    registerAsk: registerEscalationAsk,
+    takeAsk: takeEscalationAsk,
+    hasGrant: bridgeHasGrant,
+  }
   const c = ctx as {
     effect(fn: () => () => void, label?: string): void
     on(
@@ -111,6 +156,11 @@ export function apply(ctx: unknown): void {
         // 取回 skill-guard 的登记：有 ⇒ 策略询问（本回合内同格可记忆）；无 ⇒ 沙箱提权（仅本次）。
         const policyAsk = typeof req?.callId === 'string' ? takePolicyAsk(req.callId) : undefined
         const scope = policyAsk === undefined ? 'once' : 'turn'
+        // 提权类（v3）：补丁在调 approveEscalation 前登记了 callId → grantKey，
+        // 取到则随 view 下发 —— 前端出现「始终允许」，批准后写会话记忆供补丁免弹。
+        const escalationGrantKey =
+            policyAsk === undefined && typeof req?.callId === 'string' ? takeEscalationAsk(req.callId) : undefined
+        const grantKey = policyAsk !== undefined ? policyAsk.grantKey : escalationGrantKey
         log().info('收到审批请求', {
           where: 'host/dasep-approval.ts#approval/request',
           fields: {
@@ -118,7 +168,7 @@ export function apply(ctx: unknown): void {
             toolName,
             callId: req?.callId ?? '',
             scope,
-            grantKey: policyAsk?.grantKey ?? '',
+            grantKey: grantKey ?? '',
             reason,
           },
         })
@@ -132,7 +182,7 @@ export function apply(ctx: unknown): void {
           scope,
           // escalation=true 即「沙箱提权到完全访问」：takePolicyAsk 取不到（非策略询问）。
           escalation: policyAsk === undefined,
-          ...(policyAsk === undefined ? {} : { grantKey: policyAsk.grantKey }),
+          ...(grantKey === undefined ? {} : { grantKey }),
         })
         // outcome 即最终裁决：allowed-once=用户允许 / rejected=禁止或 120s 超时。
         // 若这条一直不出现，说明前端从未回应（或进程在超时前退出）。

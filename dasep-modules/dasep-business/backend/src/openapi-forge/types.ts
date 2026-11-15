@@ -20,10 +20,19 @@ export interface JsonSchemaNode {
   additionalProperties?: boolean | JsonSchemaNode
 }
 
-/** 工具结果（文本渲染给模型看）。 */
+/**
+ * 工具输出契约 = DSH `ToolDefinition.output` 的最小面。
+ *
+ * ★ 本目录的工具由 `register.ts` **直接**注册进 `ctx.tools`（没有桌面版那层适配），
+ *   所以这里的字段就是 DSH 真正校验/调用的字段，必须与之逐字对齐：
+ *    - `schema` 校验的是 `execute` 的**返回值**（pipeline#createSuccessResult），
+ *    - `render(args, value)` 必须返回 `ContentBlock[]`（`[{type:'text',text}]`），
+ *      DSH 会 snapshotProjection 后作为模型可见内容；返回字符串会导致投影失败。
+ *   参考对照：`dasep-desktop/tools/office/types.ts#textOutput()`（同一套 DSH 契约）。
+ */
 export interface ForgeToolOutput {
   schema: JsonSchemaNode
-  render: (value: unknown) => string
+  render: (args: unknown, value: unknown) => unknown[]
 }
 
 /** 执行上下文（宿主注入；本模块只用到 signal，缺省也能跑）。 */
@@ -48,11 +57,24 @@ export const WRITE_TIMEOUT_MS = 60_000
 /** 录制 / 抓包属长任务：单次工具调用的超时预算（30 分钟，需外层 guard 同步放行）。 */
 export const FORGE_LONG_TIMEOUT_MS = 30 * 60 * 1000
 
-/** 统一文本输出。 */
+/**
+ * 统一文本输出：execute 返回任意结构化对象，DSH 渲染成一条 text 内容块。
+ *
+ * 🔥 **不能声明 `{type:'string'}`**：本模块所有 execute 返回的都是对象
+ * （`SourceDecision` / `CorpusStats` / `CoverageReport` …），旧写法让 DSH
+ * `pipeline#createSuccessResult` 拿 schema 校验返回值时抛
+ * `tool "openapi_probe_source" returned invalid output: "value" must be a string`
+ * （2026-11-15 实报）；旧 `render` 直接返回字符串也不符合 ContentBlock[] 契约。
+ */
 export function textOutput(): ForgeToolOutput {
   return {
-    schema: { type: 'string' },
-    render: (value) => (typeof value === 'string' ? value : JSON.stringify(value, null, 2)),
+    schema: { type: 'object', additionalProperties: true },
+    render: (_args, value) => [
+      {
+        type: 'text',
+        text: typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? String(value)),
+      },
+    ],
   }
 }
 

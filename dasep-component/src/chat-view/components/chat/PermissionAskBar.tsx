@@ -16,10 +16,12 @@
  * | scope | 来源 | 选项 | 说明行 |
  * |---|---|---|---|
  * | `'turn'` | 策略询问（矩阵 `ask` 格） | ① 禁止操作 / ② 始终允许 / ③ **本回合允许** | 三项 |
- * | `'once'` | 沙箱越界写提权（vendor 只认一次） | ① 禁止操作 / ② **仅本次允许** | 两项 |
+ * | `'once'` | 沙箱越界提权（vendor 只认一次） | ① 禁止操作 / ② **仅本次允许** | 两项；带 `grantKey` 时三项 |
  *
- * ⚠️ `'once'` 不显示「始终允许」：后端没有矩阵格子、vendor 明写 "applies only to this
- * call"，硬摆第三项就是骗人（见 approval-store 的 fail-safe）。这也是「三个」有前提的原因。
+ * 2026-11-15 v3：fs/shell 自动提权补丁给提权 ask 登记 `grantKey`（`escalation:工具:目录`），
+ * 用户点「始终允许」写会话记忆，补丁下次查 `hasGrant` 命中即免弹直接放行 —— 第三项是真实动作。
+ * 仍保持两项的提权（模型自发带参重试，无 grantKey）不能许诺「始终」：后端没有记忆格子，
+ * 硬摆第三项就是骗人（见 approval-store 的 fail-safe）。这也是「三个」有前提的原因。
  *
  * - 「本回合允许」→ `respond(id, true)` → 本次放行 + 回合记忆，**本回合内同格**不再弹条；
  *   用户下一条消息 = 新回合 → 回合记忆清空，重新开始询问。
@@ -343,10 +345,15 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
   if (!ask) return null;
   const text = ask.displayReason?.zh ?? ask.reason;
   // 作用域决定「允许」文案 + 选项数量：策略询问可记整回合 / 整会话；围栏提权
-  // （vendor 只认本次）既不能许诺，也没有矩阵格子可记 —— 保持两项，见文件头表格。
+  // （vendor 只认本次）2026-11-15 起也支持「始终允许」——补丁给提权 ask 登记了
+  // grantKey（escalation:工具:目录），批准后写会话记忆、同类越界免弹；没有
+  // grantKey 的提权（模型自发带参重试）仍保持两项，绝不许诺做不到的事。
   const turnScoped = ask.scope === "turn";
+  const rememberable = ask.grantKey !== undefined;
   const allowLabel = ask.escalation
-    ? "提权·仅本次允许"
+    ? rememberable
+      ? "仅本次允许"
+      : "提权·仅本次允许"
     : turnScoped
       ? "本回合允许"
       : "仅本次允许";
@@ -357,10 +364,11 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
   const queueNote = pendingCount > 1 ? `还有 ${pendingCount - 1} 个待授权，将依次询问` : null;
 
   // 顺序对齐截图：① 拒绝 ② 始终允许 ③ 允许（默认高亮第一项 = 拒绝，Enter 也走拒绝，
-  // 危险操作不会因为顺手回车被放行）。「始终允许」只在策略询问里出现。
+  // 危险操作不会因为顺手回车被放行）。「始终允许」在有 grantKey 时出现（策略询问 +
+  // v3 提权 ask）。
   const denyOption = { label: LABEL_DENY, description: HINT_DENY };
   const allowOption = { label: allowLabel, description: turnScoped ? HINT_TURN : HINT_ONCE };
-  const options = turnScoped
+  const options = rememberable
     ? [denyOption, { label: LABEL_ALWAYS, description: HINT_ALWAYS }, allowOption]
     : [denyOption, allowOption];
 
@@ -382,10 +390,11 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
     expiresAt: deadline,
   };
 
-  /** 编号卡的答案 → 三种动作；空选择 / 未知标签按拒绝处理（fail-closed）。 */
+  /** 编号卡的答案 → 三种动作；空选择 / 未知标签按拒绝处理（fail-closed）。
+   *  LABEL_ALWAYS 只在 rememberable（有 grantKey）时出现在选项里，这里不必再判 scope。 */
   const onAnswer = (answer: AskAnswer): Promise<void> => {
     const picked = answer.answers[0]?.selected ?? [];
-    if (turnScoped && picked.includes(LABEL_ALWAYS)) return respond(true, "session");
+    if (picked.includes(LABEL_ALWAYS)) return respond(true, "session");
     if (picked.includes(allowLabel)) return respond(true);
     return respond(false);
   };

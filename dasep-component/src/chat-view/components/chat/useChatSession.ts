@@ -126,6 +126,18 @@ const TURN_IDLE_TIMEOUT_MS = 90_000;
  */
 const TURN_TOOL_IDLE_TIMEOUT_MS = 15 * 60_000;
 
+/**
+ * provider 自带工具（`opencode:bash` 这类「命名空间:方法」）在执行时的静默阈值（ms）。
+ *
+ * 为什么单独一档：这类工具由**上游 provider 自己执行**，不产生 DSH 的 `tool/call` /
+ * `tool/result` 帧 → `pendingToolsRef` 恒为 0，于是它跑一个递归全盘扫描时，界面上看
+ * 就是「90 秒一个字节都没有」→ 被看门狗误杀（2026-11-15 15:48 那轮实测：最后一条
+ * `approval/decided` 后 94 秒被停，而 provider 当时正在跑仓库级 `Get-ChildItem -Recurse`）。
+ * 正信号只能取「本轮出现过 provider 工具的审批」（说明执行权在上游手里）→ 抬到 5 分钟，
+ * 既不会让真卡死无限等待，也不会把上游合法长任务一刀切在 90 秒。
+ */
+const TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS = 5 * 60_000;
+
 /** 看门狗巡检间隔（ms）。后台标签页定时器会被浏览器节流，回到前台时会立即补检一次。 */
 const IDLE_CHECK_INTERVAL_MS = 5_000;
 
@@ -208,6 +220,11 @@ const PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set([
   "command/done",
   "user/message",
   "approval/policy",
+  // 工具审批的「问 / 答」也是模型在推进（provider 自带工具尤其只靠这两帧可见，
+  // 见 TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS 注释）。原先只收 approval/policy，
+  // 导致 opencode:* 这类工具运行期完全不算进展。
+  "approval/asked",
+  "approval/decided",
 ]);
 
 /**
@@ -896,6 +913,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const lastActivityAtRef = useRef(0);
   /** 已发出但尚未回收的 tool/call 数（>0 = 工具在跑或等审批 → 用放宽阈值）。 */
   const pendingToolsRef = useRef(0);
+  /**
+   * 本轮是否出现过 **provider 自带工具**（`opencode:bash` 这类带命名空间的工具名）。
+   * 非 0 = 上游正在自己跑工具 → 看门狗改用 {@link TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS}。
+   * 轮次边界（turn/end / 新一轮 user/message）归零。
+   */
+  const providerToolAtRef = useRef(0);
   // auto 档 light 模式「模型调用了当前会话不可用本地工具」的连续计数：达上限 → 顶部弹 banner；
   // 成功工具调用 / 新用户轮次 → 归零（见 applyEvent）。warnedRef 保证同一连续失败串只弹一次。
   const notFoundRef = useRef(new ToolNotFoundCounter());
@@ -1111,6 +1134,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
       if (type === "tool/call") pendingToolsRef.current += 1;
       else if (type === "tool/result") pendingToolsRef.current = Math.max(0, pendingToolsRef.current - 1);
+      // provider 自带工具的正信号：审批事件里出现「命名空间:方法」形式的工具名（`opencode:bash`），
+      // 说明执行权在上游、DSH 侧看不到 tool/call/result → 标记本轮，看门狗改用 5 分钟阈值。
+      if (type === "user/message") providerToolAtRef.current = 0;
+      if (type === "approval/asked" || type === "approval/decided") {
+        const d = asRecord(rec.data);
+        const tn = asStr(d?.toolName) ?? asStr(asRecord(d?.request)?.toolName);
+        if (tn !== undefined && tn.includes(":")) providerToolAtRef.current = Date.now();
+      }
       // auto 档 light 模式「模型调用了当前会话不可用工具」的兜底计数：host 侧已在 tools/pre-execute
       // 拦截为合成工具结果，并在文本前缀打上 NOT_FOUND_SENTINEL。这里据此识别、**按轮累计**
       // （成功工具调用不归零——实测模型会交替「todo_write 失败 / write 成功」，成功归零导致
@@ -1145,6 +1176,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       if (type === "turn/end") {
         // 轮次边界：工具计数归零（异常路径下可能有 call 未配 result，别让它长期抬高阈值）。
         pendingToolsRef.current = 0;
+        providerToolAtRef.current = 0;
         // 失败尝试收尾不再立即清块（防重试闪烁，见 applyStreamFrame end 分支）→ 轮次结束时
         // 统一收尾：仍挂着**空**流式条目（无任何可见产出，如限流重试全失败）→ 清掉，
         // 交给 ChatHistory 的「无输出轮次」兜底执行块渲染；有内容的条目不动（中断定稿
@@ -1725,6 +1757,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setContextTokens(null);
     // 看门狗状态同步复位：换会话后不许拿上一会话的静默时长 / 工具计数继续判。
     pendingToolsRef.current = 0;
+    providerToolAtRef.current = 0;
     lastActivityAtRef.current = Date.now();
     // ⚠️ 这里必须**同步** commit，不能走 flush()（RAF 合并提交）：flush 会把「清空消息」
     // 推迟到下一帧，而 setActiveId 是立即提交的 —— 中间那一帧就是「旧会话消息 + 新会话 key」，
@@ -1735,9 +1768,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   /**
    * 「链路静默」看门狗巡检（working 期间每 {@link IDLE_CHECK_INTERVAL_MS} 一次）。
    *
-   * 判据 = 「距上次**真实帧**的时长」超过阈值：
-   *  - 无未回收的工具调用 → {@link TURN_IDLE_TIMEOUT_MS}；
-   *  - 有工具在跑（长命令 / 等用户在审批条上点确认）→ {@link TURN_TOOL_IDLE_TIMEOUT_MS}（放宽）。
+   * 判据 = 「距上次**真实帧**的时长」超过阈值，按「谁在执行」分三档：
+   *  - 无未回收的 DSH 工具调用、也没见过 provider 自带工具 → {@link TURN_IDLE_TIMEOUT_MS}（90s）；
+   *  - 有 DSH 工具在跑（长命令 / 等审批）→ {@link TURN_TOOL_IDLE_TIMEOUT_MS}（15min）；
+   *  - 本轮出现过 provider 自带工具（`opencode:*`，DSH 侧看不到 tool 帧）→
+   *    {@link TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS}（5min）。
    *
    * 超阈先问一次 host「是否有挂起的审批问答」：有 = 回合正挂在**等用户**上（正常等待，
    * 只刷新计时、不兜底）；没有才判定链路卡死，然后：
@@ -1748,7 +1783,13 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const checkIdle = useCallback(async () => {
     if (!workingRef.current) return;
     const silentMs = Date.now() - lastActivityAtRef.current;
-    const timeout = pendingToolsRef.current > 0 ? TURN_TOOL_IDLE_TIMEOUT_MS : TURN_IDLE_TIMEOUT_MS;
+    // 三档阈值：DSH 工具在跑（15min）> provider 自带工具在跑（5min）> 纯静默（90s）。
+    const providerTool = providerToolAtRef.current > 0;
+    const timeout = pendingToolsRef.current > 0
+      ? TURN_TOOL_IDLE_TIMEOUT_MS
+      : providerTool
+        ? TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS
+        : TURN_IDLE_TIMEOUT_MS;
     if (silentMs < timeout) return;
     const sid = activeIdRef.current;
     if (sid) {
@@ -1765,17 +1806,37 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       }
     }
     if (!workingRef.current) return;
+    const fields = {
+      sessionId: sid ?? null,
+      silentMs,
+      timeout,
+      pendingTools: pendingToolsRef.current,
+      providerTool,
+      streaming: streamRef.current !== null,
+    };
     log.warn("本轮长时间无任何链路活动，判定链路卡死并自动兜底", {
       op: "idle-timeout",
       where: "useChatSession.ts#checkIdle",
-      fields: {
-        sessionId: sid ?? null,
-        silentMs,
-        timeout,
-        pendingTools: pendingToolsRef.current,
-        streaming: streamRef.current !== null,
-      },
+      fields,
     });
+    // 显式留痕：看门狗停止与用户手停**在 DSH 记录里长得一模一样**
+    // （`turn/end` 只记 `aborted/user`），事后无法区分。这条 warn 是唯一的可区分证据，
+    // 且必须真落 `~/.dasep/logs/<日期>/app.log`——除 logger 外再走一次 log/write RPC
+    // 兜底（logger 在模块顶层绑定、早期实现可能拿到 console 兜底实例）。
+    void client
+      .writeLog([
+        {
+          level: "warn",
+          scope: "dasep-ui.chat-session",
+          message: "本轮长时间无任何链路活动，判定链路卡死并自动兜底",
+          op: "idle-timeout",
+          where: "useChatSession.ts#checkIdle",
+          fields,
+        },
+      ])
+      .catch(() => {
+        /* 落盘失败不影响兜底 */
+      });
     // 停掉 30s「等首回复」挂起（若还挂着），避免随后重复报错。
     clearPending();
     if (sid) {
@@ -1796,7 +1857,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setStreaming(false);
     setError(`本轮已超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出，已自动停止：可能是模型服务卡住或网络中断。可点击重试本消息`);
     setErrorKind("error");
-    const abortMsg = `本轮超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出（模型服务卡住或网络中断），已自动停止`;
+    // 文案必须自带「看门狗」标识：DSH 的 turn/end 只记 aborted，历史里与用户手动停止
+    // 完全同形，用户无法分辨「我自己停的」还是「系统兜底停的」（P0 可区分性）。
+    const abortMsg = `本轮超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出（模型服务卡住或网络中断），已由「静默看门狗」自动停止，非手动停止`;
     setAbortReason(abortMsg);
     // 落盘留痕：刷新 / 切会话回来仍能看到原因（DSH 侧只记 aborted，投影里没有 endMessage）。
     rememberAbortReason(sid, abortMsg);

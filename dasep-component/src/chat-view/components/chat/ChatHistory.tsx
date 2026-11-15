@@ -821,6 +821,48 @@ export default function ChatHistory({
                         </div>
                       );
                     })()}
+                    {/* 「中断 / 失败」轮的操作行（2026-11-15 用户要求「下面一排按钮也显示出来」）：
+                        正常回复的操作行长在 MessageRow 里，这类轮没有 assistant 消息 ⇒ 走不到
+                        MessageRow，整排按钮凭空消失。这里用 NoReplyActionRow 复刻同一排，
+                        元数据挂在合成 key 上（详见组件注释）；只在轮次结束后出现，与 AI 行一致。 */}
+                    {!turn.active && (() => {
+                      const noReplyMetaId = `no-reply:${turn.userMsg!.messageId ?? turn.userMsg!.id}`;
+                      // 「复制」= 复制本轮终态说明（与上方 tip 同文案；没有 AI 正文可复制）。
+                      const noReplyCopyText = retryFailed
+                        ? `回复失败：${retryFailure!.code === "RATE_LIMIT"
+                            ? `模型限流（429），已自动重试 ${retryFailure!.attempt}/${retryFailure!.max} 次仍无回复，请稍后重试或更换模型`
+                            : `已自动重试 ${retryFailure!.attempt}/${retryFailure!.max} 次仍失败${retryFailure!.message ? `：${retryFailure!.message}` : ""}`}`
+                        : pt?.status === "aborted"
+                          ? (turnAbortReason ? `回复中断：${turnAbortReason}` : "回复中断")
+                          : pt?.status === "interrupted"
+                            ? `回复中断：${pt.endMessage ?? "回复被中断，请稍后重试"}`
+                            : pt?.status === "error"
+                              ? `回复失败：${pt.endMessage ?? "发生未知错误，请稍后重试"}`
+                              : `回复中断：${turnAbortReason ?? turnError ?? "回复被中断，请稍后重试"}`;
+                      return (
+                        <NoReplyActionRow
+                          sessionId={sessionId}
+                          metaId={noReplyMetaId}
+                          metaRow={metaRows?.get(noReplyMetaId) ?? null}
+                          metaEpoch={metaEpoch}
+                          onMetaRowUpdated={onMetaRowUpdated}
+                          tagOptions={tagOptions}
+                          copyText={noReplyCopyText}
+                          quoteRef={{
+                            messageId: turn.userMsg!.messageId ?? null,
+                            seq: turn.userMsg!.seq ?? null,
+                            role: "user",
+                            // 表单 / 提示词编码块不该进引用摘录（与 AI 行 stripFormRefs 同口径）。
+                            text: stripFormRefs(turn.userMsg!.text ?? ""),
+                          }}
+                          time={pt?.endAt ? new Date(pt.endAt) : turn.userMsg!.at}
+                          canRegenerate={turn === turns[turns.length - 1] && onRegenerate !== undefined}
+                          onRegenerate={getRegenCb(turn)}
+                          onQuote={onQuote}
+                          selectionActive={selection.active}
+                        />
+                      );
+                    })()}
                   </>
                 );
               })()}
@@ -2483,6 +2525,254 @@ const fmtTime = (d: Date) =>
   `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(
     d.getMinutes(),
   ).padStart(2, "0")}`;
+
+/**
+ * 「回复中断 / 回复失败」轮的操作行（2026-11-15 用户要求：正常回复下面那一排按钮也要显示出来）。
+ *
+ * 这类轮次只有 turn/start + turn/end(error|aborted)，**没有 assistant 消息 ⇒ 没有真实 DSH
+ * messageId**，所以走不到 MessageRow、常规操作行整排消失。这里复刻同一排按钮，元数据用
+ * 合成 key `no-reply:<本轮提问 messageId>` 落在 dasep_message_meta：host 侧 `argString`
+ * 只要求非空字符串、不校验消息存在，因此点赞 / 点踩 / 收藏 / 标签都是真落库、刷新可回显，
+ * 不是点一下就没的假按钮；前缀保证不会和提问消息自己的 meta 行互相覆盖。
+ *
+ * 已知边界：合成 key 不在 session.messages 里 ⇒ 批量收藏 / 取消收藏不会带上这一行（单条可用）。
+ * 不提供「摘要 / 翻译 / 复制元数据」：前两者需要 AI 正文，后者的 messageId/seq 语义不成立。
+ */
+interface NoReplyActionRowProps {
+  sessionId: string | null;
+  /** 元数据的合成 key（不是 DSH MessageId，仅用于 dasep_message_meta 落库与回显）。 */
+  metaId: string;
+  metaRow: MessageMetaRow | null;
+  metaEpoch?: number;
+  onMetaRowUpdated?: (row: MessageMetaRow) => void;
+  tagOptions?: ChatTag[];
+  /** 「复制」按钮的内容：本轮终态说明（回复中断：…/回复失败：…）。 */
+  copyText: string;
+  /** 「引用回复」引用的是本轮提问（没有 AI 正文可引用）。 */
+  quoteRef: QuoteRef;
+  time: Date;
+  canRegenerate: boolean;
+  onRegenerate?: () => void;
+  onQuote?: (q: QuoteRef) => void;
+  selectionActive: boolean;
+}
+/** 稳定空数组：NoReplyActionRow 是 memo 组件，内联 [] 会破坏浅比较。 */
+const NO_REPLY_EMPTY_TAGS: ChatTag[] = [];
+const NoReplyActionRow = memo(function NoReplyActionRow({
+  sessionId,
+  metaId,
+  metaRow,
+  metaEpoch,
+  onMetaRowUpdated,
+  tagOptions = NO_REPLY_EMPTY_TAGS,
+  copyText,
+  quoteRef,
+  time,
+  canRegenerate,
+  onRegenerate,
+  onQuote,
+  selectionActive,
+}: NoReplyActionRowProps) {
+  const [copied, setCopied] = useState(false);
+  const [vote, setVote] = useState<"up" | "down" | null>(null);
+  const [faved, setFaved] = useState(false);
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagOpen, setTagOpen] = useState(false);
+  const tagBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
+
+  // 与 MessageRow 同口径：metaRow 就绪 / epoch 变化时从库里回显一次，之后用户的乐观更新不被覆盖。
+  const initKey = metaRow && metaId ? `${metaEpoch ?? 0}:${metaId}` : null;
+  const initRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!initKey || initRef.current.has(initKey)) return;
+    initRef.current.add(initKey);
+    const row = metaRow;
+    setTags(Array.isArray(row?.tags) ? row!.tags.filter((x): x is string => typeof x === "string") : []);
+    setFaved(row?.favorite === 1);
+    setVote(row?.liked ? "up" : row?.disliked ? "down" : null);
+  }, [initKey, metaRow, metaId]);
+
+  // 点弹层外 / Esc 关闭「…」菜单（菜单 Portal 到 body，不在 wrapRef 子树里）。
+  useEffect(() => {
+    if (!anchor) return;
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (wrapRef.current?.contains(t)) return;
+      if (t instanceof Element && t.closest("[data-more-menu]")) return;
+      setAnchor(null);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAnchor(null);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onEsc);
+    };
+  }, [anchor]);
+
+  const canPersist = sessionId !== null && metaId !== "";
+  const write = (p: Promise<MessageMetaRow>, op: string) => {
+    p.then((row) => onMetaRowUpdated?.(row)).catch((err: unknown) => {
+      log.warn("保存中断轮消息元数据失败", {
+        op,
+        where: "components/chat/ChatHistory.tsx#NoReplyActionRow",
+        fields: errorFields(err, { sessionId, messageId: metaId }),
+      });
+    });
+  };
+
+  const copy = () => {
+    navigator.clipboard?.writeText(copyText).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1400);
+      },
+      () => {},
+    );
+  };
+  const onVote = (v: "up" | "down") => {
+    const next = vote === v ? null : v;
+    setVote(next);
+    if (canPersist) write(metaRpc.setMessageVote(sessionId!, metaId, next), "vote");
+  };
+  const toggleFav = () => {
+    const next = !faved;
+    setFaved(next);
+    // 单条直接落库：批量收藏以 session.messages 的 messageId 为准，合成 key 不参与。
+    if (canPersist) write(metaRpc.setMessageFavorite(sessionId!, metaId, next), "favorite");
+  };
+  const toggleTag = (id: string) => {
+    const next = tags.includes(id) ? tags.filter((x) => x !== id) : [...tags, id];
+    setTags(next);
+    if (canPersist) write(metaRpc.setMessageTags(sessionId!, metaId, next), "tags");
+  };
+  const copyDiagnostics = () => {
+    const payload = {
+      sessionId,
+      messageId: metaId,
+      synthetic: true,
+      kind: "no-reply",
+      status: copyText,
+      at: time.toISOString(),
+    };
+    navigator.clipboard?.writeText(JSON.stringify(payload, null, 2)).then(
+      () => toast("已复制本轮诊断信息（JSON）", { kind: "success" }),
+      () => {},
+    );
+  };
+
+  const iconBtn = (key: string, tip: string, onClick: () => void, on = false) => (
+    <button
+      key={key}
+      className={on ? `${chat.act} ${chat.on}` : chat.act}
+      data-tip={tip}
+      aria-label={tip}
+      onClick={onClick}
+    >
+      {ICONS[key]}
+    </button>
+  );
+  const tagButton = (
+    <button
+      ref={tagBtnRef}
+      className={tags.length ? `${chat.act} ${chat.tagStack}` : chat.act}
+      data-tip="标签"
+      aria-label="标签"
+      onClick={() => setTagOpen((o) => !o)}
+    >
+      {tags.length === 0
+        ? ICONS["tag"]
+        : tags.map((id) => {
+            const t = tagOptions.find((o) => o.id === id);
+            return (
+              <span
+                key={id}
+                className={chat.dot}
+                style={{ "--c": `var(${tagColorVar(t?.color ?? "gray-2")})` } as CSSProperties}
+              >
+                {ICONS[t?.icon ?? "tag"]}
+              </span>
+            );
+          })}
+    </button>
+  );
+
+  const menuItems: MoreMenuItem[] = [
+    ...(canRegenerate && onRegenerate
+      ? [{
+          key: "regenerate",
+          label: "重新生成",
+          icon: ICONS["refresh"],
+          onClick: () => {
+            setAnchor(null);
+            onRegenerate();
+          },
+        }]
+      : []),
+    {
+      key: "quote",
+      label: "引用回复",
+      icon: ICONS["reply"],
+      onClick: () => {
+        setAnchor(null);
+        onQuote?.(quoteRef);
+      },
+    },
+    {
+      key: "copyDiagnostics",
+      label: "复制诊断信息",
+      icon: ICONS["info"],
+      tip: "复制会话ID、本轮标识与中断原因（JSON）",
+      onClick: () => {
+        setAnchor(null);
+        void copyDiagnostics();
+      },
+    },
+  ];
+
+  return (
+    <div className={chat.meta}>
+      {!selectionActive && (
+        <>
+          {/* 按钮排与正常 AI 回复**完全一致**（标签/复制/点赞/点踩/收藏/…/时间），
+              不在最前面另加图标；「重新生成」照常放在「…」菜单里，且同样仅最后一轮可用。 */}
+          {tagButton}
+          {iconBtn("copy", copied ? "已复制" : "复制", copy)}
+          {iconBtn("like", vote === "up" ? "取消点赞" : "点赞", () => onVote("up"), vote === "up")}
+          {iconBtn("dislike", vote === "down" ? "取消点踩" : "点踩", () => onVote("down"), vote === "down")}
+          {iconBtn("bookmark", faved ? "取消收藏" : "收藏", toggleFav, faved)}
+          <span className={chat.moreWrap} ref={wrapRef}>
+            <button
+              className={chat.act}
+              data-tip="更多操作"
+              aria-label="更多操作"
+              onClick={() => (anchor ? setAnchor(null) : setAnchor({ x: 0, y: 0 }))}
+            >
+              <IconDots />
+            </button>
+            {anchor && <MoreMenu items={menuItems} anchor={wrapRef.current} align="left" />}
+          </span>
+        </>
+      )}
+      <span className={chat.time}>{fmtTime(time)}</span>
+      {tagOpen && (
+        <Suspense fallback={null}>
+          <TagPicker
+            anchor={tagBtnRef.current}
+            options={tagOptions}
+            value={tags}
+            onChange={toggleTag}
+            onClose={() => setTagOpen(false)}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+});
 
 /** 单条正文「展开全文」阈值：超过则默认只渲染前 N 字（省 DOM），点击展开全文。 */
 const BODY_MORE_CHARS = 2400;

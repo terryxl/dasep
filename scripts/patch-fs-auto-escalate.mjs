@@ -27,8 +27,10 @@
  * 生效方式：patch 在 DSH 启动前执行（dev-all.js 已挂载），**已运行的 DSH 实例需重启**。
  * 开关：`DASEP_FS_AUTO_ESCALATE=0` 可跳过。
  *
- * 幂等：src / lib 都认两套锚点 —— 原始未打形态、以及 v1（打过但尾随 throw 有 bug）形态，
- * 统一升级到 v2；目标处已是 v2（`marker` 命中）即跳过。锚点失配只 warn，不阻塞启动（fail-open）。
+ * 幂等：src / lib 都认多套锚点 —— 原始未打形态、v1（尾随 throw bug）、v2 依次升级到
+ * **v3**（2026-11-15：提权 ask 登记 grantKey + 会话级「始终允许」免弹，经 globalThis
+ * `__dasepEscalation` 桥）；目标处已是 v3（`METHOD_V3_MARKER` 命中）即跳过。
+ * 锚点失配只 warn，不阻塞启动（fail-open）。
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -47,8 +49,17 @@ const CODE_MARKER = 'dasep: fs auto-escalate v2'
 /** controller 方法标记（v1/v2 共用同一段方法体，单独判定）。 */
 const METHOD_MARKER = 'dasep: fs auto-escalate (scripts/patch-fs-auto-escalate.mjs)'
 
-/** 编译产物里的方法（JS）。 */
-const LIB_METHOD = `\t/* ${METHOD_MARKER} */
+/**
+ * v3 方法标记（2026-11-15）：提权 ask 带 grantKey + 会话级「始终允许」。
+ * v3 方法体经 globalThis.__dasepEscalation 桥（host/dasep-approval.ts 安装）：
+ *  - 批准过（remember='session' 写入 approval-store）→ hasGrant 命中，免弹直接放行；
+ *  - 未批准 → registerAsk(callId, grantKey)，answerer 据此让前端显示「始终允许」。
+ * 桥不可用（插件未加载）时行为退回 v2 —— fail-safe 方向。
+ */
+const METHOD_V3_MARKER = 'dasep: fs auto-escalate v3 (scripts/patch-fs-auto-escalate.mjs)'
+
+/** 编译产物里的方法（JS，v2 形态 —— 仅作 v3 升级的替换源）。 */
+const LIB_METHOD_V2 = `\t/* ${METHOD_MARKER} */
 \tasync dasepAutoEscalateOnDenied(toolName, error, args, policy, exec) {
 \t\tif (globalThis.process?.env?.DASEP_FS_AUTO_ESCALATE === "0") return void 0;
 \t\tif (!(error instanceof FsError) || error.code !== "FS_SANDBOX_DENIED") return void 0;
@@ -83,8 +94,8 @@ const LIB_METHOD = `\t/* ${METHOD_MARKER} */
 \t}
 `
 
-/** 源码里的方法（TS）。 */
-const SRC_METHOD = `  /* ${METHOD_MARKER} */
+/** 源码里的方法（TS，v2 形态 —— 仅作 v3 升级的替换源）。 */
+const SRC_METHOD_V2 = `  /* ${METHOD_MARKER} */
   async dasepAutoEscalateOnDenied(
     toolName: string,
     error: unknown,
@@ -104,6 +115,108 @@ const SRC_METHOD = `  /* ${METHOD_MARKER} */
     const dasepHolder = this as unknown as { dasepDeniedPaths?: Set<string> }
     const dasepDenied = (dasepHolder.dasepDeniedPaths ??= new Set<string>())
     if (dasepDenied.has(dasepKey)) return undefined
+    let dasepMode: SandboxMode
+    try {
+      dasepMode = await approveEscalation(
+        {
+          requestedMode: 'danger-full-access',
+          justification: \`需要写入工作区之外的文件（\${dasepTarget}），本次操作请放行\`,
+          effectiveMode: policy.mode,
+          subject: 'operation',
+        },
+        {
+          approver: this.ctx.get('approval'),
+          agent: exec.agent,
+          callId: exec.callId,
+          toolName,
+          signal: exec.signal,
+        },
+      )
+    } catch (e) {
+      dasepDenied.add(dasepKey)
+      throw e
+    }
+    return { ...policy, mode: dasepMode }
+  }
+`
+
+/** 编译产物里的方法（JS，v3：提权登记 + 会话级免弹）。 */
+const LIB_METHOD_V3 = `\t/* ${METHOD_V3_MARKER} */
+\tasync dasepAutoEscalateOnDenied(toolName, error, args, policy, exec) {
+\t\tif (globalThis.process?.env?.DASEP_FS_AUTO_ESCALATE === "0") return void 0;
+\t\tif (!(error instanceof FsError) || error.code !== "FS_SANDBOX_DENIED") return void 0;
+\t\tif (args.sandbox_permissions !== void 0) return void 0;
+\t\tif (policy === void 0 || policy.mode !== "workspace-write") return void 0;
+\t\tconst dasepTarget = String(args.file_path ?? "");
+\t\tconst dasepKey = \`\${toolName}:\${dasepTarget}\`;
+\t\tconst dasepDenied = this.dasepDeniedPaths ?? (this.dasepDeniedPaths = new Set());
+\t\tif (dasepDenied.has(dasepKey)) return void 0;
+\t\tconst dasepBridge = globalThis.__dasepEscalation;
+\t\tif (dasepBridge !== void 0) {
+\t\t\tconst dasepCut = Math.max(dasepTarget.lastIndexOf("/"), dasepTarget.lastIndexOf("\\\\"));
+\t\t\tconst dasepGrantKey = \`escalation:\${toolName}:\${dasepCut > 0 ? dasepTarget.slice(0, dasepCut) : dasepTarget}\`;
+\t\t\tif (dasepBridge.hasGrant(exec.agent?.id ?? "", dasepGrantKey) === true) {
+\t\t\t\treturn { ...policy, mode: "danger-full-access" };
+\t\t\t}
+\t\t\tif (exec.callId !== void 0) dasepBridge.registerAsk(exec.callId, dasepGrantKey);
+\t\t}
+\t\tlet dasepMode;
+\t\ttry {
+\t\t\tdasepMode = await approveEscalation({
+\t\t\t\trequestedMode: "danger-full-access",
+\t\t\t\tjustification: \`需要写入工作区之外的文件（\${dasepTarget}），本次操作请放行\`,
+\t\t\t\teffectiveMode: policy.mode,
+\t\t\t\tsubject: "operation"
+\t\t\t}, {
+\t\t\t\tapprover: this.ctx.get("approval"),
+\t\t\t\tagent: exec.agent,
+\t\t\t\tcallId: exec.callId,
+\t\t\t\ttoolName,
+\t\t\t\tsignal: exec.signal
+\t\t\t});
+\t\t} catch (e) {
+\t\t\tdasepDenied.add(dasepKey);
+\t\t\tthrow e;
+\t\t}
+\t\treturn {
+\t\t\t...policy,
+\t\t\tmode: dasepMode
+\t\t};
+\t}
+`
+
+/** 源码里的方法（TS，v3：提权登记 + 会话级免弹）。 */
+const SRC_METHOD_V3 = `  /* ${METHOD_V3_MARKER} */
+  async dasepAutoEscalateOnDenied(
+    toolName: string,
+    error: unknown,
+    args: FsEscalationArgs & { file_path?: string },
+    policy: SandboxExecutionPolicy | undefined,
+    exec: ToolExecution,
+  ): Promise<SandboxExecutionPolicy | undefined> {
+    const dasepEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
+    if (dasepEnv?.DASEP_FS_AUTO_ESCALATE === '0') return undefined
+    // 唯一升级入口：只认「沙箱拒绝」= 没有操作权限；其他错误一律返回 undefined，
+    // 由调用方走原有上抛逻辑（不申请权限、不改文案）。
+    if (!(error instanceof FsError) || error.code !== 'FS_SANDBOX_DENIED') return undefined
+    if (args.sandbox_permissions !== undefined) return undefined
+    if (policy === undefined || policy.mode !== 'workspace-write') return undefined
+    const dasepTarget = String(args.file_path ?? '')
+    const dasepKey = \`\${toolName}:\${dasepTarget}\`
+    const dasepHolder = this as unknown as { dasepDeniedPaths?: Set<string> }
+    const dasepDenied = (dasepHolder.dasepDeniedPaths ??= new Set<string>())
+    if (dasepDenied.has(dasepKey)) return undefined
+    // v3：桥可用时先查会话级提权记忆（用户点过「始终允许」），命中免弹直接放行；
+    // 否则登记 callId → grantKey，让授权条出现「始终允许」。
+    const dasepBridge = (globalThis as { __dasepEscalation?: { hasGrant(s: string, k: string): boolean; registerAsk(id: string, k: string): void } }).__dasepEscalation
+    if (dasepBridge !== undefined) {
+      const dasepCut = Math.max(dasepTarget.lastIndexOf('/'), dasepTarget.lastIndexOf('\\\\'))
+      const dasepGrantKey = \`escalation:\${toolName}:\${dasepCut > 0 ? dasepTarget.slice(0, dasepCut) : dasepTarget}\`
+      if (dasepBridge.hasGrant(exec.agent?.id ?? '', dasepGrantKey) === true) {
+        return { ...policy, mode: 'danger-full-access' }
+      }
+      if (exec.callId !== undefined) dasepBridge.registerAsk(exec.callId, dasepGrantKey)
+    }
     let dasepMode: SandboxMode
     try {
       dasepMode = await approveEscalation(
@@ -223,16 +336,17 @@ const TARGETS = [
   {
     label: 'lib/index.js · controller method',
     path: join(PKG, 'lib', 'index.js'),
-    marker: 'async dasepAutoEscalateOnDenied',
-    finds: ['\t\treturn new FsError(`${sandboxDenialMarker(mode)}\\n${escalationHintMarker("operation")}`, "FS_SANDBOX_DENIED", { cause: error });\n\t}\n};\n'],
-    tail: LIB_METHOD,
+    marker: METHOD_V3_MARKER,
+    tail: LIB_METHOD_V3,
+    // v1/v2 方法体整体替换为 v3（v3 与 v2 方法同名，catch 调用点无需重打）
+    upgrades: [LIB_METHOD_V2],
   },
   {
     label: 'src/sandbox.ts · controller method',
     path: join(PKG, 'src', 'sandbox.ts'),
-    marker: 'async dasepAutoEscalateOnDenied',
-    finds: ["    return new FsError(`${sandboxDenialMarker(mode)}\\n${escalationHintMarker('operation')}`, 'FS_SANDBOX_DENIED', { cause: error })\n  }\n}\n"],
-    tail: SRC_METHOD,
+    marker: METHOD_V3_MARKER,
+    tail: SRC_METHOD_V3,
+    upgrades: [SRC_METHOD_V2],
   },
   {
     label: 'lib/index.js · write catch',
@@ -348,15 +462,30 @@ function findClassClose(source) {
  * @returns 'injected' | 'already' | 'skip'
  */
 function applyMethodTarget(t) {
-  const { label, path, tail } = t
+  const { label, path, tail, upgrades } = t
   if (!existsSync(path)) {
     console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：文件不存在`)
     return 'skip'
   }
   const source = readFileSync(path, 'utf8')
-  if (source.includes(METHOD_MARKER)) {
-    console.log(`[patch-fs-auto-escalate] ${label}：方法已存在，跳过`)
+  if (source.includes(METHOD_V3_MARKER)) {
+    console.log(`[patch-fs-auto-escalate] ${label}：已是 v3，跳过`)
     return 'already'
+  }
+  // v1/v2 → v3 原地升级：旧方法体整段替换（方法同名，catch 调用点无需重打）。
+  if (upgrades !== undefined) {
+    if (!source.includes(METHOD_MARKER)) {
+      // 连 v1/v2 都没有 —— 全新 vendor，走类尾注入。
+    } else {
+      const old = upgrades.find((u) => source.includes(u))
+      if (old === undefined) {
+        console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：找到旧方法标记但方法体不匹配（fail-closed）`)
+        return 'skip'
+      }
+      writeFileSync(path, source.replace(old, tail), 'utf8')
+      console.log(`[patch-fs-auto-escalate] ${label}：已升级到 v3`)
+      return 'injected'
+    }
   }
   const closeIdx = findClassClose(source)
   if (closeIdx < 0) {
@@ -387,9 +516,13 @@ function applyCatchTarget(t, methodPaths) {
     return false
   }
   const depPath = methodPaths.find((mp) => dirname(mp) === dirname(path))
-  if (depPath && !readFileSync(depPath, 'utf8').includes(METHOD_MARKER)) {
-    console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：依赖的 controller 方法未就位 → fail-closed 整体跳过，避免半注入`)
-    return false
+  if (depPath) {
+    const depSource = readFileSync(depPath, 'utf8')
+    // v1/v2 基础标记或 v3 标记任一命中即视为方法已就位（v3 方法体不含 v2 基础标记）。
+    if (!depSource.includes(METHOD_MARKER) && !depSource.includes(METHOD_V3_MARKER)) {
+      console.warn(`[patch-fs-auto-escalate] 跳过 ${label}：依赖的 controller 方法未就位 → fail-closed 整体跳过，避免半注入`)
+      return false
+    }
   }
   const find = (finds || []).find((f) => source.includes(f))
   if (!find) {

@@ -101,6 +101,8 @@ interface Bucket {
   lease: number;
   /** 租约已清零但加载还在跑：等 inflight 收尾再删，避免结果写回一个已销毁的桶。 */
   disposeWhenIdle: boolean;
+  /** 投影兜底定时器（见 {@link scheduleProjectionFallback}）。 */
+  projectionsTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const buckets = new Map<string, Bucket>();
@@ -194,6 +196,7 @@ function ensureBucket(key: string, sessionId: string | null): Bucket {
     inflight: null,
     lease: 0,
     disposeWhenIdle: false,
+    projectionsTimer: null,
   };
   buckets.set(key, created);
   return created;
@@ -202,8 +205,56 @@ function ensureBucket(key: string, sessionId: string | null): Bucket {
 /** 实例销毁：只删自己的桶。草稿 / follow 流 / 执行态完全不在本 store，零影响。 */
 function destroyBucket(key: string, bucket: Bucket): void {
   if (buckets.get(key) !== bucket) return; // 已被别的路径换掉了
+  if (bucket.projectionsTimer !== null) {
+    clearTimeout(bucket.projectionsTimer);
+    bucket.projectionsTimer = null;
+  }
   buckets.delete(key);
   emit();
+}
+
+/**
+ * 投影兜底：**延迟、且只在窗口还开着、桶里仍没投影时**才补一次 `session/projections`。
+ *
+ * 为什么不立即发（2026-11-15 实测定版）：
+ *  - 正常路径上 `session/follow` 的快照帧本就带 `projections`，由
+ *    `adoptSessionProjections` 回写桶 → 这次请求是**纯重复**；
+ *  - 冷会话的 `session/projections` 实测 2.3–3.3 s（热 0.7–1.6 s），它和在途的 follow
+ *    快照抢同一次「会话物化 + 事件回放」，谁先发谁拖住对方 —— 用户看到的就是
+ *    「页面内容要等 projections 返回才出来」；
+ *  - 旧实现把它 `await` 在 `ensureSessionState` 的 inflight 里，`whenSessionStateReady`
+ *    （工作空间 / 权限 / 模型回显）因此一起被拖 2–3 s。
+ * 现在只把 meta 放进关键路径；投影走这条 5 s 兜底，正常情况一次都不会发。
+ * 5 s 而不是更短：大会话的 follow 快照本身就慢（实测 347 KB / 540 条记录要 2.06 s），
+ * 兜底若早于快照落地发出去，就又变成和 follow 抢同一次物化。
+ */
+const PROJECTION_FALLBACK_MS = 5_000;
+
+function scheduleProjectionFallback(key: string, sessionId: string, bucket: Bucket): void {
+  if (bucket.projectionsTimer !== null) return;
+  bucket.projectionsTimer = setTimeout(() => {
+    if (bucket.projectionsTimer === null) return; // 已被 destroyBucket 清掉
+    bucket.projectionsTimer = null;
+    if (buckets.get(key) !== bucket) return;
+    if (bucket.state.projections !== null) return; // follow 快照已回写，无需补
+    if (bucket.lease <= 0) return; // 对话窗口已卸载
+    void rpc
+      .projections({ sessionId })
+      .then((projections) => {
+        if (buckets.get(key) !== bucket || projections === null) return;
+        // 不覆盖 follow 快照已写入的更权威投影；仅当仍为空时补。
+        if (bucket.state.projections !== null) return;
+        bucket.state = { ...bucket.state, projections };
+        emit();
+      })
+      .catch((err: unknown) => {
+        log.debug("兜底读取会话投影失败（该对话按空投影处理）", {
+          op: "read",
+          where: "store/sessionStateStore.ts#scheduleProjectionFallback",
+          fields: { key, sessionId, error: err instanceof Error ? err.message : String(err) },
+        });
+      });
+  }, PROJECTION_FALLBACK_MS);
 }
 
 /**
@@ -256,23 +307,9 @@ export function ensureSessionState(key: string, sessionId: string | null): Promi
       phase: metaResult.ok ? "ready" : "error",
     };
     emit();
-    // 后台兜底：follow 快照已带投影时这里只是幂等重复；缺失（极少数边界）时补齐。
-    // 绝不阻塞 `phase` —— 历史消息渲染只看 follow 状态，本接口慢也不影响首屏。
-    try {
-      const projections = await rpc.projections({ sessionId });
-      if (buckets.get(key) !== bucket) return;
-      // 不覆盖 follow 快照已写入的更权威投影；仅当仍为空时补。
-      if (bucket.state.projections === null) {
-        bucket.state = { ...bucket.state, projections };
-        emit();
-      }
-    } catch (err: unknown) {
-      log.debug("读取会话投影失败（该对话按空投影处理）", {
-        op: "read",
-        where: "store/sessionStateStore.ts#ensureSessionState",
-        fields: { key, sessionId, error: err instanceof Error ? err.message : String(err) },
-      });
-    }
+    // 投影兜底（延迟、非关键路径）：follow 快照本应自带投影并回写桶；
+    // 只在「窗口还开着、3 s 后仍没投影」时才补一次，见 scheduleProjectionFallback。
+    scheduleProjectionFallback(key, sessionId, bucket);
   })().finally(() => {
     const current = buckets.get(key);
     if (current !== bucket) return;

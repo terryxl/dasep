@@ -352,3 +352,125 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 ### 10.5 顺带结论
 15:48 那次模型「能用 shell」是**假象**：那是 `opencode-local` provider 自己的 `opencode:bash`，
 不是 DSH 的 `pwsh`；DSH 侧工具清单仍是被 light 档裁剩的 10 个。
+## 11. P0 修复：看门狗停止的可区分/可追溯 + 90 秒误触（2026-11-15 16:10）
+
+用户明确「只修复 P0」，本节只记录这两条；P1（首字节与静默分流、429 明确提示）、P2（兜底文案带诊断字段）未做。
+
+### 11.1 现场复核（同一份会话记录，不是推测）
+
+解 `session-e416b1f7` 的 zstd：turn 4 从 15:48:06 起，最后一条进展帧是 **15:50:48 的 `approval/decided`**，
+下一条事件就是 **15:52:22 `turn/end {"reason":{"kind":"aborted","reason":{"kind":"user"}}}`**。
+
+- 差额 94 秒 ≈ 90 秒阈值 + 5 秒巡检粒度 → 是看门狗触发，不是用户点停止。
+- 期间模型跑的全是 `opencode:bash`（15:48:16～15:50:48 六次 `approval/asked|decided`），
+  这类 provider 自带工具**不产生 DSH 的 `tool/call`/`tool/result` 帧** → `pendingTools=0` → 走 90 秒档。
+  最后一条被批准的命令是仓库级 `Get-ChildItem -Recurse`（扫 `E:\Project\dasep` 全量 ts/js/json），
+  执行时间本就可能超过 90 秒 → **误触**。
+- 落盘记录与「用户手停」**完全同形**：`turn/end` 只有 `aborted/user`，没有任何「看门狗」标记。
+
+### 11.2 根因一：前端 warn 从来不落 host 日志（系统性盲区）
+
+`~/.dasep/logs/<日期>/app.log` 里 `dasep-ui.chat-session` **今天 0 行**（昨天 21 行），
+`idle-timeout` / `长时间无任何链路活动` 全历史 **0 条**，只能靠用户 Console 截图。
+
+根因在 `dasep-common/src/log/default.ts`：`getDefaultLogger()` 早期实现是**立即解析**——
+业务模块普遍写模块顶层 `const log = getDefaultLogger('dasep-ui.chat-session')`，这在 import 求值时就跑，
+**早于** `main.tsx` 的 `initDesktopLogging()`，于是拿到 `consoleFallback` 对象并被模块永久持有；
+之后即便绑定了 RPC sink，该模块的日志也永远只进 DevTools。
+
+修法：`getDefaultLogger` 改为返回**惰性 logger**（`makeLazyLogger`），每次写日志时才解析 `root`，
+`child()` 同样惰性（模块顶层 `.child()` 也不会错过绑定）。绑定前写 console，绑定后自动落盘，调用方零改动。
+
+### 11.3 根因二：判据缺「上游仍活着」的正信号
+
+`pendingToolsRef` 只由 DSH 的 `tool/call`/`tool/result` 维护；`PROGRESS_EVENT_TYPES` 里审批只有
+`approval/policy`，`approval/asked` / `approval/decided` **不在白名单** → provider 工具运行期既不算工具、也不算进展。
+
+修法（三档阈值 + 白名单补两帧）：
+
+| 场景 | 判据 | 阈值 |
+| --- | --- | --- |
+| 纯静默（无工具、无 provider 工具） | 原样 | `TURN_IDLE_TIMEOUT_MS = 90s` |
+| DSH 工具在跑（`pendingTools > 0`） | 原样 | `TURN_TOOL_IDLE_TIMEOUT_MS = 15min` |
+| 本轮出现过 provider 自带工具 | 审批事件里 `toolName` 含 `:`（如 `opencode:bash`）→ `providerToolAtRef` | `TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS = 5min` |
+
+`approval/asked`、`approval/decided` 同时并入 `PROGRESS_EVENT_TYPES`（审批是模型在推进，本就该续命）；
+`providerToolAtRef` 在 `turn/end`、新一轮 `user/message`、`clearViewState` 三处归零。
+
+### 11.4 可区分性：三条落地
+
+1. **落盘留痕**：看门狗触发时显式走一次 `dasep/log/write` RPC（`op:"idle-timeout"`,
+   `fields:{sessionId, silentMs, timeout, pendingTools, providerTool, streaming}`），
+   即使 logger 时序再出问题也有落盘证据；`app.log` 可直接按 `idle-timeout` 检索。
+2. **文案自带标识**：中断原因改成「…已由「静默看门狗」自动停止，非手动停止」，
+   刷新/切会话回来（`abortReasonStore`）仍能看到，与 `reply-stopped` 区分开。
+3. **DSH 记录层面无法改**：`session/cancel` 的 RPC 契约只有 `{ sessionId }`（`DshCancelRequest`），
+   没有 reason 字段；要写进 `turn/end` 必须改 vendor 内核语义，本轮不做，故以「落盘 + 文案」替代。
+
+### 11.5 验证
+
+- `npx tsc -p tsconfig.check.json --noEmit`（dasep-component）exit 0。
+- `npx tsc -p tsconfig.json --noEmit`（dasep-common）exit 0；`tsc -p tsconfig.json` 重建 dist（vite alias 指向 `dist/ui`）。
+- 惰性 logger 实跑：先 `getDefaultLogger('dasep-ui.chat-session')` 再 `initDefaultLogger(sink)`，
+  调用早绑定的 logger 两条（含 `.child()`）全部落到 sink —— 落盘条数=2。
+- 未覆盖：本轮改动需**页面重载**（vite dev 读 `dasep-common/dist`），且阈值分档要等一次真实
+  provider 工具长任务才能观察，暂无跑过的实例。
+---
+
+## 12. `session/projections` 拖住首屏（2026-11-15 17:0x）
+
+### 12.1 用户口径
+
+「`http://localhost:1420/api/session/projections` 还是一次最慢的请求，页面内容要等它返回才出来，
+阻塞页面加载」。上一轮已经把它从 `ensureSessionState` 的 `inflight` 里摘掉（延迟兜底），
+但现象未消 —— 说明还有一层。
+
+### 12.2 实测（`%TEMP%\proj-multi.cjs` / `block-probe.cjs` / `cold-probe.cjs` / `serial-probe.cjs`）
+
+同一 token，经 `/connect?token=…&interactions=answer` 取 Cookie 后直连 1420：
+
+| 会话 | 体积 | projections 冷 | projections 热 | follow 快照冷 |
+|---|---|---|---|---|
+| `session-e416b1f7`（已在内存） | — | 64 ms | 16 ms | 16–70 ms |
+| `session-d10729e0` | 126 KB | **2,352 ms** | 715 ms | — |
+| `session-48cc84ad` | 30 KB | **3,254 ms** | 703 ms | — |
+| `session-7260d921` | — | 2,320 ms | 1,646 ms | — |
+| `session-a218b81b` | 145 KB | 2,436 ms | — | 1,088 ms（319 条记录） |
+| `session-c266dddd` | 347 KB | 708 ms（follow 之后） | — | 2,062 ms（540 条记录） |
+
+结论：
+1. **冷态 `session/projections` 是进会话路径上最慢的那一发**（2.3–3.3 s），远慢于 follow 快照
+   （0.02–2.06 s），且它返回的内容（投影基线）**follow 快照帧本来就自带**
+   （`hasProjections=yes`，由 `adoptSessionProjections` 回写桶）→ 纯重复。
+2. follow 快照的耗时随会话体积/记录数线性增长（145 KB→1.09 s，347 KB→2.06 s），
+   而 projections 冷态基本恒定在 2.3 s 量级 —— 它花的是「把整个会话物化一次」的钱。
+3. 两者同会话并发时（`serial-probe` A 组：先发 projections，60 ms 后开 follow），follow 1,088 ms、
+   projections 2,436 ms，页面实际等的是这条更长的一次。
+
+### 12.3 改法
+
+`dasep-component/src/chat-view/store/sessionStateStore.ts`：
+
+- `Bucket` 增 `projectionsTimer`（`destroyBucket` 里 `clearTimeout`）。
+- `ensureSessionState` 里**不再发** `session/projections`（既不 `await` 也不在后台立即发），
+  关键路径只剩 `sessionMeta/get` → `phase: ready`；`whenSessionStateReady`
+  （工作空间 / 权限 / 模型回显 / 标题）因此立刻可读，不再跟着投影一起等 2–3 s。
+- 新增 `scheduleProjectionFallback(key, sessionId, bucket)`：**5 s 后**才检查
+  「窗口还有租约 && 桶里仍 `projections === null`」，条件成立才补一次投影（正常路径一次都不发）。
+  取 5 s 而不是 3 s：347 KB 会话的 follow 快照自己就要 2.06 s，兜底早于快照落地就会再和
+  follow 抢同一次会话物化。
+- 保留 `refreshSessionProjections`（提交后回填排队项）与 `refreshQueuedFromServer`
+  （桶里已有投影时零请求返回）。
+
+### 12.4 验证
+
+- `npx tsc -p tsconfig.check.json --noEmit`（dasep-component）exit 0。
+- 探针侧证据见 12.2；**页面侧待验证**：改动需页面重载（vite dev 直读源码，HMR 一般够用，
+  但保守起见 `Ctrl+R` 一次），重载后 DevTools Network 里打开一个冷会话应只剩
+  `sessionMeta/get` + follow 的 mux 帧，`session/projections` 不再出现（除非 5 s 后仍无投影）。
+
+### 12.5 仍未解决（如实记录）
+
+- 首屏的**下限**仍是会话物化本身：347 KB / 540 条记录的 follow 快照 2.06 s。本轮只删掉了
+  重复的那一发（省 0.7–3.3 s），没有降低物化成本。要再往下压需要 DSH 侧增量快照或分页快照，属于内核改动。
+- `dasep-skill-pack-index.ts` 的模块技能合并、P0 两条、骨架屏 800 ms 宽限，端到端都还没在页面上复核。
