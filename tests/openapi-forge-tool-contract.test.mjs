@@ -45,6 +45,16 @@ describe('openapi-forge 工具输出契约（对齐 DSH ToolDefinition）', () =
     assert.match(blocks[0].text, /"route": "unknown"/)
   })
 
+  it('业务失败（ok=false）在正文里显式标注，不被框架的「执行成功！」掩盖', () => {
+    const blocks = textOutput().render({}, { ok: false, error: '录制脚本缺失' })
+    assert.equal(blocks[0].type, 'text')
+    assert.match(blocks[0].text, /业务失败/)
+    assert.match(blocks[0].text, /"ok": false/)
+    // 成功结果不加噪声
+    const ok = textOutput().render({}, { ok: true, route: 'reverse' })
+    assert.doesNotMatch(ok[0].text, /业务失败/)
+  })
+
   it('契约生产 6 工具 + 连接器管理 / op 工具统一走 textOutput()，不另写 string schema', () => {
     for (const rel of [
       'dasep-modules/dasep-business/backend/src/openapi-forge/index.ts',

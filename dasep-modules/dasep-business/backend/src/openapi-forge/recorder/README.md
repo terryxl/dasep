@@ -1,7 +1,13 @@
 # openapi-forge 录制 sidecar
 
 Headful Chromium + 旁观抓包，产出语料（NDJSON）。node 侧由 `../session.ts` 按需 spawn，
-一任务一进程，进程退出即回收。
+**长驻**直到 `record_stop` / stdin 关闭才回收（浏览器要一直开着等用户登录）。
+
+## 资源位置（安装/排障看这里）
+
+- 真源：`dasep-modules/dasep-business/backend/src/openapi-forge/recorder/`，随模块源码树分发（与 `skills/*/SKILL.md` 同形态），**不是 tsc 产物**。
+- `backend/dist/openapi-forge/recorder/` 是构建脚本 `scripts/build-module-backends.mjs` 同步的副本，供「只装产物」的形态使用。
+- node 侧 `session.ts#recorderCandidates()` 依次找：`DASEP_OPENAPI_FORGE_RECORDER_DIR` → JS 同级 `recorder/` → `../../src/openapi-forge/recorder`。改目录布局时改这里，别改工具调用方。
 
 ## 协议
 
@@ -35,7 +41,9 @@ python -m playwright install chromium       # 仅兜底，约 118MB
 `health` 会回报 `nativeBrowser`（探测到的 Chrome/Edge 路径）与 `profileDir`，node 侧据此决定走哪条路径。
 
 **为什么优先复用系统浏览器**：① Windows 预装 Edge，等于零前置；② 企业 SSO / 客户端证书 / 密码管理器都在原生浏览器里，换干净 chromium 会让用户重登一遍、且容易被风控识别成未知浏览器；③ 抓的是用户日常浏览器的真实请求，更接近"这系统实际怎么被调用"。
-代价：浏览器版本由系统决定（我们不背版本债）；profile 目录（`~/.dasep/openapi-forge/browser-profile`）持久化登录态，本身就是敏感数据。
+代价：浏览器版本由系统决定（我们不背版本债）。**profile 默认不持久化**：`getForgeConfig().keepLogin=false` 时每次用临时目录、停止即删（不替用户存登录态）；用户在「设置 · 契约生成」打开「保留登录态」后才用 `~/.dasep/openapi-forge/browser-profile`，那份本身就是敏感数据。
+
+⚠️ `pip install playwright` 是**硬依赖**：`health` 回报 `playwright=false` 时 node 侧直接拒绝开始录制（哪怕系统里有 Chrome/Edge）——因为连接 CDP 也要用这个包。只需装 Python 包，不必执行 118MB 的 `install chromium`。
 
 解释器解析顺序（node 侧 `resolvePython`）：`DASEP_OPENAPI_FORGE_PYTHON` → `recorder/.venv` → `python3` / `python` / `py`，
 逐个用 `--version` 真跑一次确认，不是靠 `existsSync`。

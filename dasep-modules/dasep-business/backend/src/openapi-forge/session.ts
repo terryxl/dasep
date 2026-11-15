@@ -4,8 +4,13 @@
  * 形态对齐 `tools/office/llm.ts`：模块级状态 + 由 host 桥/工具驱动；
  * 不把进程句柄散在 `host/` 里 —— host 只负责装配、审计与 ctx.tools。
  *
- * ★ sidecar 放在 `tools/openapi-forge/recorder/`（本插件自包含），不是模块 backend。
- *   若录制链继续膨胀（多浏览器内核 / 多协议），应整体迁到模块 backend（见文档 §18.6）。
+ * ★ sidecar（recorder/main.py）是**随模块源码分发的静态资源**，不是 TS 编译产物：
+ *   真源 `dasep-modules/dasep-business/backend/src/openapi-forge/recorder/`，
+ *   与 `dasep-modules/<module>/skills/<skill>/SKILL.md` 同形态 —— 整个 dasep-modules 源码树随程序安装分发。
+ *   `backend/dist/` 只是 tsc 输出且被 .gitignore，里面永远不会有 .py；运行时加载的又是 dist，
+ *   所以必须能从 dist 反查回 src（见 recorderDir 的候选解析），不能按 import.meta.url 同级找。
+ *   构建脚本同时把静态资源复制进 dist，兼容「只分发产物」的安装形态。
+ *   若录制链继续膨胀（多浏览器内核 / 多协议），应整体迁到独立 helper（见 recorder/README.md）。
  *
  * ★ 进程是**长驻**的：浏览器要在用户操作期间一直开着，`record_stop` 才回收。
  *   与 video-hub「一任务一进程」不同，因为录制天然是交互式的。
@@ -62,8 +67,32 @@ export function lastSidecarError(): string {
   return lastError
 }
 
+/**
+ * 部署可覆盖：安装包把录制组件放到别处时，用环境变量直接指到含 main.py 的目录。
+ * 与模块根 `DASEP_MODULES_ROOT` 不冲突 —— 那个只改模块树位置，dist 反查仍生效。
+ */
+const RECORDER_DIR_ENV = 'DASEP_OPENAPI_FORGE_RECORDER_DIR'
+
+/**
+ * 候选目录（按优先级）：
+ *  1. 显式环境变量（自定义部署 / 排查时用）；
+ *  2. JS 同级 `recorder/` —— 源码直跑，或构建脚本已把资源复制进 dist 的形态；
+ *  3. `../../src/openapi-forge/recorder` —— 运行时加载 backend/dist 时反查源码真源
+ *     （dist/openapi-forge → dist → backend → src/openapi-forge/recorder）。
+ *
+ * 这里**不假定 .py 在 dist 下**：tsc 不产出 python，dist 又是被忽略的构建产物。
+ * 导出供回归守卫直接验证「安装形态下能否定位到 main.py」，纯函数、零副作用。
+ */
+export function recorderCandidates(): string[] {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const raw = [process.env[RECORDER_DIR_ENV], join(here, 'recorder'), join(here, '..', '..', 'src', 'openapi-forge', 'recorder')]
+  return [...new Set(raw.filter((p): p is string => typeof p === 'string' && p.length > 0).map((p) => resolve(p)))]
+}
+
+/** 返回真正含 main.py 的目录；一个都没有时返回首候选（供错误信息列出查找路径）。 */
 function recorderDir(): string {
-  return join(dirname(fileURLToPath(import.meta.url)), 'recorder')
+  const dirs = recorderCandidates()
+  return dirs.find((d) => existsSync(join(d, 'main.py'))) ?? dirs[0] ?? join(dirname(fileURLToPath(import.meta.url)), 'recorder')
 }
 
 /**
@@ -238,7 +267,14 @@ export async function startRecording(input: {
 
   const mainPy = join(recorderDir(), 'main.py')
   if (!existsSync(mainPy)) {
-    return { ok: false, error: `录制脚本缺失：${mainPy}` }
+    const searched = recorderCandidates().join(' | ')
+    return {
+      ok: false,
+      error:
+        `录制脚本缺失：${mainPy}。已查找：${searched}。` +
+        `录制组件属于模块源码资源（backend/src/openapi-forge/recorder），请确认安装包含完整 dasep-modules 目录；` +
+        `自定义部署可用 ${RECORDER_DIR_ENV} 指向含 main.py 的目录。`,
+    }
   }
 
   const corpusDir = resolve(input.corpusDir)
@@ -272,12 +308,17 @@ export async function startRecording(input: {
     await dispose(s)
     return { ok: false, error: `录制组件启动失败：${health.error?.message ?? '未知原因'}` }
   }
-  const h = health.value as { playwright?: boolean; python?: string }
+  const h = health.value as { playwright?: boolean; python?: string; nativeBrowser?: string }
   if (!h.playwright) {
     await dispose(s)
+    const browsers = h.nativeBrowser
+      ? `已检测到系统浏览器 ${h.nativeBrowser}，只需装 Python 包，无需下载 118MB 的 chromium`
+      : '系统里也没有 Chrome/Edge，装完包还需 `python -m playwright install chromium`'
     return {
       ok: false,
-      error: 'python 环境缺少 playwright：请执行 `pip install playwright` 与 `python -m playwright install chromium`',
+      error:
+        `python 环境缺少 playwright：请在所用解释器执行 \`pip install playwright\`（${browsers}）。` +
+        `也可用 ${'DASEP_OPENAPI_FORGE_PYTHON'} 指向已装好依赖的 venv 解释器。`,
     }
   }
 

@@ -69,12 +69,15 @@ export const FORGE_LONG_TIMEOUT_MS = 30 * 60 * 1000
 export function textOutput(): ForgeToolOutput {
   return {
     schema: { type: 'object', additionalProperties: true },
-    render: (_args, value) => [
-      {
-        type: 'text',
-        text: typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? String(value)),
-      },
-    ],
+    render: (_args, value) => {
+      const body = typeof value === 'string' ? value : (JSON.stringify(value, null, 2) ?? String(value))
+      // execute 返回 {ok:false, error} 属于「业务失败」，但 DSH 仍走成功分支、先塞一条
+      // 「执行成功！」，用户/模型容易误判（2026-11-15 录制失败就显示成执行成功）。
+      // 框架层不认业务码，只能在正文里显式标注，保证「录制失败」一眼可见。
+      const failed =
+        typeof value === 'object' && value !== null && (value as { ok?: unknown }).ok === false
+      return [{ type: 'text', text: failed ? `⚠️ 业务失败（ok=false）：\n${body}` : body }]
+    },
   }
 }
 

@@ -6,9 +6,35 @@
 //
 // 编译命令统一走 `tsc -p tsconfig.json`（与各模块 backend/package.json 的 build 脚本一致）；
 // 无 backend 块 / 非 nodejs 运行时 / 无 tsconfig 的模块自动跳过。
-import { readdirSync, existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, existsSync, readFileSync, mkdirSync, copyFileSync } from "node:fs";
+import { resolve, join, extname } from "node:path";
 import { spawnSync } from "node:child_process";
+
+// 模块 backend 的「非 TS 静态资源」：tsc 只产出 .js/.d.ts，sidecar（python）、说明文档、
+// 配置模板等不会被编译。真源在 backend/src，必须同步一份到 backend/dist：
+//  ① 运行时加载的是 dist（dasep-module-backend.ts），按 dist 同级找资源才稳；
+//  ② 安装包可能只分发产物目录，不带 src —— 这份副本保证内置技能代码不丢。
+// 只同步白名单文件，跳过 .venv / __pycache__ / node_modules（避免把虚拟环境拷进产物）。
+const STATIC_ASSET_EXT = new Set([".py", ".md", ".json", ".yaml", ".yml", ".txt"]);
+const SKIP_DIRS = new Set(["node_modules", ".venv", "__pycache__"]);
+
+function copyStaticAssets(srcDir, outDir) {
+  if (!existsSync(srcDir)) return 0;
+  let copied = 0;
+  for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+    const from = join(srcDir, entry.name);
+    const to = join(outDir, entry.name);
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      copied += copyStaticAssets(from, to);
+    } else if (entry.isFile() && STATIC_ASSET_EXT.has(extname(entry.name).toLowerCase())) {
+      mkdirSync(outDir, { recursive: true });
+      copyFileSync(from, to);
+      copied += 1;
+    }
+  }
+  return copied;
+}
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const modulesDir = resolve(repoRoot, "dasep-modules");
@@ -54,6 +80,12 @@ for (const moduleId of readdirSync(modulesDir)) {
   if (r.status !== 0) {
     console.error(`[build-module-backends] ${moduleId}/backend 构建失败（exit ${r.status}）`);
     process.exit(r.status ?? 1);
+  }
+  // tsc 之后再同步静态资源：先编译再拷贝，避免 tsc 若清空 outDir 把资源带走。
+  const outDir = resolve(modulesDir, moduleId, info.dist);
+  const assets = copyStaticAssets(resolve(backendDir, "src"), outDir);
+  if (assets > 0) {
+    console.log(`[build-module-backends] ${moduleId}/backend 静态资源 ${assets} 个已同步到 ${info.dist}`);
   }
   // 校验产物与 manifest 声明一致，避免「编译成功但入口对不上 → 宿主静默跳过」。
   const entryPath = resolve(modulesDir, moduleId, info.dist, info.entryFile);
