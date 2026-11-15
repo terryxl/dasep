@@ -7,7 +7,7 @@
  * 领域类型（EmployeeDetail / TeamDetail）来自 @dasep-ai/common/digital-employee（共享契约层）。
  */
 import { useMemo } from 'react'
-import { type EmployeeDetail, type EmployeeSession, type TeamDetail, type RosterProjection } from '@domain/index'
+import { type EmployeeDetail, type EmployeeSession, type PurgePreview, type TeamDetail, type RosterProjection } from '@domain/index'
 import { createDshRpc, type ImBindingWire, type DshPromptContentPart, type MessageModelRequest } from '@dasep-ai/common'
 import type { ChainEntry, MockUiDefinition } from '@dasep-ai/component'
 
@@ -167,6 +167,10 @@ export const EMPLOYEE_METHODS = {
   // S23 群聊构建器：员工创建/编辑（upsert 服务端二次校验）/删除
   employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
   employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
+  /** 删除前影响预览（只读）：弹框逐项列出会删的会话/目录/文件与保留项。 */
+  employeeRemovePreview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/removePreview`,
+  teamRemovePreview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemovePreview`,
+  taskRemovePreview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRemovePreview`,
   teamUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamUpsert`,
   teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
   teamAddMember: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamAddMember`,
@@ -932,6 +936,9 @@ export function useEmployeeRpc() {
         avatar?: string | null
       }) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeUpsert, { args: input }),
       employeeRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.employeeRemove, { args: { id } }),
+      /** 删除前影响预览（只读）：会话条数、工作空间目录、会保留的东西。 */
+      employeeRemovePreview: (id: string) =>
+        rpc.call<PurgePreview>(EMPLOYEE_METHODS.employeeRemovePreview, { args: { id } }),
       teamUpsert: (input: {
         id?: string
         name: string
@@ -948,6 +955,9 @@ export function useEmployeeRpc() {
       }) =>
         rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamUpsert, { args: input }),
       teamRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.teamRemove, { args: { id } }),
+      /** 删群前影响预览（只读）：成员/消息/任务/会议/群工作空间目录。 */
+      teamRemovePreview: (id: string) =>
+        rpc.call<PurgePreview>(EMPLOYEE_METHODS.teamRemovePreview, { args: { id } }),
       teamAddMember: (teamId: string, member: { memberType: 'employee' | 'human'; employeeId?: string; userId?: string; teamRole?: string }) =>
         rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamAddMember, { args: { teamId, member } }),
       teamRemoveMember: (teamId: string, memberType: 'employee' | 'human', refId: string) =>
@@ -986,6 +996,9 @@ export function useEmployeeRpc() {
       taskComplete: (id: string, expectedRevision: number) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskComplete, { args: { id, expectedRevision } }),
       taskRemove: (id: string) => rpc.call<{ removed: boolean }>(EMPLOYEE_METHODS.taskRemove, { args: { id } }),
+      /** 删任务前影响预览（只读）：任务会话、tasks/ 产物目录、依赖阻断。 */
+      taskRemovePreview: (id: string) =>
+        rpc.call<PurgePreview>(EMPLOYEE_METHODS.taskRemovePreview, { args: { id } }),
       /** 待验收列表（超时自动通过的兜底在后端 tick，前端只管展示）。 */
       taskPendingReview: () => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingReview, { args: {} }),
       /** 验收：accept=通过并结算；reject 必须带 note（员工只看得见这句话）。 */

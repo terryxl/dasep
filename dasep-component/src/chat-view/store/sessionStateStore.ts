@@ -125,6 +125,63 @@ export function sessionStateOf(key: string): SessionState {
 /** 稳定读：module 级单例 rpc，避免在组件体内反复建流客户端。 */
 const rpc = createRpcClient();
 
+/**
+ * `sessionMeta/get` 的**跨桶单飞 + 短 TTL**（在挂载期租约之上再套一层）。
+ *
+ * 为什么租约不够：桶按挂载期销毁（切页面 / 切走即删），于是「切走再切回同一会话」会重发
+ * 一次 get；主程序里同一个会话还可能被 `main` 与分屏两个 scope 先后读。get 本身是 SQLite
+ * 单行读（很快），要避免的是同一秒里并发打两三发。
+ *
+ * 缓存口径：
+ * - 只缓存**成功**结果（含「库里没有该行」→ `null`）；失败不入缓存，下次照常重试。
+ * - TTL 必须短：get 的副作用是把 `chat_mode` 喂进 DSH 进程内镜像（宿主工具裁剪依赖它），
+ *   别的窗口改过之后最多让镜像滞留一个 TTL。
+ * - 写库路径（`sessionMeta/set*` → {@link replaceSessionMeta}）会用返回的权威整行
+ *   **顶掉**这里，所以「刚改完马上读」拿到的仍是新值。
+ */
+const META_GET_TTL_MS = 3_000;
+
+interface MetaRead {
+  readonly ok: boolean;
+  readonly row: SessionMetaRow | null;
+  readonly error: unknown;
+}
+
+const metaReads = new Map<string, { at: number; row: SessionMetaRow | null }>();
+const metaReadInflight = new Map<string, Promise<MetaRead>>();
+
+/** 读一行会话元数据（跨桶单飞 + 3s TTL）；永不 reject，失败用 `ok:false` 表达。 */
+function readSessionMeta(sessionId: string): Promise<MetaRead> {
+  const cached = metaReads.get(sessionId);
+  if (cached !== undefined && Date.now() - cached.at < META_GET_TTL_MS) {
+    return Promise.resolve({ ok: true, row: cached.row, error: null });
+  }
+  const existing = metaReadInflight.get(sessionId);
+  if (existing !== undefined) return existing;
+  const request = rpc
+    .getSessionMeta(sessionId)
+    .then((row): MetaRead => {
+      const value = row ?? null;
+      metaReads.set(sessionId, { at: Date.now(), row: value });
+      return { ok: true, row: value, error: null };
+    })
+    .catch((error: unknown): MetaRead => ({ ok: false, row: null, error }))
+    .finally(() => {
+      if (metaReadInflight.get(sessionId) === request) metaReadInflight.delete(sessionId);
+    });
+  metaReadInflight.set(sessionId, request);
+  return request;
+}
+
+/** 丢弃某会话（或全部）的元数据缓存 —— 删除会话、或外部改了库之后用。 */
+export function invalidateSessionMetaCache(sessionId?: string): void {
+  if (sessionId === undefined) {
+    metaReads.clear();
+    return;
+  }
+  metaReads.delete(sessionId);
+}
+
 function ensureBucket(key: string, sessionId: string | null): Bucket {
   const existing = buckets.get(key);
   if (existing !== undefined) {
@@ -173,17 +230,20 @@ export function ensureSessionState(key: string, sessionId: string | null): Promi
   emit();
   const task = (async (): Promise<void> => {
     const [metaResult, projections] = await Promise.all([
-      rpc.getSessionMeta(sessionId).then(
-        (row) => ({ ok: true as const, row: row ?? null }),
-        (err: unknown) => {
+      readSessionMeta(sessionId).then((result) => {
+        if (!result.ok) {
           log.warn("读取会话元数据失败（该对话保持原显示，不按「库里没值」处理）", {
             op: "read",
             where: "store/sessionStateStore.ts#ensureSessionState",
-            fields: { key, sessionId, error: err instanceof Error ? err.message : String(err) },
+            fields: {
+              key,
+              sessionId,
+              error: result.error instanceof Error ? result.error.message : String(result.error),
+            },
           });
-          return { ok: false as const, row: null };
-        },
-      ),
+        }
+        return { ok: result.ok, row: result.row };
+      }),
       rpc.projections({ sessionId }).catch((err: unknown) => {
         log.debug("读取会话投影失败（该对话按空投影处理）", {
           op: "read",
@@ -300,6 +360,8 @@ export async function refreshSessionProjections(key: string, sessionId: string):
  * `sessionMeta/set*` 系列都返回完整 `SessionMetaRow`，这是最不容易漂移的同步方式。
  */
 export function replaceSessionMeta(key: string, row: SessionMetaRow): void {
+  // 用权威整行顶掉 `sessionMeta/get` 的缓存：TTL 内再读不必回库，也不会读到改之前的旧行。
+  metaReads.set(row.session_id, { at: Date.now(), row });
   const bucket = buckets.get(key);
   if (bucket === undefined) return;
   bucket.state = { ...bucket.state, meta: row, pending: EMPTY_PENDING, metaOk: true, phase: "ready" };

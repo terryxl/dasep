@@ -93,6 +93,11 @@ test('TC-230 删群：群列表移除、聊天记录与 team 维度镜像清零'
   expect(beforeChats[0]?.n, '前置没写成：群里没有消息行').toBeGreaterThan(0)
 
   // ① 删群：群列表不再有它
+  // 2026-11-14：先记下团队工作空间目录（删库后 workspace_path 读不到），删完断言整棵被清掉。
+  const teamWs = queryDb<{ workspace_path: string | null }>(
+    'select workspace_path from dasep_team where id = ?',
+    [team.id],
+  )[0]?.workspace_path ?? ''
   await rpc(request, 'teamRemove', { id: team.id })
   const teams = await rpc<TeamWire[]>(request, 'teamList', {})
   expect(teams.map((t) => t.id), '删群后群仍在列表里').not.toContain(team.id)
@@ -123,6 +128,18 @@ test('TC-230 删群：群列表移除、聊天记录与 team 维度镜像清零'
     test.info().annotations.push({ type: 'known-gap', description: '本库没有 longconv FTS 表，跳过「检索不再召回」的库层断言' })
   }
 
+  // ⑤ 落盘数据（2026-11-14 级联清理）：团队工作空间整棵删除 + 该群任务会话映射清零
+  if (teamWs !== '') {
+    expect(existsSync(teamWs), `删群后工作空间目录仍在（群聊/任务产物成了孤儿）：${teamWs}`).toBe(false)
+  } else {
+    test.info().annotations.push({ type: 'known-gap', description: '该群 workspace_path 为空，跳过工作空间目录断言' })
+  }
+  const teamSessionsLeft = queryDb<{ n: number }>(
+    "select count(*) as n from dasep_employee_session where chat_kind = 'team' and session_key = ?",
+    [team.id],
+  )
+  expect(teamSessionsLeft[0]?.n, '删群后群维度会话映射残留').toBe(0)
+
   await disposeEmployee(request, emp.id)
 })
 
@@ -133,6 +150,8 @@ test('TC-231 删员工：列表移除、会话不可再开、SELF.md 状态目�
   const opened = await rpc<{ sessionId: string }>(request, 'chatOpen', { employeeId: emp.id })
   expect(opened.sessionId, 'chatOpen 没给 sessionId').toBeTruthy()
   const stateDir = join(homedir(), '.dasep', 'employee', emp.id)
+  // 2026-11-14：单聊工作空间（产物 + 会话 cwd）——删员工必须整棵清掉
+  const employeeWorkspace = join(homedir(), '.dasep', 'workspaces', `employee-${emp.id}`)
 
   // ② 删员工：必须先停用（在职不可删）
   await rpcExpectFail(request, 'remove', { id: emp.id })
@@ -148,6 +167,14 @@ test('TC-231 删员工：列表移除、会话不可再开、SELF.md 状态目�
 
   // ④ SELF.md 状态目录连带清理（removeEmployeeStateDir）
   expect(existsSync(stateDir), `删除后状态目录仍在：${stateDir}`).toBe(false)
+
+  // ④b 落盘数据（2026-11-14 级联清理）：单聊工作空间整棵删除 + 会话映射清零
+  expect(existsSync(employeeWorkspace), `删除后单聊工作空间仍在（聊天产物成了孤儿）：${employeeWorkspace}`).toBe(false)
+  const sessionsLeft = queryDb<{ n: number }>(
+    'select count(*) as n from dasep_employee_session where employee_id = ?',
+    [emp.id],
+  )
+  expect(sessionsLeft[0]?.n, '删除后该员工仍留有会话映射（指向已删员工）').toBe(0)
 
   // ⑤ 幂等：再删一次不报致命错误（实现允许成功返回，但列表仍必须不含它）
   await rpc(request, 'remove', { id: emp.id }).catch(() => undefined)

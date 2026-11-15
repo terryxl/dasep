@@ -239,6 +239,24 @@ function dshApiProxy(): Plugin {
       return false;
     }
     try {
+      // ⚠️ **只能用 `/`，不要改成 `/connect?interactions=answer`**（2026-11-15 回归复盘）：
+      //   `/connect` 下发 v2 operator cookie，对应 `publishPeer()` 建的一个独立 Peer；
+      //   `rpc-host.ts#admitConnection` 对该 Peer 只允许**一条** mux socket
+      //   （`record.ownsSocket` → 第二条升级直接 409）。dev 下所有 `localhost:1420`
+      //   客户端（Tauri 壳 / 浏览器标签 / 刷新前后）都经本代理转发并**共用这一枚 cookie**，
+      //   于是先连上的正常、后连的永远 409，且整页刷新也解不掉（占坑的是别的连接）。
+      //   `/` 下发 v1 浏览器 cookie → `browserPeer`，它不在 `peers` map 里，
+      //   `admitConnection` 直接放行、永不 409 —— 桌面版同源托管走的就是这条路径。
+      //
+      //   另外 `$events/result` 回执走 **HTTP RPC** 并校验 `client.peer !== peer`
+      //   （`gateway/src/index.ts:509`）。若给 mux 单独换 cookie、HTTP 继续用共享 cookie，
+      //   两者分属不同 Peer，waterfall 回执会被拒 → 审批条 / 问询弹层永远不出现。
+      //   所以 **HTTP 与 mux 必须共用同一枚 cookie**。
+      //
+      //   `/connect` 的初衷是让 `$events` 能开（需要 interactions=answer），但当前 profile
+      //   并未装配 `@deepseek-ai/dsh-api-remotes`，`$events` 本来就走 `onUnavailable` 降级。
+      //   真要启用时需**按客户端隔离 cookie**（每个浏览器上下文一个独立 Peer，且该上下文的
+      //   HTTP 与 mux 用同一枚），而不是在代理层全局共用一枚 v2 cookie。
       const res = await fetch(`${parsed.origin}/?token=${encodeURIComponent(parsed.token)}`, {
         redirect: "manual",
       });
@@ -511,6 +529,9 @@ function dshApiProxy(): Plugin {
       server.httpServer?.on("upgrade", (req, socket, head) => {
         if (!req.url || !req.url.startsWith("/api/remote.mux")) return;
         void (async () => {
+          // 复用 `ensureReady` 的同一枚 v1 浏览器 cookie：不能给 mux 单独换 v2 operator
+          // cookie（会让所有 1420 客户端抢同一个 Peer 的 mux 席位 → 409），也不能让它与
+          // HTTP 的 `$events/result` 回执分属不同 Peer（见 exchangeCookie 里的复盘注释）。
           const origin = await ensureReady();
           if (origin === null || cookie === null) {
             socket.destroy();

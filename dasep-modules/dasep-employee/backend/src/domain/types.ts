@@ -1216,3 +1216,34 @@ export interface IPersonalTaskStore {
     /** 删除（员工删除/任务清理；返回是否命中）。 */
     remove(id: string): Promise<boolean>
 }
+
+// ---------------------------------------------------------------------------
+// 删除影响预览（2026-11-14）—— 员工/群删除确认弹框的数据契约。
+//
+// 为什么放共享层：前端 `@domain` 直接引用本文件（纯类型、零 runtime 依赖），
+// 后端 employee-purge 提供实现；弹框据此逐项列出「会删哪些会话/目录/文件、什么会保留」，
+// 避免把判定文案写死在 UI 里与现实脱节。
+// ---------------------------------------------------------------------------
+
+/** 预览里的一个分组（如「聊天会话」「工作空间目录」）。 */
+export interface PurgePreviewGroup {
+    /** 分组标题。 */
+    readonly label: string
+    /** 明细行（计数描述 / 绝对路径 / 名称）。 */
+    readonly items: readonly string[]
+}
+
+/** 删除前的影响预览（只读）。 */
+export interface PurgePreview {
+    readonly kind: 'employee' | 'team' | 'task'
+    readonly id: string
+    readonly name: string
+    /** 头部分句摘要（前端渲染成小标签）。 */
+    readonly highlights: readonly string[]
+    /** 将被删除的内容；空分组不返回。 */
+    readonly removes: readonly PurgePreviewGroup[]
+    /** 明确保留的内容（磁盘真实项目目录、审计流水、别人的东西）。 */
+    readonly keeps: readonly PurgePreviewGroup[]
+    /** 阻断原因（内置员工 / 未停用 / 已不存在）；非空时确认按钮应禁用。 */
+    readonly blockers: readonly string[]
+}

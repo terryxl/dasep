@@ -276,6 +276,7 @@ export { CodeBlock } from './chat-view/components/chat/markdown/CodeBlock'
 export { initModelChain, setModelChainEnabled } from './chat-view/store/modelChainStore.ts'
 export {
   useSessionList,
+  sessionPushState,
   markSessionDeleted,
   markSessionLocallyDeleted,
   markSessionLocallyRestored,

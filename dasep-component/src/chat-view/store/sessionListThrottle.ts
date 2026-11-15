@@ -1,67 +1,65 @@
 /**
- * 会话列表「重复搬运」抑制策略 —— 纯函数、零运行时依赖，便于单测。
+ * `session/list` 重复搬运抑制 —— **只服务「推送通道不可用」的降级路径**。
  *
- * 背景（docs/dasep/task-chat-request-audit.zh.md §4.1）：一次「点开任务对话」到停留 122 秒，
- * `session/list` 被拉 9 次、每次 198 KB，9 次响应除 rpcId 外字节级相同。数据没变却全量重传。
+ * ## 现在的定位（2026-11-14 起）
  *
- * 为什么用「内容感知的递增复用窗口」而不是固定节流：
- *  - 窗口 focus 的原始设计意图是「回到窗口时同步别处新建的会话」，固定节流会让同步变迟钝；
- *  - 但只要「连续几次拉回来的内容都没变」，就说明这段时间是静止的，可以逐步拉长刷新间隔；
- *  - 一旦内容发生变化立即归零，下一次刷新不设任何门槛，活跃期保持最高灵敏度；
- *  - 封顶 20s：长期静止时仍保证最多 20 秒真拉一次，不会无限期看不到别处的新会话。
+ * 正常路径已改为 `$events` 推送（`api-session/added|status|activity|removed`），
+ * `session/list` 只在 `ready`（首连/重连）与写操作后拉一次 —— 那时**没有**反复全量，
+ * 也不允许抑制：事件不回放，`ready` 后那次基线是断线期间变化的唯一补齐机会。
  *
- * 真正彻底的解法是服务端条件请求（304 / delta，见文档 §5 P2），但 `session/list` 属 DSH
- * 供应商侧，本项目铁律不允许改 vendor；这里是自有侧能做到的等价近似。
+ * 但 `$events` 可能拿不到（profile 没装 `@deepseek-ai/dsh-api-remotes`，或该连接未声明
+ * `interactions=answer`，见 `browser-auth.ts:321-325`）。此时 `sessionListStore` 会退化为
+ * 「窗口 focus / 页面可见时补拉一次」，那就回到了抓包里的高频形态（122s 内 9 次、198KB/次）。
+ * 本文件就是那条降级路径的闸门：内容没变 → 按 0/1.5/4/10/20s 递增窗口直接复用，
+ * 内容一变立即归零。
+ *
+ * ⚠️ 禁止把本文件接回正常路径：它会把 `ready` 后必须发的那次基线合并掉。
  */
-import type { SessionListItem } from "../services/types.ts"
+import type { SessionListItem } from '../services/types.ts'
 
-/** 复用窗口阶梯（按「连续未变次数」取，下标 0 留给「刚变化」）。单位 ms。 */
-const REUSE_WINDOW_STEPS_MS: readonly number[] = [0, 1_500, 4_000, 10_000, 20_000]
-
-/** 连续未变次数 → 本次刷新至少应间隔多久；0 = 不抑制。 */
+/** 连续「拉回来和上次一样」时的复用窗口阶梯（ms）。封顶 20s 保证别处新建会话可见。 */
 export function reuseWindowMs(unchangedStreak: number): number {
   if (unchangedStreak <= 0) return 0
-  return REUSE_WINDOW_STEPS_MS[Math.min(unchangedStreak, REUSE_WINDOW_STEPS_MS.length - 1)]
+  if (unchangedStreak === 1) return 1_500
+  if (unchangedStreak === 2) return 4_000
+  if (unchangedStreak === 3) return 10_000
+  return 20_000
 }
 
 /**
- * 会话列表指纹：只取前端真正消费的字段（`SessionListItem` 声明面）。
+ * 会话列表内容指纹 —— 只取**前端消费面**（与 `SessionListItem` 声明一致）。
  *
- * DSH 的 `session/list` 还附带 `projections`（占响应体 60%+，见文档 §4.3 R8），侧栏完全不用；
- * 把它算进指纹会把「投影抖动」误判成数据变化、白拉一轮 198 KB。
+ * 不消费 `projections`：DSH 每次都会带 16 个投影键（占 60.8% 体积），但侧栏的行
+ * （id / 标题 / 时间 / 状态）与它无关；把它算进指纹会让「投影抖动」白白触发重拉。
  */
 export function sessionListFingerprint(items: readonly SessionListItem[]): string {
-  let out = String(items.length)
-  for (const s of items) {
-    out += `|${s.sessionId}:${s.updatedAt}:${s.running ? 1 : 0}:${s.blank ? 1 : 0}:${s.cwd ?? ""}`
-  }
-  return out
+  return items
+    .map((s) => `${s.sessionId}|${s.updatedAt}|${s.cwd ?? ''}|${s.blank ? 1 : 0}|${s.running ? 1 : 0}`)
+    .join('\n')
 }
 
-/** 拿到新结果后更新「连续未变」计数。首次成功只建立基线（记 1），之后相同才累加。 */
-export function nextUnchangedStreak(
-  streak: number,
-  previousFingerprint: string,
-  fingerprint: string,
-): number {
-  if (previousFingerprint === "") return 1
-  if (previousFingerprint !== fingerprint) return 0
-  return Math.min(streak + 1, REUSE_WINDOW_STEPS_MS.length)
+/** 连续未变次数：与上次相同则 +1，否则归零。 */
+export function nextUnchangedStreak(streak: number, previousFingerprint: string, fingerprint: string): number {
+  if (previousFingerprint === '') return 0
+  return previousFingerprint === fingerprint ? streak + 1 : 0
 }
 
-export interface RefreshDecision {
-  /** 写操作后的刷新：必须立即真拉，不受任何抑制。 */
+/**
+ * 是否跳过本次拉取。
+ *
+ * @param opts.force - 写操作后的真值校正，永不跳过。
+ * @param opts.highFrequency - 旧 `aux:false` 的高频路径；那类调用本来就是为刷新 running 状态，
+ *   合并掉会让转圈不更新，所以也不跳过（正常路径已删除这些调用点）。
+ * @param opts.unchangedStreak - 连续未变次数（决定复用窗口）。
+ * @param opts.elapsedMs - 距上次成功拉取的毫秒数（Infinity = 尚无基线）。
+ */
+export function shouldSkipRefresh(opts: {
   force: boolean
-  /** `aux:false` 的高频轮询（3s running 状态 / 回合结束补刷）：自有节流语义，不受本窗口约束。 */
   highFrequency: boolean
   unchangedStreak: number
-  /** 距上次成功拉取的毫秒数；首次（无基线）传 Infinity。 */
   elapsedMs: number
-}
-
-/** 是否复用现有 state、跳过本次网络请求。 */
-export function shouldSkipRefresh(d: RefreshDecision): boolean {
-  if (d.force || d.highFrequency) return false
-  const window = reuseWindowMs(d.unchangedStreak)
-  return window > 0 && d.elapsedMs < window
+}): boolean {
+  if (opts.force || opts.highFrequency) return false
+  if (!Number.isFinite(opts.elapsedMs)) return false
+  return opts.elapsedMs < reuseWindowMs(opts.unchangedStreak)
 }

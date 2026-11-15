@@ -27,7 +27,7 @@
  */
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog, toast } from '@dasep-ai/component'
-import type { EmployeeDetail, TeamDetail, RosterProjection } from '@domain/index'
+import type { EmployeeDetail, PurgePreview, TeamDetail, RosterProjection } from '@domain/index'
 import {
   useEmployeeRpc,
   type EmployeeConversation,
@@ -144,6 +144,14 @@ export default function Employees() {
   const [confirmDelete, setConfirmDelete] = useState<EmployeeDetail | null>(null)
   /** 群聊删除二次确认（成员/聊天历史/任务/会议随 FK 级联清理）。 */
   const [confirmDeleteTeam, setConfirmDeleteTeam] = useState<TeamDetail | null>(null)
+  /**
+   * 删除影响预览（2026-11-14）：打开确认框时向后台要一份「会删什么 / 留什么」的快照，
+   * 在弹框里逐项摊开（会话条数、工作空间绝对路径、群内记忆文件…）。只读，不改任何数据。
+   */
+  const [deletePreview, setDeletePreview] = useState<
+    | { kind: 'employee' | 'team'; id: string; loading: boolean; data: PurgePreview | null; error: string | null }
+    | null
+  >(null)
   /** 群聊成员弹框（加人 / 移出；2026-11-01）。 */
   const [memberTeamFor, setMemberTeamFor] = useState<TeamDetail | null>(null)
   /** S25 IM 绑定弹窗：当前员工（null = 关闭）。 */
@@ -280,6 +288,41 @@ export default function Employees() {
       stop = null
     }
   }, [])
+
+  /**
+   * 删除确认框打开时拉一份「影响预览」（只读 RPC）。
+   *
+   * 为什么要拉：删除不可逆，固定文案说不清「这个群的工作空间在你手配的 D 盘项目目录里，
+   * 磁盘文件其实不会删」这种事。预览与后台真正的 purge 走同一套判定，弹框里显示什么就删什么。
+   */
+  useEffect(() => {
+    const target =
+      confirmDelete !== null
+        ? ({ kind: 'employee', id: confirmDelete.id } as const)
+        : confirmDeleteTeam !== null
+          ? ({ kind: 'team', id: confirmDeleteTeam.id } as const)
+          : null
+    if (target === null) {
+      setDeletePreview(null)
+      return
+    }
+    let alive = true
+    setDeletePreview({ ...target, loading: true, data: null, error: null })
+    const run =
+      target.kind === 'employee' ? rpc.employeeRemovePreview(target.id) : rpc.teamRemovePreview(target.id)
+    void run
+      .then((data) => {
+        if (alive) setDeletePreview({ ...target, loading: false, data, error: null })
+      })
+      .catch((err: unknown) => {
+        if (alive) setDeletePreview({ ...target, loading: false, data: null, error: errText(err) })
+      })
+    return () => {
+      alive = false
+    }
+    // rpc 是 useMemo 稳定对象（useEmployeeRpc），不进依赖避免重复请求
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmDelete, confirmDeleteTeam])
 
   useEffect(() => {
     // 壳层 ModuleWorkspace 渲染模块页面时不传 active prop（其它模块 workspace 均为
@@ -514,6 +557,81 @@ export default function Employees() {
     return rows.sort((a, b) => Number(pinned(b)) - Number(pinned(a)) || at(b) - at(a))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employees, teams, lastActiveMap, pinCtl.pins])
+
+  /** 预览里的阻断原因（内置员工 / 还在职）；有值时确认按钮禁用。 */
+  const previewBlockers = deletePreview?.data?.blockers ?? []
+  /** 弹框已打开但预览还没回来（含首帧未发请求）—— 此时禁止确认，避免「没看清就点删」。 */
+  const previewPending =
+    confirmDelete !== null || confirmDeleteTeam !== null
+      ? deletePreview === null || deletePreview.loading
+      : false
+
+  /**
+   * 删除影响清单（ConfirmDialog 的 children）：顶部摘要标签 → 阻断提示 → 「将删除」分组 → 「保留」分组。
+   *
+   * 排版由 ConfirmDialog 的 `.details` 容器统一提供（h4 / ul / li / code 后代规则），
+   * 这里只用语义标签 + `data-tone` 给删除/保留标色点，不引入模块内新样式。
+   */
+  const renderDeletePreview = () => {
+    if (deletePreview === null || deletePreview.loading) {
+      return <p className={styles.delPreviewHint}>正在统计将被删除的数据…</p>
+    }
+    if (deletePreview.error !== null) {
+      return (
+        <p className={styles.delPreviewHint}>
+          影响预览加载失败：{deletePreview.error}
+          <br />
+          仍可删除，但这里只剩通用说明，请谨慎确认。
+        </p>
+      )
+    }
+    const data = deletePreview.data
+    if (data === null) return null
+    return (
+      <>
+        {data.highlights.length > 0 && (
+          <div className={styles.delPreviewChips}>
+            {data.highlights.map((h) => (
+              <span key={h} className={styles.delPreviewChip}>
+                {h}
+              </span>
+            ))}
+          </div>
+        )}
+        {data.blockers.length > 0 && (
+          <ul className={styles.delPreviewBlockers}>
+            {data.blockers.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )}
+        {data.removes.map((group) => (
+          <div key={`rm-${group.label}`}>
+            <h4>将删除 · {group.label}</h4>
+            <ul>
+              {group.items.map((item, i) => (
+                <li key={`rm-${group.label}-${String(i)}`} data-tone="drop">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+        {data.keeps.map((group) => (
+          <div key={`kp-${group.label}`}>
+            <h4>保留 · {group.label}</h4>
+            <ul>
+              {group.items.map((item, i) => (
+                <li key={`kp-${group.label}-${String(i)}`} data-tone="keep">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </>
+    )
+  }
 
   if (loadError !== null) {
     return <div className={styles.error}>加载失败：{loadError}</div>
@@ -858,40 +976,56 @@ export default function Employees() {
         </Suspense>
       )}
 
-      {/* 删除员工二次确认（dasep-component 共享 ConfirmDialog） */}
+      {/* 删除员工二次确认（dasep-component 共享 ConfirmDialog；清单来自 removePreview） */}
       {confirmDelete !== null && (
         <ConfirmDialog
           title="删除数字员工"
+          width={580}
           description={
             <>
               确定要删除员工「
               <strong>{confirmDelete.name}</strong>
-              」吗？其 skill / 能力关联与群聊内成员行将级联清理，名字登记后不再复用。
+              」吗？下面是这次删除的完整影响，<strong>确认后不可恢复</strong>。
             </>
           }
-          confirmText="删除"
+          confirmText="确认删除"
           danger
+          confirmDisabled={previewPending || previewBlockers.length > 0}
+          confirmDisabledReason={previewPending ? '正在统计删除影响，请稍候…' : previewBlockers.join('；')}
           onConfirm={() => void removeEmployee(confirmDelete)}
-          onCancel={() => setConfirmDelete(null)}
-        />
+          onCancel={() => {
+            setConfirmDelete(null)
+            setDeletePreview(null)
+          }}
+        >
+          {renderDeletePreview()}
+        </ConfirmDialog>
       )}
 
-      {/* 删除群聊二次确认：成员 / 聊天历史 / 任务 / 会议全部随 FK 级联清理，不可恢复 */}
+      {/* 删除群聊二次确认：成员 / 聊天历史 / 任务 / 会议 / 群工作空间，清单来自 teamRemovePreview */}
       {confirmDeleteTeam !== null && (
         <ConfirmDialog
           title="删除群聊"
+          width={580}
           description={
             <>
               确定要删除群聊「
               <strong>{confirmDeleteTeam.name}</strong>
-              」吗？群聊的全部成员、聊天历史、任务与会议数据将一并删除，删除后不可恢复。
+              」吗？下面是这次删除的完整影响，<strong>确认后不可恢复</strong>。
             </>
           }
-          confirmText="删除"
+          confirmText="确认删除"
           danger
+          confirmDisabled={previewPending || previewBlockers.length > 0}
+          confirmDisabledReason={previewPending ? '正在统计删除影响，请稍候…' : previewBlockers.join('；')}
           onConfirm={() => void removeTeam(confirmDeleteTeam)}
-          onCancel={() => setConfirmDeleteTeam(null)}
-        />
+          onCancel={() => {
+            setConfirmDeleteTeam(null)
+            setDeletePreview(null)
+          }}
+        >
+          {renderDeletePreview()}
+        </ConfirmDialog>
       )}
     </div>
   )

@@ -22,7 +22,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@dasep-ai/component'
-import type { EmployeeDetail, TeamDetail } from '@domain/index'
+import type { EmployeeDetail, PurgePreview, TeamDetail } from '@domain/index'
 import type { EmployeeApprovalWire, MailboxDeadLetterWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskPager from './TaskPager'
@@ -271,6 +271,11 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const [busy, setBusy] = useState(false)
   /** 待二次确认删除的任务；用通用 ConfirmDialog（不自己写弹层）。 */
   const [confirmDel, setConfirmDel] = useState<TeamTaskWire | null>(null)
+  /**
+   * 删除影响预览（2026-11-14）：打开确认框时向后台要「会删什么 / 留什么」。
+   * 与删员工/删群同一套（`taskRemovePreview`），只读不改数据。
+   */
+  const [delPreview, setDelPreview] = useState<{ loading: boolean; data: PurgePreview | null; error: string | null } | null>(null)
   /** 待二次确认「通过验收」的任务（打回仍用 prompt 填原因，ConfirmDialog 无输入框）。 */
   const [confirmAccept, setConfirmAccept] = useState<TeamTaskWire | null>(null)
   /** 待二次确认「确认派发」的任务（驳回仍用 prompt 填原因）。 */
@@ -286,6 +291,106 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     } finally {
       setBusy(false)
     }
+  }
+
+  /**
+   * 删除弹框打开时拉一份「影响预览」（只读 RPC）。
+   * 为什么不像以前那样只写一句「不可恢复」：真正会被删掉的是**任务会话正文**和
+   * `tasks/<id8>-<标题>/` 里的产物文件，这两样不写清楚没人知道点下去丢了什么。
+   */
+  useEffect(() => {
+    if (confirmDel === null) {
+      setDelPreview(null)
+      return
+    }
+    let alive = true
+    setDelPreview({ loading: true, data: null, error: null })
+    void rpc
+      .taskRemovePreview(confirmDel.id)
+      .then((data) => {
+        if (alive) setDelPreview({ loading: false, data, error: null })
+      })
+      .catch((err: unknown) => {
+        if (alive) {
+          setDelPreview({
+            loading: false,
+            data: null,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      })
+    return () => {
+      alive = false
+    }
+    // rpc 由上层 useMemo 提供（稳定对象），不进依赖避免重复请求
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmDel])
+
+  /** 预览里的阻断原因（有后继任务依赖它时后端会拒绝删除）；有值时禁用确认。 */
+  const delPreviewBlockers = delPreview?.data?.blockers ?? []
+  /** 预览还没回来 → 禁确认，避免「没看清就点删」。 */
+  const delPreviewPending = delPreview === null || delPreview.loading
+
+  /** 影响清单（ConfirmDialog 的 children）：摘要标签 → 阻断 → 将删除 → 保留。 */
+  const renderDelPreview = () => {
+    if (delPreviewPending) {
+      return <p className={styles.delPreviewHint}>正在统计将被删除的数据…</p>
+    }
+    if (delPreview.error !== null) {
+      return (
+        <p className={styles.delPreviewHint}>
+          影响预览加载失败：{delPreview.error}
+          <br />
+          仍可删除，但这里只剩通用说明，请谨慎确认。
+        </p>
+      )
+    }
+    const data = delPreview.data
+    if (data === null) return null
+    return (
+      <>
+        {data.highlights.length > 0 && (
+          <div className={styles.delPreviewChips}>
+            {data.highlights.map((h) => (
+              <span key={h} className={styles.delPreviewChip}>
+                {h}
+              </span>
+            ))}
+          </div>
+        )}
+        {data.blockers.length > 0 && (
+          <ul className={styles.delPreviewBlockers}>
+            {data.blockers.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )}
+        {data.removes.map((group) => (
+          <div key={`rm-${group.label}`}>
+            <h4>将删除 · {group.label}</h4>
+            <ul>
+              {group.items.map((item, i) => (
+                <li key={`rm-${group.label}-${String(i)}`} data-tone="drop">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+        {data.keeps.map((group) => (
+          <div key={`kp-${group.label}`}>
+            <h4>保留 · {group.label}</h4>
+            <ul>
+              {group.items.map((item, i) => (
+                <li key={`kp-${group.label}-${String(i)}`} data-tone="keep">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </>
+    )
   }
 
   // ── 交付验收（2026-11-01）：通过 / 打回 ──
@@ -643,21 +748,28 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
       {confirmDel !== null && (
         <ConfirmDialog
           title="删除任务"
+          width={560}
           description={
             <>
-              确定删除任务「<strong>{confirmDel.title}</strong>」吗？
-              删除后不可恢复（子任务的依赖会悬空，将按主任务显示）。
+              确定删除任务「<strong>{confirmDel.title}</strong>」吗？下面是这次删除的完整影响，
+              <strong>确认后不可恢复</strong>。
             </>
           }
           confirmText="删除"
           danger
+          confirmDisabled={delPreviewPending || delPreviewBlockers.length > 0}
+          confirmDisabledReason={
+            delPreviewPending ? '正在统计影响范围，请稍候…' : delPreviewBlockers[0]
+          }
           onConfirm={() => {
             const t = confirmDel
             setConfirmDel(null)
             void removeTask(t)
           }}
           onCancel={() => setConfirmDel(null)}
-        />
+        >
+          {renderDelPreview()}
+        </ConfirmDialog>
       )}
 
       {confirmPurge && (

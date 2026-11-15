@@ -215,6 +215,10 @@ export const EMPLOYEE_METHODS = {
   // ---------- 预留写方法（随阶段挂载；常量先定，前端契约同源） ----------
   employeeUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/upsert`,
   employeeRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/remove`,
+  /** 删除前影响预览（只读；弹框逐项列出会删的会话/目录/文件与保留项）。 */
+  employeeRemovePreview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/removePreview`,
+  teamRemovePreview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemovePreview`,
+  taskRemovePreview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRemovePreview`,
   employeeSetStatus: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/setStatus`,
   teamUpsert: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamUpsert`,
   teamRemove: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamRemove`,
@@ -527,6 +531,11 @@ export function employeeChannelMethods(
    * 前端问候回执退化为「本次会话内可见」（不崩，但切页会丢 —— 与修复前一致）。
    */
   dmReplyStore?: import('./db/index.ts').IDmReplyStore,
+  /**
+   * 2026-11-14：删除级联清理（员工/群/任务）。缺省 = 只删业务行（与修复前一致，日志 warn）：
+   * 会话 jsonl、投影缓存、workspace 目录都会留下孤儿。
+   */
+  purge?: import('./employee-purge.ts').EmployeePurge,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -908,7 +917,16 @@ export function employeeChannelMethods(
       sessionKey: string
       sessionId: string
       lastActiveAt: number
-    }>> => (await sessionStore.listActiveChatSessions()).filter((s) => s.chatKind !== 'task'),
+    }>> => {
+      const rows = (await sessionStore.listActiveChatSessions()).filter((s) => s.chatKind !== 'task')
+      // 调用频率是可观测契约：前端的 5s 轮询已于 2026-11-14 撤除，正常只应在
+      // 「页面挂载 / 窗口重新可见 / 首次点开某员工」出现，稳态下不再周期性增长。
+      log().info('员工会话映射表被读取', {
+        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSessions',
+        fields: { rows: rows.length },
+      })
+      return rows
+    },
     /**
      * 会话标题（隔离落地）：把员工会话标题写进本库 dasep_employee_session.user_title。
      * 直接入口（员工前端改名）+ host dasep-meta 的 setTitle/autoTitle 分流共用。
@@ -1126,6 +1144,17 @@ export function employeeChannelMethods(
       log().info('团队已保存（创建或更新）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamUpsert', fields: { teamId: detail.id, name: detail.name, members: detail.members.length, isNew: id === undefined } })
       return detail
     },
+    // 2026-11-14：删群前的影响预览（只读；与 teamRemove 共用同一套 purge 判定）。
+    'employee/teamRemovePreview': async (args): Promise<import('./domain/types.ts').PurgePreview> => {
+      const id = requireString(args.id, 'id')
+      if (purge === undefined) throw new Error('删除预览不可用：模块未装配清理器（重启 DSH 后重试）')
+      return await purge.previewTeam(id)
+    },
+    'employee/taskRemovePreview': async (args): Promise<import('./domain/types.ts').PurgePreview> => {
+      const id = requireString(args.id, 'id')
+      if (purge === undefined) throw new Error('删除预览不可用：模块未装配清理器（重启 DSH 后重试）')
+      return await purge.previewTask(id)
+    },
     'employee/teamRemove': async (args): Promise<{ removed: boolean }> => {
       const id = requireString(args.id, 'id')
       // P1-4：CASCADE 删任务之后查不到了，先把「这个团队里有哪些任务、谁的会话」快照下来。
@@ -1141,12 +1170,26 @@ export function employeeChannelMethods(
         // 团队查不到/ID 非法 → 照常删，清理是尽力而为
         log().warn('删团队前快照任务失败（尽力而为，照常删）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.snapshot', fields: { teamId: id, error: String(err) } })
       }
+      // 释放内存里的运行登记（必须在删库/删会话**之前**：映射行删了就取不到 sessionId）。
+      // 会话本身随后被真删，不再走「关闭保留取证」的老口径。
+      for (const o of orphan) {
+        try {
+          const s = await sessionStore.getActive(o.ownerId, 'task', o.taskId)
+          if (s !== undefined) runningTurns?.clear(o.ownerId, s.sessionId)
+        } catch (err) {
+          // 单条清理失败不阻断删团队（下轮巡检/重建时自然收敛）
+          log().warn('删团队时单条会话清理失败（不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.cleanup', fields: { ownerId: o.ownerId, taskId: o.taskId, error: String(err) } })
+        }
+      }
+      // 2026-11-14：真删除前的第二次快照 —— 会话 id + 团队工作空间目录。
+      // 必须在 `teamStore.remove` 之前：删库后 dasep_employee_session 映射行与 workspace_path 都没了，
+      // DSH 会话与 `team-<名>/{shared,tasks}` 再也无从查找（用户口径：删群要把群的工作空间一起删）。
+      const purgeSnapshot = purge === undefined ? undefined : await purge.snapshotTeam(id)
       const removed = await teamStore.remove(id)
       // P2-2：删群 = 该群全部「群维度子会话」（chat_kind='team', session_key=teamId）作废。
       // 这些行没有 team_id FK（employee_session 只按 employee_id 级联），FK 删群不会带走它们；
       // 这里硬删映射 + 镜像消息 + FTS 索引（removeAllTeamSessions 内部连带），否则留下指向
-      // 已删群的幽灵映射，下次喂消息会复活一条空会话。任务会话（chat_kind='task'）沿用既有
-      // 「置 closed 保留取证」口径，见下方 orphan 循环。
+      // 已删群的幽灵映射，下次喂消息会复活一条空会话。
       let teamSessionsRemoved = 0
       try {
         teamSessionsRemoved = await sessionStore.removeAllTeamSessions(id)
@@ -1159,21 +1202,16 @@ export function employeeChannelMethods(
       //  - **移出成员**（teamRemoveMember）什么都不清 —— 见该方法的注释。
       // 员工个人 SELF.md 跨团队，不在此列（删一个群不该抹掉他的个人长期状态）。
       const stateCleared = removeTeamStateDir(id)
-      // 清理：映射置 closed（不硬删，保留取证痕迹）+ 释放内存里的运行登记。
-      for (const o of orphan) {
-        try {
-          const s = await sessionStore.getActive(o.ownerId, 'task', o.taskId)
-          if (s !== undefined) {
-            runningTurns?.clear(o.ownerId, s.sessionId)
-            await sessionStore.close(o.ownerId, 'task', o.taskId)
-          }
-          } catch (err) {
-            // 单条清理失败不阻断删团队（下轮巡检/重建时自然收敛）
-            log().warn('删团队时单条会话清理失败（不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove.cleanup', fields: { ownerId: o.ownerId, taskId: o.taskId, error: String(err) } })
-          }
-      }
+      // 2026-11-14：级联清落盘数据（用户口径「群的工作空间、群里的对话全部删掉」）——
+      //  - DSH 会话：群共享会话 + 该群**全部任务会话**（chat_kind='task'）。历史实现只把任务会话
+      //    置 closed，jsonl 与投影缓存永久留在磁盘；
+      //  - 团队工作空间 `team-<名>/`（shared/ 群聊产物 + tasks/<任务> 产物）整棵删除；
+      //  - 悬浮表（lead_intent / inbox_queue / im_* / 任务会话映射）。
+      // 快照在 delete 之前取（删库后映射行与 workspace_path 都读不到了），见上方 purgeSnapshot。
+      const report = purge !== undefined && purgeSnapshot !== undefined ? await purge.purgeTeam(purgeSnapshot) : undefined
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length, teamSessionsRemoved, memoryCleared: stateCleared }) })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'team/admin-remove', target: id, detailJson: JSON.stringify({ removed, cleanedSessions: orphan.length, teamSessionsRemoved, memoryCleared: stateCleared, ...(report === undefined ? {} : { purge: report }) }) })
+      log().info('群已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamRemove', fields: { teamId: id, removed, teamSessionsRemoved, tasks: purgeSnapshot?.taskIds.length ?? 0, sessions: report?.sessionsDeleted ?? 0, dirs: report?.dirsRemoved.length ?? 0 } })
       return { removed }
     },
     'employee/teamAddMember': async (args): Promise<TeamDetail> => {
@@ -1642,9 +1680,14 @@ export function employeeChannelMethods(
           )
         }
       }
+      // 2026-11-14（用户口径「任务板的数据删了要同步清理」）：删库前快照任务会话 id + 任务工作目录
+      // `team-*/tasks/<taskId8>-<标题>/`。删库后 session_key=taskId 的映射行与 title 都读不到，
+      // 会话正文（jsonl）与任务产物目录就成了永久孤儿。
+      const purgeSnapshot = purge === undefined ? undefined : await purge.snapshotTask(id)
       const removed = await taskBoardStore.remove(id)
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, removed, title: task?.title ?? null }) })
-      log().info('任务已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, teamId: task?.teamId ?? null, removed } })
+      const report = purge !== undefined && purgeSnapshot !== undefined ? await purge.purgeTask(purgeSnapshot) : undefined
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, removed, title: task?.title ?? null, ...(report === undefined ? {} : { purge: report }) }) })
+      log().info('任务已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, teamId: task?.teamId ?? null, removed, sessions: report?.sessionsDeleted ?? 0, dirs: report?.dirsRemoved.length ?? 0 } })
       return { removed }
     },
     // ---------- S16：任务执行进度/失败记录（CAS 保护；前端/执行方回写检查点） ----------
@@ -3118,6 +3161,13 @@ export function employeeChannelMethods(
       log().info(id === undefined ? '员工已创建' : '员工已更新', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#upsert', fields: { employeeId: detail.id, name: detail.name, created: id === undefined } })
       return detail
     },
+    // 2026-11-14：删除前的影响预览（只读）。弹框据此逐项列出「会删哪些会话/目录/文件、什么会保留」，
+    // 判定与 remove 走同一套 purge 逻辑，避免「弹框说保留、实际删了」。
+    'employee/removePreview': async (args): Promise<import('./domain/types.ts').PurgePreview> => {
+      const id = requireString(args.id, 'id')
+      if (purge === undefined) throw new Error('删除预览不可用：模块未装配清理器（重启 DSH 后重试）')
+      return await purge.previewEmployee(id)
+    },
     'employee/remove': async (args): Promise<{ removed: boolean }> => {
       const id = requireString(args.id, 'id')
       // P1(S29)：内置员工不可删除（可停用）——防 ensureBuiltinLead 与「删了重建」漂移。
@@ -3132,11 +3182,16 @@ export function employeeChannelMethods(
       }
       // S23：删除员工（DAO 级联删 skill/capability/成员行；lead 引用 SET NULL；名字登记永久不复用）。
       // P2-4：DAO 内已连带清会话镜像 + FTS；这里再清个人状态目录（SELF.md），否则留下孤儿文件。
+      // 2026-11-14（用户口径「落盘数据全部删掉」）：删库**之前**先快照会话 id 与工作空间目录 ——
+      // 删库后 dasep_employee_session 行就没了，再也找不到该员工名下的 DSH 会话与
+      // `~/.dasep/workspaces/employee-<id>/`（单聊产物、聊天正文 jsonl 都在里面）。
+      const snapshot = purge === undefined ? undefined : await purge.snapshotEmployee(id)
       const removed = await employeeStore.remove(id)
       const stateCleared = removeEmployeeStateDir(id)
+      const report = purge !== undefined && snapshot !== undefined ? await purge.purgeEmployee(snapshot) : undefined
       // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-remove', target: target?.name ?? id, detailJson: JSON.stringify({ employeeId: id, removed, stateCleared }) })
-      log().info('员工已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#remove', fields: { employeeId: id, name: target?.name ?? null, removed } })
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'employee/admin-remove', target: target?.name ?? id, detailJson: JSON.stringify({ employeeId: id, removed, stateCleared, ...(report === undefined ? {} : { purge: report }) }) })
+      log().info('员工已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#remove', fields: { employeeId: id, name: target?.name ?? null, removed, sessions: report?.sessionsDeleted ?? 0, dirs: report?.dirsRemoved.length ?? 0 } })
       return { removed }
     },
     // ---------- S19 会议室 ----------

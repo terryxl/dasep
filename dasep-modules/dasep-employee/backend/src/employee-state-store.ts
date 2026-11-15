@@ -25,7 +25,7 @@
  * 故本文件只依赖 node 内置模块，不 import 任何 dasep 包。
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { employeeStateRoot } from './resource-root.ts'
 import { getDefaultLogger, logCatch, memoryDomainsForContext, type InjectContext } from '@dasep-ai/common'
@@ -162,7 +162,8 @@ export function removeTeamStateDir(teamId: string): boolean {
  * 员工删除是物理删（employeeStore.remove 走 DELETE），其跨团队个人长期状态（SELF.md）
  * 只在该员工存在时有意义；留下就是永久孤儿文件。与 removeTeamStateDir 同 fail-open 口径：
  * 删不掉不阻断删除主流程（库里已删，孤儿 md 最多占点磁盘）。
- * 群内成员记忆 `teams/<teamId>/<employeeId>.md` 不在这里清 —— 那是群的目录，随删群统一清。
+ * 群内成员记忆 `teams/<teamId>/<employeeId>.md` 由 {@link removeEmployeeTeamMemories} 单独清
+ * ——删员工时它在每个群里都留一份，见该函数注释。
  */
 export function removeEmployeeStateDir(employeeId: string): boolean {
     const id = safeId(employeeId)
@@ -180,6 +181,74 @@ export function removeEmployeeStateDir(employeeId: string): boolean {
         })
         return false
     }
+}
+
+/**
+ * 2026-11-14：删员工时清掉他在**每个群**里的成员记忆 `teams/<teamId>/<employeeId>.md`。
+ *
+ * 为什么必须单独扫：这些 md 挂在**群的**目录下（`removeEmployeeStateDir` 只动
+ * `employees/<id>/`），员工删了之后它们仍留在每个待过的群里 —— 群里既没有这个人，也没有
+ * 任何入口能删掉这些文件（用户口径：删员工 = 落盘数据全部删掉）。
+ *
+ * 只删该员工的 md，不动 TEAM.md 与其它成员的 md；不删空的群目录（群还在，目录本就属于群）。
+ * fail-open：单个文件删不掉只 warn，返回已删路径供审计。
+ */
+export function listEmployeeTeamMemories(employeeId: string): string[] {
+    const id = safeId(employeeId)
+    if (id === '') return []
+    const teamsRoot = join(stateRootDir(), 'teams')
+    const found: string[] = []
+    let dirs: import('node:fs').Dirent[]
+    try {
+        dirs = readdirSync(teamsRoot, { withFileTypes: true })
+    } catch {
+        // teams/ 不存在（从没建过群记忆）。
+        return found
+    }
+    for (const entry of dirs) {
+        if (!entry.isDirectory()) continue
+        const file = join(teamsRoot, entry.name, `${id}.md`)
+        if (existsSync(file)) found.push(file)
+    }
+    return found
+}
+
+export function removeEmployeeTeamMemories(employeeId: string): string[] {
+    const id = safeId(employeeId)
+    if (id === '') return []
+    const teamsRoot = join(stateRootDir(), 'teams')
+    const removed: string[] = []
+    let dirs: import('node:fs').Dirent[]
+    try {
+        dirs = readdirSync(teamsRoot, { withFileTypes: true })
+    } catch {
+        // teams/ 不存在（从没建过群记忆）—— 幂等成功。
+        return removed
+    }
+    for (const entry of dirs) {
+        if (!entry.isDirectory()) continue
+        const file = join(teamsRoot, entry.name, `${id}.md`)
+        try {
+            if (!existsSync(file)) continue
+            rmSync(file, { force: true })
+            removed.push(file)
+        } catch (err) {
+            log().warn('群内成员记忆删除失败（不阻断删员工）', {
+                where: `${WHERE.file}#removeEmployeeTeamMemories()`,
+                employeeId: id,
+                file,
+                error: String(err),
+            })
+        }
+    }
+    if (removed.length > 0) {
+        log().info('已清理该员工在群内的成员记忆', {
+            where: `${WHERE.file}#removeEmployeeTeamMemories()`,
+            employeeId: id,
+            removed: removed.length,
+        })
+    }
+    return removed
 }
 
 // ── 读写 API ──────────────────────────────────────────────────────────────

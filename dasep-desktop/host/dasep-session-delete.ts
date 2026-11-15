@@ -40,6 +40,9 @@ import { dirname, join } from 'node:path'
 import { mkdir, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { getSessionMetaStore, getMessageMetaStore } from './dasep-meta.ts'
+// 2026-11-14：把「批量清会话」实现登记到进程内单例，供模块后端（数字员工删除级联）取用。
+// 同一路径的 file:// import = 同一 ESM 实例，比 cordis 服务可见性更可靠（见该文件头注释）。
+import { clearSessionPurge, registerSessionPurge } from './dasep-session-purge-bridge.ts'
 // P1-1 主程序阶段 2：会话真删除联动清理长会话消息镜像（dasep.db/dasep_session_message +
 // 主程序映射表 dasep_main_session；员工会话同库同表一并清理，语义与消息删除联动一致）。
 import { getMainMessageStore, clearMainSessionRow } from './dasep-main-longconv.ts'
@@ -93,6 +96,17 @@ interface RegistryLike {
    * `workspace/session-stop` provider 停止并等待 settle。会话不存在抛错。
    */
   archiveSession(sessionId: string, options?: { stopActivity?: boolean }): Promise<void>
+  /** 全部 workspace 登记（含 path + sessionIds）——批量清理按目录找会话用。 */
+  list?(): readonly PurgeWorkspaceLike[]
+  /** 摘除一个 workspace 登记（保留文件与会话）。 */
+  delete?(id: string): Promise<boolean>
+}
+
+/** workspace 登记的最小面（`WorkspaceRegistry.list()` 的运行时形态）。 */
+interface PurgeWorkspaceLike {
+  readonly id: string
+  readonly path: string
+  readonly sessionIds: readonly string[]
 }
 
 /** DSH home 解析：DASEP_DSH_HOME 优先（与 dasep-meta 同口径），再 DSH_HOME，最后默认。 */
@@ -488,6 +502,67 @@ async function clearMeta(sessionId: string): Promise<void> {
   await clearMainSessionRow(sessionId)
 }
 
+// ---------------------------------------------------------------------------
+// 共享的「单会话删除」编排（HTTP `delete` 与模块侧批量清理 `dasepSessionPurge` 同一份）
+// ---------------------------------------------------------------------------
+/** 单会话删除结果（内部用）。 */
+interface SessionDeleteOutcome {
+  readonly sessionId: string
+  readonly dirRemoved: boolean
+  /** 归档阶段报错（多半是「会话本来就不存在」）；有值时仍尝试了磁盘清理。 */
+  readonly archiveError?: string
+}
+
+/**
+ * 一条会话的完整删除编排：归档停活 → 排空 → 删会话目录 → 清投影缓存 → 清 meta → 墓碑。
+ *
+ * @param strictArchive - true（HTTP 单个删除）：归档抛错即中止、不动文件——避免把仍在跑的
+ *   会话删了；false（批量清理）：归档报错只记录，继续删磁盘（业务实体都没了，留下孤儿更糟）。
+ */
+async function deleteOneSession(
+  registry: RegistryLike,
+  sessionId: string,
+  strictArchive: boolean,
+): Promise<SessionDeleteOutcome> {
+  let archiveError: string | undefined
+  try {
+    await registry.archiveSession(sessionId, { stopActivity: true })
+  } catch (error: unknown) {
+    if (strictArchive) throw error
+    archiveError = error instanceof Error ? error.message : String(error)
+    log().warn('归档阶段报错（批量清理继续删磁盘，业务实体已删）', {
+      where: `${WHERE.file}#deleteOneSession`,
+      fields: { sessionId, error: archiveError },
+    })
+  }
+  // 给追加式 JSONL writer 一个排空窗口（兜底，不影响成功语义）。
+  await new Promise((resolve) => {
+    setTimeout(resolve, DRAIN_DELAY_MS)
+  })
+  const dirRemoved = await removeSessionDir(sessionId)
+  await clearProjectionCacheRow(sessionId)
+  await removeProjectionCacheFile(sessionId)
+  await clearMeta(sessionId)
+  // 落「已删除」持久墓碑：DSH 仍会在 `session/list` 里返回这条活会话僵尸（它不看磁盘文件），
+  // 前端靠墓碑把它滤掉；删文件删不掉 DSH 的内存对象。
+  await addTombstone(sessionId)
+  return { sessionId, dirRemoved, ...(archiveError === undefined ? {} : { archiveError }) }
+}
+
+/** Windows 大小写不敏感：目录前缀比较统一规范化（小写 + 正斜杠 + 无尾分隔符）。 */
+function normalizeDirKey(dir: string): string {
+  const trimmed = dir.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
+}
+
+/** `path` 是否落在 `prefix` 目录内（含目录本身）。 */
+function isUnderDir(path: string, prefix: string): boolean {
+  const p = normalizeDirKey(path)
+  const base = normalizeDirKey(prefix)
+  if (p === '' || base === '') return false
+  return p === base || p.startsWith(`${base}/`)
+}
+
 /**
  * 刻意**不**清 DSH 的会话全文搜索索引（`session-query-sqlite` 的 `persisted_sessions` /
  * `persisted_docs`）。三条理由，任一条都足以否决这步：
@@ -622,6 +697,114 @@ export function apply(ctx: unknown): void {
     res.end(JSON.stringify(envelope))
   }
 
+  // -------------------------------------------------------------------------
+  // 批量清理服务（cordis provide `dasepSessionPurge`）——给模块后端删业务实体用
+  // -------------------------------------------------------------------------
+  // 为什么 must：数字员工删除（员工/群/任务）是模块 backend 的 RPC，但聊天正文落在 DSH 的
+  // jsonl + 投影缓存 + meta 里，只有宿主侧拿得到 workspaceRegistry / sessionProjectionCache。
+  // 没有它，删员工/删群只能删业务行 → 「员工没了、聊天还在」，正是 2026-11-14 用户报的问题。
+  //
+  // 目录前缀一路是**唯一真源**：映射表（dasep_employee_session）可能漏记（试聊、旧会话、
+  // fork 出来的），而 DSH workspace 记录的 path 一定是会话真实 cwd。删群时群共享区在
+  // `team-*/shared/`、任务区在 `team-*/tasks/*/`，都在团队根之下，一个前缀全覆盖。
+  const purgeApi = {
+    async purgeSessions(request: {
+      sessionIds?: readonly string[]
+      cwdPrefixes?: readonly string[]
+      removeWorkspaces?: boolean
+    }) {
+      const startedAt = Date.now()
+      const ids = new Set<string>()
+      for (const raw of request.sessionIds ?? []) {
+        if (typeof raw !== 'string') continue
+        const value = raw.trim()
+        // 非法格式直接跳过（会话 id 只允许 `[\w-]`）：绝不把可疑字符串拼进路径。
+        if (value === '' || !SESSION_ID_RE.test(value)) continue
+        ids.add(canonicalSessionKey(value))
+      }
+      const prefixes = (request.cwdPrefixes ?? [])
+        .filter((p): p is string => typeof p === 'string')
+        .map((p) => p.trim())
+        .filter((p) => p !== '')
+      let workspacesRemoved = 0
+      if (prefixes.length > 0 && typeof registry.list === 'function') {
+        let workspaces: readonly PurgeWorkspaceLike[] = []
+        try {
+          workspaces = registry.list()
+        } catch (error: unknown) {
+          logCatch(log(), { ...WHERE, fn: 'purgeSessions.list' }, error, { prefixes })
+        }
+        for (const ws of workspaces) {
+          if (!prefixes.some((prefix) => isUnderDir(ws.path, prefix))) continue
+          for (const sid of ws.sessionIds) {
+            if (SESSION_ID_RE.test(sid)) ids.add(canonicalSessionKey(sid))
+          }
+          if (request.removeWorkspaces !== false && typeof registry.delete === 'function') {
+            try {
+              if (await registry.delete(ws.id)) workspacesRemoved += 1
+            } catch (error: unknown) {
+              // 摘登记失败不影响会话清理（登记本身是展示层；文件才是数据）。
+              logCatch(log(), { ...WHERE, fn: 'purgeSessions.deleteWorkspace' }, error, {
+                workspaceId: ws.id,
+                path: ws.path,
+              })
+            }
+          }
+        }
+      }
+      const deleted: string[] = []
+      const failed: { sessionId: string; error: string }[] = []
+      const archiveErrors: { sessionId: string; error: string }[] = []
+      for (const sessionId of ids) {
+        try {
+          // strictArchive=false：会话可能已被归档/从未注册（归档会抛），此时仍要删磁盘残留。
+          const outcome = await deleteOneSession(registry, sessionId, false)
+          deleted.push(sessionId)
+          if (outcome.archiveError !== undefined) {
+            archiveErrors.push({ sessionId, error: outcome.archiveError })
+          }
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error)
+          failed.push({ sessionId, error: message })
+          logCatch(log(), { ...WHERE, fn: 'purgeSessions.deleteOne' }, error, { sessionId })
+        }
+      }
+      log().info('会话落盘数据批量清理完成', {
+        where: `${WHERE.file}#purgeSessions`,
+        fields: {
+          requested: (request.sessionIds ?? []).length,
+          matched: ids.size,
+          deleted: deleted.length,
+          failed: failed.length,
+          archiveErrors: archiveErrors.length,
+          workspacesRemoved,
+          prefixes: prefixes.length,
+          elapsedMs: Date.now() - startedAt,
+        },
+      })
+      return { deleted, failed, archiveErrors, workspacesRemoved }
+    },
+  }
+  const provider = c as unknown as { provide?: (name: string, value: unknown) => unknown }
+  // 进程内单例注册（主通道）：模块后端每次调用时现取，与装配顺序/作用域无关。
+  registerSessionPurge(purgeApi)
+  c.effect(() => () => clearSessionPurge(purgeApi), 'dasep-session-delete: purge bridge')
+  if (typeof provider.provide === 'function') {
+    try {
+      provider.provide.call(c, 'dasepSessionPurge', purgeApi)
+      log().info('已提供 dasepSessionPurge 服务（模块后端删除业务实体时级联清会话）', {
+        where: `${WHERE.file}#apply()`,
+      })
+    } catch (error: unknown) {
+      // 提供失败只影响模块侧级联（前端单个删除仍走 HTTP），不阻断插件。
+      logCatch(log(), { ...WHERE, fn: 'apply.provide' }, error, { service: 'dasepSessionPurge' })
+    }
+  } else {
+    log().warn('ctx.provide 不可用，dasepSessionPurge 未装配（模块删除将只清业务行）', {
+      where: `${WHERE.file}#apply()`,
+    })
+  }
+
   c.effect(() => c.webServer.register({
     kind: 'prefix',
     path: `/api/${CHANNEL}`,
@@ -738,39 +921,12 @@ export function apply(ctx: unknown): void {
       })
 
       try {
-        // 1) 停活 + 归档（DSH 权威操作；stop 全部发出并等待 settle；会话不存在在此抛错）。
-        await registry.archiveSession(sessionId, { stopActivity: true })
-        log().info('① 已停止活动并归档（DSH registry）', {
-          where: `${WHERE.file}#apply.handler.delete`,
-          fields: { sessionId, stopActivity: true, elapsedMs: elapsed() },
-        })
-        // 2) 给追加式 JSONL writer 一个排空窗口（兜底，不影响成功语义）。
-        await new Promise((resolve) => {
-          setTimeout(resolve, DRAIN_DELAY_MS)
-        })
-        // 3) 删会话目录（找不到 = 幂等成功）。
-        const dirRemoved = await removeSessionDir(sessionId)
-        log().info('② 会话磁盘目录处理完成', {
-          where: `${WHERE.file}#apply.handler.delete`,
-          fields: { sessionId, dirRemoved, elapsedMs: elapsed() },
-        })
-        // 4) 清投影缓存：sqlite 后端域行（sessionProjectionCache 的 KvTable，非阻断）
-        //    + json 后端历史残留文件（幂等）。
-        await clearProjectionCacheRow(sessionId)
-        await removeProjectionCacheFile(sessionId)
-        log().info('③ 投影缓存清理完成', {
-          where: `${WHERE.file}#apply.handler.delete`,
-          fields: { sessionId, elapsedMs: elapsed() },
-        })
-        // 5) 清 DASEP 元数据（DAO 未初始化 / 单步失败不阻断，幂等）。
-        await clearMeta(sessionId)
-        // 6) 落「已删除」持久墓碑：DSH 仍会在 `session/list` 里返回这条活会话僵尸
-        //    （它不看磁盘文件），前端靠墓碑把它滤掉；删文件删不掉 DSH 的内存对象。
-        await addTombstone(sessionId)
-        // 注意：DSH 的会话搜索索引无需（也不该）在这里清 —— 派生库自愈，见上方注释。
+        // 归档停活 → 排空 → 删目录 → 清投影缓存 → 清 meta → 墓碑（共享编排，见 deleteOneSession）。
+        // strictArchive=true：归档抛错（会话不存在 / registry 拒绝）即中止、不动文件。
+        const outcome = await deleteOneSession(registry, sessionId, true)
         log().info('✅ 会话删除链路全部完成', {
           where: `${WHERE.file}#apply.handler.delete`,
-          fields: { sessionId, rpcId: envelope.rpcId, elapsedMs: elapsed() },
+          fields: { sessionId, rpcId: envelope.rpcId, dirRemoved: outcome.dirRemoved, elapsedMs: elapsed() },
         })
         respond(s, {
           type: 'server-response',

@@ -36,7 +36,6 @@ import {
   MessageSelectionBar,
   PermissionAskBar,
   useModelChainEnabled,
-  refreshSessionList,
   createRpcClient,
   setApprovalRpc,
   consumeRerun,
@@ -238,27 +237,10 @@ export default function Chat({
   useEffect(() => {
     setEditingQueueId(null);
   }, [draftKey]);
-  // 会话结束working 状态置为false后，延迟刷新会话列表
-  //  · 会话结束后自动 focus输入框
-  //  · 后端**流式输出结束**后延迟执行
-  //      延时500ms，等DSH后端会话数据落库
+  // ★ 回合结束补刷已删除（2026-11-14，v3）：`updatedAt` 由 `$events` 的
+  //   `api-session/activity` 帧维护，`running` 由 `api-session/status` 维护，
+  //   这里再拉一次 198KB 全量纯属重复（抓包里每次回合结束都多一组三件套）。
   const sessionWorking = session.working;
-  const activeSessionId = session.sessionId;
-  useEffect(() => {
-    if (sessionWorking || !activeSessionId) return;
-    // ★ 只刷核心 `session/list`：这次补刷只为拿到刚结束回合的 updatedAt/running，
-    //   元数据与墓碑 500ms 内不会变（且 sessionListStore 有 AUX_TTL_MS 兜底）。
-    const t = window.setTimeout(() => {
-      void refreshSessionList({ aux: false }).catch((err: unknown) => {
-        log.warn("回合结束后刷新会话列表失败", {
-          op: "session-list-refresh",
-          where: "pages/Chat.tsx#refreshAfterTurn",
-          fields: errorFields(err, { sessionId: activeSessionId }),
-        });
-      });
-    }, 500);
-    return () => window.clearTimeout(t);
-  }, [sessionWorking, activeSessionId]);
   // 问询轮询门禁（2026-11-14）：向 userQuestionStore 回报「本页有回合在跑」。
   // ask_user_question 只能由运行中的回合产生，空闲期轮询已停（零后台流量）；
   // working 跃迁 true 时 store 会立即补拍一拍，卸载时回报 false 收口。

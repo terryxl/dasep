@@ -81,12 +81,45 @@ function streamId(): string {
   return c.randomUUID ? c.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
+/**
+ * 模块级共享连接（一个页面只开一条 mux）。
+ *
+ * 为什么要共享：`$events` 上的 `waterfall` 帧必须由**持流者**回 `$events/result`，
+ * 否则 host 的 pending 永不 settle（授权条 / ask_user_question 弹层不出现）。若各处各建
+ * 一条 socket，就会出现「这条 socket 收了 waterfall、另一条不知道」的漏答面。
+ * `workspace/follow` 与 `$events` 共用同一条连接后，只有一份持有者。
+ */
+let sharedStreamClient: DshStreamClient | null = null
+
+/**
+ * 共享实例的 globalThis 挂载键。
+ *
+ * 为什么不能只靠模块级变量：dev 下 Vite 对本模块的依赖链（client.ts / store 等）做 HMR
+ * 时会**重新求值** `stream.ts`，模块级 `sharedStreamClient` 归零、新建客户端，而旧客户端
+ * 的 socket 没有任何代码去 close —— 于是同一页面同时挂着两条 mux：旧 socket 上的
+ * `$events` / `session/follow` 仍在推帧（重复交付），新 socket 又重开一遍流；若连接用的是
+ * v2 operator cookie，还会直接撞上 `rpc-host.ts#admitConnection` 的单席位 409。
+ * 挂到 `globalThis` 后，重新求值拿回的还是同一个实例，旧 socket 始终有主。
+ */
+const STREAM_CLIENT_GLOBAL_KEY = '__dasepDshStreamClient__'
+
+/** 取共享流客户端（首次调用时创建；HMR 重新求值时复用 globalThis 上的实例）。 */
+export function getSharedStreamClient(): DshStreamClient {
+  if (sharedStreamClient) return sharedStreamClient
+  const globals = globalThis as typeof globalThis & Record<string, DshStreamClient | undefined>
+  sharedStreamClient = globals[STREAM_CLIENT_GLOBAL_KEY] ?? createDshStreamClient()
+  globals[STREAM_CLIENT_GLOBAL_KEY] = sharedStreamClient
+  return sharedStreamClient
+}
+
 /** 创建 DSH 实时流客户端（单连接多路复用）。 */
 export function createDshStreamClient(): DshStreamClient {
   let ws: WebSocket | null = null
   let connecting = false
   let manualClosed = false
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** 连续建连失败次数（退避用）；成功 open 后归零。 */
+  let openFailures = 0
   /** 页面进入后台的时刻（唤醒判定用）；null=当前在前台。 */
   let hiddenSince: number | null = null
 
@@ -139,6 +172,7 @@ export function createDshStreamClient(): DshStreamClient {
     ws = socket
     socket.addEventListener('open', () => {
       connecting = false
+      openFailures = 0
       log.debug('实时流连接已建立', {
         op: 'connect',
         where: 'services/stream.ts#ensureOpen',
@@ -167,15 +201,27 @@ export function createDshStreamClient(): DshStreamClient {
       if (manualClosed) return
       // 还有活动流则稍后重连（本地 DSH，基本可恢复）
       if (streams.size > 0 && reconnectTimer === null) {
+        // 握手上被拒（典型是 409：同 peer 已有一条 mux，见 `stream-server.ts:486`）时，
+        // 固定 300ms 重试会变成握手风暴。这里按失败次数指数退避，封顶 10s；
+        // 连接成功一次就归零。
+        openFailures += 1
+        const backoffMs = Math.min(10_000, 300 * 2 ** (openFailures - 1))
+        // WebSocket API 拿不到握手拒绝的 HTTP 状态码（close 只有 1006），但连续 ≥3 次失败
+        // 基本都是 409：服务端认为同一 Peer 已有一条 mux。dev(1420) 下先查 Vite 代理的
+        // token→cookie 交换是否误用了 `/connect`（v2 operator cookie 只允许一条 mux）；
+        // 生产同源托管则多半是同一浏览器的另一窗口占了席位或一条半开连接。
+        const hint = openFailures >= 3
+          ? '连续建连失败（多为 409）：请检查 dev 代理是否误用 /connect 的 v2 operator cookie（应用 / 的 v1 浏览器 cookie）；生产环境则排查同 Peer 的另一窗口/半开连接'
+          : undefined
         log.warn('实时流连接断开，准备重连', {
           op: 'disconnect',
           where: 'services/stream.ts#ensureOpen',
-          fields: { activeStreams: streams.size },
+          fields: { activeStreams: streams.size, attempt: openFailures, inMs: backoffMs, hint },
         })
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null
           ensureOpen()
-        }, 300)
+        }, backoffMs)
       }
     })
   }

@@ -11,10 +11,13 @@
  *
  * 两者都**必须挂在一个会话上**：`commands/list` 是 agent-scoped 端点，线侧
  * args 要带 `agentId`（= sessionId）；`skills/list` 要 `request.sessionId`。
- * 所以本模块先解析出一个「当前 agent」：取 `session/list`（已按活跃度降序）
- * 的第一条；一条会话都没有时用 `session/create` 建一个空会话兜底 —— 否则
- * 这两个端点无从调用。解析结果与目录都模块级缓存（新鲜期 {@link FRESH_MS}），
- * 多个组件共享、单飞。
+ * 所以本模块先解析出一个「当前 agent」：读**共享会话列表快照**
+ * （`store/sessionListStore.ts`，已按活跃度降序、且已过滤墓碑 / 员工团队会话）的第一条；
+ * 一条会话都没有时用 `session/create` 建一个空会话兜底 —— 否则这两个端点无从调用。
+ * 解析结果与目录都模块级缓存（新鲜期 {@link FRESH_MS}），多个组件共享、单飞。
+ *
+ * ★ 不再自己发 `session/list`：侧栏已经拉过的那份就是权威，读它零请求；快照还空时补一次
+ * 基线（状态机单飞，与侧栏首拉合并成同一发）。
  *
  * 端点与类型都在 `src/services/client.ts` / `types.ts` 收口，本文件不新增 RPC。
  */
@@ -25,6 +28,7 @@ import type { CommandDescriptor, DasepCommandMeta, SkillEntry } from '../service
 import { type PromptRecord, type SkillRecord, getDefaultLogger } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
 import { getFrontendConfig, invalidateFrontendConfig, type FrontendConfig } from '../engine/frontendConfig'
+import { isSessionListReady, readSessionListSnapshot } from '../store/sessionListStore.ts'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.slash-commands')
@@ -154,7 +158,7 @@ function errorText(error: unknown): string {
 /**
  * 解析「把命令/技能挂在哪个会话上」。
  *
- * 优先复用最近活跃的会话（`session/list` 本身就按活跃度降序）；一条都没有时
+ * 优先复用最近活跃的会话（共享快照本身按活跃度降序）；一条都没有时
  * 建一个空会话 —— `commands/list` / `skills/list` 都必须有 agent 才能调用。
  * 失败不缓存，下次可重试。
  * @returns 会话 id（同时作为 `commands/list` 的 agentId）。
@@ -163,9 +167,12 @@ function resolveAgentId(): Promise<string> {
   if (agentId !== null) return Promise.resolve(agentId)
   if (agentIdInflight !== null) return agentIdInflight
   const request = (async () => {
-    const sessions = await client.listSessions()
+    const sessions = await readSessionListSnapshot()
     const recent = sessions[0]?.sessionId
     if (recent !== undefined) return recent
+    // 空快照有两种含义，不能混同：真没有会话 → 建一个兜底；列表没读成功 → 必须失败。
+    // 把读失败当「没有会话」会凭空空建一个会话塞进用户列表（原实现由 listSessions 抛错挡住）。
+    if (!isSessionListReady()) throw new Error('会话列表加载失败，无法确定命令目录挂在哪个会话上')
     const created = await client.createSession({})
     log.debug('自动创建会话（命令/技能目录需要 agent）', {
       op: 'add',

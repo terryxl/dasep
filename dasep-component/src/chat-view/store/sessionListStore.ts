@@ -15,16 +15,18 @@
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { createRpcClient } from "../services/client.ts";
-import { createDshStreamClient } from "../services/stream.ts";
+import { getSharedStreamClient } from "../services/stream.ts";
+import { openSessionEvents } from "../services/events.ts";
+import {
+  createDshSessionList,
+  type DshListMutation,
+  type DshSessionRow,
+} from "./dsh/sessionList.ts";
+import { nextUnchangedStreak, sessionListFingerprint, shouldSkipRefresh } from "./sessionListThrottle.ts";
+import { invalidateSessionMetaCache } from "./sessionStateStore.ts";
 import { getDefaultLogger } from "@dasep-ai/common";
 import { errorFields } from "../services/log.ts";
 import type { SessionListItem } from "../services/types.ts";
-import {
-  nextUnchangedStreak,
-  reuseWindowMs,
-  sessionListFingerprint,
-  shouldSkipRefresh,
-} from "./sessionListThrottle.ts";
 
 const log = getDefaultLogger("dasep-ui.session-list");
 
@@ -57,18 +59,22 @@ interface SessionListState {
 
 let state: SessionListState = { sessions: [], metaRows: [], archivedIds: [] };
 const listeners = new Set<() => void>();
-let inflight: Promise<void> | null = null;
 let started = false;
 let workspaceStreamStarted = false;
+let eventsStarted = false;
+/** `$events` 是否已就绪（就绪后**一次基线 + 增量推送**，不再由 UI 事件触发拉取）。 */
+let pushReady = false;
+/** 事件通道不可用（未装 api-remotes / 连接未声明 interactions=answer）。 */
+let pushUnavailable = false;
 
-// ── §4.1 重复搬运抑制（2026-11-14） ────────────────────────────────────────
-// 抓包实测：122 秒内 session/list 被拉 9 次、198 KB/次、内容全同。策略见
-// sessionListThrottle.ts：连续未变 → 递增复用窗口；内容一变 → 立即归零。
-/** 上次 `session/list` 成功拉取完成时刻（0 = 尚无基线）。 */
+/** 元数据段（dasep_session_meta + 全局墓碑）是否已加载过。 */
+let metaLoaded = false;
+
+// ── 降级路径的重复搬运抑制（**只**在 $events 不可用时生效） ───────────────────
+// 正常路径由推送接管，`session/list` 只在 ready/写操作后拉一次，**不得**节流（见
+// sessionListThrottle.ts 头注释）。这里的三个状态只服务「推送不可用 → 焦点补拉」那条路。
 let lastSuccessfulAt = 0;
-/** 上次结果的指纹（只含前端消费字段，不含 projections）。 */
 let lastFingerprint = "";
-/** 连续「拉回来和上次一样」的次数。 */
 let unchangedStreak = 0;
 
 /**
@@ -169,116 +175,123 @@ export function getSessionListSnapshot(): SessionListState {
   return state;
 }
 
+/** 状态机行类型：`session/list` 的消费子集 + 增量帧会刷新的位。 */
+type SessionRow = SessionListItem & DshSessionRow;
+
 /**
- * 距上次 `session/list` 成功拉取的毫秒数（无基线 = Infinity）。
+ * 视图过滤：真删除过的会话（墓碑）不进任何界面。
  *
- * 供 `sessionActivityStore` 的 3s running 轮询判断「本次 tick 能不能合并掉」：
- * 若距上次拉取 < 一个轮询周期（focus / visibilitychange / 切会话刚触发过刷新），
- * 那份刷新已带回最新 running 状态，轮询就跳过这一拍，不重复拉全量 198KB。
- * 后台会话静默期没有外部刷新时仍每 `POLL_MS` 真拉一次，running 检测灵敏度不变。
+ * ⚠️ 只作用于**界面快照**，不作用于状态机内部 —— 状态机保留服务端真值（vendor 语义），
+ * 墓碑是 dasep 的视图概念。
  */
-export function sessionListPullAgeMs(): number {
-  return lastSuccessfulAt === 0 ? Number.POSITIVE_INFINITY : Date.now() - lastSuccessfulAt;
+function visibleSessions(rows: readonly SessionRow[]): readonly SessionListItem[] {
+  if (deletedTombstones.size === 0 && serverTombstones.size === 0) return rows;
+  return rows.filter((s) => !isTombstoned(s.sessionId));
 }
 
 /**
- * 拉取会话列表 +（可选）元数据/墓碑。
+ * 下一次基线拉取是否**绕过 host 侧的短 TTL 复用**（写操作后的真值校正用）。
  *
- * ★ **aux 段真门禁（2026-11-14，文档 §4.1 R1）**：`sessionMeta/list` + `listDeleted` 这两份
- *   数据只在「用户改标题/置顶/工作空间标签、真删除」时才会变。旧实现写的是
- *   `if (includeAux || now - lastAuxAt > AUX_TTL_MS)`，而事件驱动路径默认 `aux=true`，
- *   **无条件短路掉 5 分钟 TTL** ⇒ 每次 focus / mount / setActiveSession 都白拉 19.7 KB 元数据
- *   + 墓碑（抓包 122 秒内 9 次、9 次全同）。现在只有「TTL 到期」或「写操作 force」才拉：
- *   - 首次挂载 `lastAuxAt=0` ⇒ 必拉，侧栏首屏不受影响；
- *   - 改名 / 置顶失败回滚 / autoTitle / setSessionWorkspace 后的刷新传 `force:true` ⇒ 立即拉真值；
- *   - 其余事件路径只拉 `session/list`，aux 由 5 分钟 TTL 兜底防长期陈旧。
- *
- * ★ `aux:false` 的高频路径（3s running 轮询、回合结束补刷、员工页切换）同样受 TTL 兜底，
- *   但**不受 §4.1 的复用窗口约束** —— 它们本来就是为了刷新 running 状态，不能合并掉。
+ * host `dasep-sessions/list` 有 3s 复用窗口（见
+ * `dasep-desktop/host/dasep-sessions.ts#LIST_TTL_MS`），而「新建会话 / 撤销归档 / 改名」
+ * 后的校正必须看到刚写进去的东西 —— 否则 3s 内新建的会话不会出现在侧栏。
  */
-const AUX_TTL_MS = 5 * 60 * 1000;
-let lastAuxAt = 0;
+let bypassListCache = false;
 
-async function fetchAll(includeAux: boolean, forceAux: boolean): Promise<void> {
-  const rpc = createRpcClient();
-  const now = Date.now();
-  // aux 段：只在 TTL 到期或写操作强制时拉，事件驱动路径不再无条件陪跑。
-  if (forceAux || now - lastAuxAt > AUX_TTL_MS) {
-    const [metaRows, deletedIds] = await Promise.all([
-      rpc.listSessionMeta().then(
-        (v) => v,
+/**
+ * DSH 列表状态机单例（**每页一个**）。
+ *
+ * 拉取时机完全照 vendor `ClientSessions`：只在 `$events` 的 `ready`（以及手动刷新）时拉，
+ * 其余变化全走 `added / status / activity / removed` 四个增量帧。
+ */
+const dshList = createDshSessionList<SessionRow>({
+  fetch: async () => {
+    // 消费即复位：一次请求只带一次 fresh（不给后续无关刷新顺手绕缓存）。
+    const fresh = bypassListCache;
+    bypassListCache = false;
+    const sessionsResult = await createRpcClient()
+      .listSessions(fresh ? { fresh: true } : undefined)
+      .then(
+        (v) => v as readonly SessionRow[],
         (err) => {
-          log.warn("加载会话元数据失败（跳过元数据段）", {
+          log.warn("加载会话列表失败（保持上一次结果）", {
             op: "read",
-            where: "store/sessionListStore.ts#fetchAll",
-            fields: errorFields(err),
-          });
-          return [] as SessionMetaRow[];
-        },
-      ),
-      // host 侧全局墓碑（落盘，跨 origin 共享）。取不到（接口缺失 / 请求失败）返回 null ⇒
-      // **不清空**内存里那份、也不参与本轮 prune，避免「一次网络抖动 = 僵尸全回来」。
-      rpc.listDeletedSessions().then(
-        (v) => v,
-        (err) => {
-          log.warn("加载全局删除墓碑失败（不参与本轮清理）", {
-            op: "read",
-            where: "store/sessionListStore.ts#fetchAll",
+            where: "store/sessionListStore.ts#fetch",
             fields: errorFields(err),
           });
           return null;
         },
-      ),
-    ]);
-    if (deletedIds !== null) {
-      serverTombstones.clear();
-      for (const id of deletedIds) serverTombstones.add(id);
-    }
-    state = { ...state, metaRows };
-    lastAuxAt = now;
+      );
+    if (sessionsResult === null) return null;
+    // 降级路径的指纹记账（正常推送路径下这些值不参与任何判断，只是顺带维护）。
+    const fingerprint = sessionListFingerprint(sessionsResult);
+    unchangedStreak = nextUnchangedStreak(unchangedStreak, lastFingerprint, fingerprint);
+    lastFingerprint = fingerprint;
+    lastSuccessfulAt = Date.now();
+    // 墓碑过期清理：判据是「服务端不再返回」，所以必须用**未过滤**的原始结果。
+    pruneTombstones(sessionsResult);
+    return sessionsResult;
+  },
+  onChange: () => {
+    state = { ...state, sessions: visibleSessions(dshList.rows()) };
     emit();
+  },
+  onError: (error) => {
+    log.error("会话列表订阅回调抛错", {
+      op: "notify",
+      where: "store/sessionListStore.ts#dshList",
+      fields: errorFields(error),
+    });
+  },
+});
+
+/** 应用一条增量（`$events` 的四类帧，语义见 `dsh/sessionList.ts#applyMutation`）。 */
+function recordMutation(mutation: DshListMutation): void {
+  dshList.record(mutation);
+}
+
+/**
+ * 加载 dasep 元数据段（`dasep-session/sessionMeta/list`）+ host 全局墓碑。
+ *
+ * ★ 与 `session/list` **彻底解耦**（v3）：元数据只在「首次」与「写操作后（force）」拉，
+ *   不再跟随列表刷新节奏。旧实现里 `includeAux || now - lastAuxAt > AUX_TTL_MS` 被默认
+ *   `aux=true` 短路，导致每次 focus / 切会话都白拉 19.7 KB —— 那才是抓包里 9 组三件套的来源。
+ */
+async function loadMeta(force: boolean): Promise<void> {
+  if (metaLoaded && !force) return;
+  const rpc = createRpcClient();
+  const [metaRows, deletedIds] = await Promise.all([
+    rpc.listSessionMeta().then(
+      (v) => v,
+      (err) => {
+        log.warn("加载会话元数据失败（跳过元数据段）", {
+          op: "read",
+          where: "store/sessionListStore.ts#loadMeta",
+          fields: errorFields(err),
+        });
+        return null as SessionMetaRow[] | null;
+      },
+    ),
+    // host 侧全局墓碑（落盘，跨 origin 共享）。取不到（接口缺失 / 请求失败）返回 null ⇒
+    // **不清空**内存里那份、也不参与本轮 prune，避免「一次网络抖动 = 僵尸全回来」。
+    rpc.listDeletedSessions().then(
+      (v) => v,
+      (err) => {
+        log.warn("加载全局删除墓碑失败（不参与本轮清理）", {
+          op: "read",
+          where: "store/sessionListStore.ts#loadMeta",
+          fields: errorFields(err),
+        });
+        return null;
+      },
+    ),
+  ]);
+  if (deletedIds !== null) {
+    serverTombstones.clear();
+    for (const id of deletedIds) serverTombstones.add(id);
   }
-  // 会话拉取失败（catch → null）时**不**做墓碑过滤/清理：空结果 ≠ 服务端真没有，
-  // 误清墓碑会让僵尸在下次成功拉取时重新冒出来。
-  const sessionsResult = await rpc.listSessions().then(
-    (v) => v,
-    (err) => {
-      log.warn("加载会话列表失败（保持上一次结果）", {
-        op: "read",
-        where: "store/sessionListStore.ts#fetchAll",
-        fields: errorFields(err, { includeAux, forceAux }),
-      });
-      return null;
-    },
-  );
-  if (sessionsResult === null) return;
-  // §4.1 R2/R4：记录本次结果指纹与「连续未变」计数，供 refreshSessionList 决定能否复用。
-  // 失败路径上面已 return ⇒ 不推进 lastSuccessfulAt，下一次刷新仍会真拉。
-  const fingerprint = sessionListFingerprint(sessionsResult);
-  unchangedStreak = nextUnchangedStreak(unchangedStreak, lastFingerprint, fingerprint);
-  lastFingerprint = fingerprint;
-  lastSuccessfulAt = Date.now();
-  // 墓碑过滤：真删除过的会话，即便 DSH 在重启前仍把僵尸记录返回来，也不进任何界面。
-  // 两份墓碑（localStorage + host 全局）取并集 —— 侧栏与工作空间搜索浮层都吃这一份结果。
-  const noTombstone = deletedTombstones.size === 0 && serverTombstones.size === 0;
-  const visible = noTombstone ? sessionsResult : sessionsResult.filter((s) => !isTombstoned(s.sessionId));
-  // ⚠️ 传**未过滤的服务端原始结果**，不能传 `visible`：僵尸仍在服务端返回 ⇒ 必然不在
-  // `visible` 里 ⇒ 会被误判「已过期」当场清掉，墓碑等于没记（下一次 refresh 就复活）。
-  // 「过期」的判据是「服务端不再返回」，不是「界面不显示」。
-  pruneTombstones(sessionsResult);
-  state = { ...state, sessions: visible };
-  log.info("会话列表已刷新", {
-    op: "read",
-    where: "store/sessionListStore.ts#fetchAll",
-    fields: {
-      served: sessionsResult.length,
-      visible: visible.length,
-      aux: includeAux,
-      forceAux,
-      unchangedStreak,
-      reuseWindowMs: reuseWindowMs(unchangedStreak),
-    },
-  });
+  if (metaRows !== null) state = { ...state, metaRows };
+  metaLoaded = true;
   emit();
 }
 
@@ -287,7 +300,7 @@ function startWorkspaceFollow(): void {
   if (workspaceStreamStarted) return;
   workspaceStreamStarted = true;
   try {
-    const streams = createDshStreamClient();
+    const streams = getSharedStreamClient();
     streams.open({
       endpoint: "workspace/follow",
       payload: { args: {} },
@@ -315,52 +328,110 @@ function startWorkspaceFollow(): void {
 }
 
 /**
- * 重新拉取会话列表与元数据（并发去重：同时多处调用只发一次请求）。
+ * 刷新会话列表（= 拉一次基线）。
  *
- * @param opts.aux 是否一并拉取元数据/墓碑。高频轮询（只为刷新 running 状态）传 `false`；
- *   省略 = `true`。**两种取值现在都受 `AUX_TTL_MS` 真门禁约束**，只有 `force` 能绕过。
- * @param opts.force 写操作后的刷新（新建/fork、autoTitle、撤销归档、改名失败回滚、
- *   setSessionWorkspace）必须传 `true`：立即真拉 `session/list`、并强制补拉 aux（拿真值回滚）。
- *   不传时，若距上次成功拉取在「内容感知复用窗口」内且数据一直没变，直接复用现有 state，
- *   不发网络请求 —— 见 `sessionListThrottle.ts` 与文档 §4.1。
+ * **触发口径严格照 vendor `ClientSessions`**：唯一自动触发点是 `$events` 的 `ready`
+ * （见 {@link startSessionEvents}）；此外只有**手动刷新**与**写操作后的真值校正**会调它。
+ * 禁止再从这里挂「切会话 / 窗口 focus / 回合结束 / 定时器」——那四类正是要撤掉的反复全量
+ * （它们的职责已由 `added / status / activity / removed` 四个增量帧接管）。
  *
- * 注意 `aux:false` 的高频轮询不受复用窗口约束（它们有自己的 3s/回合结束节流语义，
- * 且目的就是刷新 running 状态，合并掉会让转圈不更新）。
+ * @param opts.force 写操作后调用（改名回滚、撤销归档、新建后校正、工作空间切换）。
+ *   不论是否 force 都只发一次 `session/list`（状态机内部单飞），force 额外重拉一次元数据。
+ * @param opts.aux 兼容旧签名；仅 `aux:false` 的旧高频调用点（已全部移除）曾有特殊语义，
+ *   现在与省略等价。
  */
-/** 当前 in-flight 刷新是否由 force 发起（决定 force 调用能否直接复用它）。 */
-let inflightForce = false;
-
 export function refreshSessionList(opts?: { aux?: boolean; force?: boolean }): Promise<void> {
   const force = opts?.force ?? false;
-  // 并发重叠优先单飞：4 个 useSessionList 消费者同一 tick 的调用仍只发一次。
-  // 例外：force（写操作后要拿 aux 真值回滚）不能复用一次非强制刷新，否则 aux 段会被跳过；
-  // 等它在途结束后再强制拉一次，同时保留「多个并发 force 只发一次」的单飞语义。
-  if (inflight) {
-    if (!force || inflightForce) return inflight;
-    return inflight.then(() => refreshSessionList(opts));
+  // 写操作后的校正不吃 host 侧 TTL（见 bypassListCache 注释）：否则「刚新建 / 刚撤销归档」
+  // 可能被 3s 窗口里的旧基线盖回去。
+  if (force) bypassListCache = true;
+  // 元数据与列表**解耦**：force 时重拉真值（改名/置顶回滚要用），否则只在首屏补一次。
+  const meta = loadMeta(force);
+  // 列表基线：状态机单飞，同一 tick 的多次调用只发一次请求。
+  return Promise.all([dshList.refresh(), meta]).then(() => undefined);
+}
+
+/**
+ * 订阅会话事件（`$events`）—— 状态机唯一的自动触发源。
+ *
+ * - `ready`        → 拉一次基线（事件不回放，断线期间的变化只能靠基线补齐）；
+ * - `added`        → `upsert`（本地占位行已存在时按 vendor 规则合并）；
+ * - `status`       → `running` 转换；
+ * - `activity`     → `updatedAt` 只前进；
+ * - `removed`      → 见 `onRemoved` 的 dasep 偏离说明。
+ */
+function startSessionEvents(): void {
+  if (eventsStarted) return;
+  eventsStarted = true;
+  try {
+    const handle = openSessionEvents({
+      onReady: () => {
+        pushReady = true;
+        pushUnavailable = false;
+        // 首连与每次重连各一次基线（vendor `handleConnected()`）。
+        void dshList.refresh();
+      },
+      onAdded: (summary) => {
+        const row = toSessionRow(summary);
+        if (row === null) return;
+        recordMutation({ kind: "upsert", item: row });
+      },
+      onStatus: (sessionId, running) => {
+        recordMutation({ kind: "status", sessionId, running });
+      },
+      onActivity: (sessionId, updatedAt) => {
+        recordMutation({ kind: "activity", sessionId, updatedAt });
+      },
+      onRemoved: (sessionId) => {
+        // dasep 偏离（唯一一处）：官方从 summaries 删除（它下次 list 会带回来）；我们的侧栏
+        // 常驻冷会话且基线不再频繁重拉，直接删会让会话消失到下次手动刷新 —— 所以只清运行态。
+        recordMutation({ kind: "status", sessionId, running: false, agentAvailable: false });
+      },
+      onUnavailable: () => {
+        pushReady = false;
+        pushUnavailable = true;
+      },
+    });
+    // 句柄留着即可（页面生命周期内不主动关流；重连由 stream 客户端负责）。
+    void handle;
+  } catch (error) {
+    pushUnavailable = true;
+    log.warn("订阅会话事件失败（降级为手动刷新）", {
+      op: "subscribe",
+      where: "store/sessionListStore.ts#startSessionEvents",
+      fields: errorFields(error),
+    });
   }
-  const includeAux = opts?.aux ?? true;
-  const highFrequency = opts?.aux === false;
-  const elapsedMs = lastSuccessfulAt === 0 ? Number.POSITIVE_INFINITY : Date.now() - lastSuccessfulAt;
-  if (shouldSkipRefresh({ force, highFrequency, unchangedStreak, elapsedMs })) {
-    return Promise.resolve();
-  }
-  inflightForce = force;
-  inflight = fetchAll(includeAux, force).finally(() => {
-    inflight = null;
-    inflightForce = false;
-  });
-  return inflight;
+}
+
+/** `api-session/added` 帧的 args[0] → 状态机行（字段不全则丢弃该帧，等基线补齐）。 */
+function toSessionRow(value: unknown): SessionRow | null {
+  if (typeof value !== "object" || value === null) return null;
+  const item = value as Partial<SessionRow>;
+  if (typeof item.sessionId !== "string") return null;
+  if (typeof item.updatedAt !== "number") return null;
+  return {
+    sessionId: item.sessionId,
+    updatedAt: item.updatedAt,
+    blank: item.blank === true,
+    running: item.running === true,
+    ...(typeof item.cwd === "string" ? { cwd: item.cwd } : {}),
+    ...(typeof item.parentSessionId === "string" ? { parentSessionId: item.parentSessionId } : {}),
+    ...(typeof item.origin === "string" ? { origin: item.origin } : {}),
+    ...(typeof item.agentAvailable === "boolean" ? { agentAvailable: item.agentAvailable } : {}),
+    ...(typeof item.formatStatus === "string" ? { formatStatus: item.formatStatus } : {}),
+  };
 }
 
 /** 本地归档一条会话：从列表移除并登记进归档集合（确认删除后立即生效，无需等回包）。 */
 export function markSessionLocallyDeleted(id: string): void {
+  // 走状态机而非直接改 state：否则下一次 onChange（任何推送帧）都会从状态机行里把它读回来。
+  recordMutation({ kind: "remove", sessionId: id });
   state = {
-    sessions: state.sessions.filter((s) => s.sessionId !== id),
+    ...state,
     archivedIds: state.archivedIds.includes(id)
       ? state.archivedIds
       : [...state.archivedIds, id],
-    metaRows: state.metaRows,
   };
   log.info("会话已本地归档（乐观）", {
     op: "archive",
@@ -379,6 +450,8 @@ export function markSessionLocallyDeleted(id: string): void {
 export function markSessionDeleted(id: string): void {
   deletedTombstones.add(id);
   saveTombstones();
+  // 会话级 meta 的 TTL 缓存一并作废：这个 id 已经不存在了，别让它 3s 内还能被读回来。
+  invalidateSessionMetaCache(id);
   // host 侧那份已由删除桥在返回成功前落盘（见 host/dasep-session-delete.ts#addTombstone），
   // 这里同步内存镜像，避免「本次会话内 host 还没被再读一次」时出现短暂的空窗。
   serverTombstones.add(id);
@@ -403,6 +476,9 @@ export function markSessionLocallyRestored(id: string): void {
     fields: { id },
   });
   emit();
+  // 撤销归档后行要从状态机里回来：归档前的那次 `remove` 已把行删掉，只能靠一次基线补齐。
+  // 这是写操作路径（用户动作），不在「反复全量」的四条禁令里。
+  void dshList.refresh();
 }
 
 /**
@@ -445,20 +521,29 @@ export function setSessionLocallyTitle(id: string, title: string): void {
 }
 
 /**
- * Hook：订阅共享会话列表。首次挂载自动拉取一次 + 订阅 workspace/follow，
- * 并在窗口重新获得焦点 / 页面重新可见时再拉一次（新建会话在别处发生后回到窗口即同步）。
- * focus 路径不再带 aux、且受 §4.1 复用窗口保护：数据一直没变时调用会被合并掉。
+ * Hook：订阅共享会话列表。
+ *
+ * 拉取口径照 vendor `ClientSessions`：首挂载补一次基线（幂等，`ready` 到达时会再拉一次，
+ * 状态机单飞合并），之后靠 `$events` 增量。**不再有「窗口 focus 重拉」** —— 那是反复
+ * 全量的最后一处。只有事件通道不可用（没装 api-remotes / 连接被拒）时才退化为焦点补拉。
  */
 export function useSessionList(): SessionListState {
   const snap = useSyncExternalStore(subscribeSessionList, getSessionListSnapshot);
   useEffect(() => {
     startWorkspaceFollow();
+    startSessionEvents();
     if (!started) {
       started = true;
-      void refreshSessionList();
+      void loadMeta(false);
+      void dshList.refresh();
     }
+    // 降级兜底：仅当事件通道不可用时才在焦点/可见时补拉，并受复用窗口约束（防请求风暴）。
     const onVisible = () => {
-      if (typeof document === "undefined" || !document.hidden) void refreshSessionList();
+      if (!pushUnavailable) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const elapsedMs = lastSuccessfulAt === 0 ? Number.POSITIVE_INFINITY : Date.now() - lastSuccessfulAt;
+      if (shouldSkipRefresh({ force: false, highFrequency: false, unchangedStreak, elapsedMs })) return;
+      void dshList.refresh();
     };
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
@@ -468,4 +553,37 @@ export function useSessionList(): SessionListState {
     };
   }, []);
   return snap;
+}
+
+/** 诊断用：推送通道是否就绪（供设置页 / 日志确认 api-remotes 是否真的装上了）。 */
+export function sessionPushState(): { ready: boolean; unavailable: boolean } {
+  return { ready: pushReady, unavailable: pushUnavailable };
+}
+
+/**
+ * 供「自己不订阅列表、只想要一份当前会话行」的调用方读取（`@` 引用候选解析 cwd、
+ * `/` 目录解析 agentId 等）。
+ *
+ * - **优先读共享快照**：列表已由侧栏加载过时，这里零请求、且拿到的就是界面看到的那批
+ *   （已过墓碑 / 员工团队会话过滤），口径与侧栏天然一致。
+ * - 快照还是空（首屏没加载过 / 侧栏未挂载）时才补一次基线：`dshList.refresh()` 自带单飞，
+ *   与侧栏首拉合并成同一发请求，不会多扫一遍会话文件。
+ *
+ * 不订阅、不领租约：调用方拿到数组就用，后续变化由它自己的刷新时机决定。
+ */
+export async function readSessionListSnapshot(): Promise<readonly SessionListItem[]> {
+  if (state.sessions.length > 0) return state.sessions;
+  await dshList.refresh();
+  return state.sessions;
+}
+
+/**
+ * 基线是否**成功落地过**（`phase === 'ready'`）。
+ *
+ * 用来区分「真的没有任何会话」与「列表拉取失败 / 还没拉」—— 两者快照都是空数组。
+ * 调用方（`@` 候选解析 cwd、`/` 目录解析 agentId）据此决定「按空处理」还是「当失败报错」，
+ * 尤其 `/` 目录：把拉取失败当「没有会话」会凭空空建一个会话塞进用户列表。
+ */
+export function isSessionListReady(): boolean {
+  return dshList.phase() === "ready";
 }

@@ -67,6 +67,8 @@ import { createQqChannel, type QqChannel } from './im/qq-channel.js'
 import { initQqScan, qqScanState, resetQqScanState, startQqScan, stopQqScan } from './im/qq-scan-bind.js'
 // 团队聊天室镜像：员工在群里说的话顺带回发到绑定过的 QQ 群（装饰 chatStore，业务侧零改动）。
 import { withTeamImMirror } from './im/team-mirror.js'
+// 2026-11-14：删除级联清理（员工/群/任务 → 会话 jsonl + 投影缓存 + workspace 目录 + 悬浮表）
+import { createEmployeePurge } from './employee-purge.ts'
 
 export const name = 'dasep-employee-store'
 
@@ -813,11 +815,26 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   } catch (err) {
     log().warn(`工单运行时装配失败（ticket RPC 将报未装配，其余功能不受影响）：${String(err)}`, { where: `${WHERE.file}#apply()` })
   }
+  // 2026-11-14：删除级联清理器（员工/群/任务）。
+  // 会话落盘数据（DSH jsonl / 投影缓存 / meta）只有宿主拿得到，走宿主桥 `dasepSessionPurge`
+  // （dasep-session-delete 插件 provide）。**必须惰性读**：两个插件的装配顺序不保证，
+  // apply 时一次性取值若落空就永远落空（与 sessionController 同一个坑）。
+  const purgeHost = ctx as unknown as { dasepSessionPurge?: import('@dasep-ai/core').DasepSessionPurgePort }
+  const employeePurge = createEmployeePurge({
+    db,
+    get sessionPurge() {
+      return purgeHost.dasepSessionPurge
+    },
+  })
+  log().info('删除级联清理器已装配', {
+    where: `${WHERE.file}#apply()`,
+    fields: { sessionBridge: purgeHost.dasepSessionPurge === undefined ? 'MISSING（会话落盘数据将残留，需重启 DSH）' : 'ok' },
+  })
   const routeDispose = registerModuleChannel(
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore, dmReplyStore),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore, dmReplyStore, employeePurge),
       ...pluginChannelMethods(() => pluginManagerBox.current),
       /**
        * 2026-11-09：一句话建团队。

@@ -16,8 +16,9 @@
  *  - `activeId`：当前打开的会话（壳的 App / 数字员工的当前单聊或群聊上报）；
  *    **可以注册多个**（两个界面可能同时各开一条），任一命中即视为「正在看」。
  *  - `lastReadAt`：会话「最后一次被看到时的 updatedAt」，**localStorage 持久化**（不入库，跨重启保留）。
- *  - 轮询：**仅在「存在非当前会话正在运行」期间**开启，定时 refreshSessionList()，
- *    让后台跑完的会话及时从「转圈」变「圆点」；全部空闲（或只剩当前会话在跑）立即停表。
+ *  - 更新来源：**完全推送驱动**（2026-11-14）。`running` / `updatedAt` 由 `$events` 的
+ *    `api-session/status`、`api-session/activity` 增量帧改写列表快照，这里只订阅快照变化；
+ *    原先「仅在有后台会话运行时开启 3s 轮询」已删除 —— 它是在替代缺失的推送通道。
  *
  * 已读水位（lastReadAt）的语义 = 「我上次见到这条会话时它的更新时间」：
  *  - 首次见到的会话（包括刚新建 / 刚出现在列表里的）以**当时的 updatedAt** 作为初始水位
@@ -28,15 +29,13 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { getDefaultLogger } from '@dasep-ai/common'
 import { errorFields } from '../services/log.ts'
-import { getSessionListSnapshot, refreshSessionList, sessionListPullAgeMs, subscribeSessionList } from './sessionListStore.ts'
+import { getSessionListSnapshot, subscribeSessionList } from './sessionListStore.ts'
 import type { SessionListItem } from '../services/types.ts'
 
 const log = getDefaultLogger('dasep-ui.session-activity')
 
 /** localStorage 键：会话 id → 已读水位（updatedAt）。 */
 const LS_KEY = 'dasep.session-last-read'
-/** 轮询间隔：仅在有**后台会话**运行时开启。 */
-const POLL_MS = 3000
 
 type LastReadMap = Record<string, number>
 
@@ -71,7 +70,6 @@ function loadLastRead(): LastReadMap {
  */
 const activeByOwner = new Map<string, string>()
 let lastReadAt: LastReadMap = loadLastRead()
-let pollTimer: ReturnType<typeof setInterval> | null = null
 let listUnsub: (() => void) | null = null
 let revision = 0
 
@@ -128,30 +126,7 @@ function advanceRead(id: string, updatedAt: number): boolean {
   return true
 }
 
-/** 是否需要轮询：存在**非当前会话**正在运行。 */
-function needsPolling(sessions: readonly SessionListItem[]): boolean {
-  return sessions.some((s) => s.running && !isActive(s.sessionId))
-}
-
-function syncPolling(sessions: readonly SessionListItem[]): void {
-  const need = needsPolling(sessions)
-  if (need && pollTimer === null) {
-    pollTimer = setInterval(() => {
-      // ★ 这一轮只为刷新 running 状态 ⇒ 只拉 session/list，不陪跑元数据/墓碑
-      //   （sessionListStore 内部有 AUX_TTL_MS 兜底，不会长期陈旧）。
-      // ★ 合并外部刷新：距上次列表拉取 < 一个轮询周期（focus / visibilitychange /
-      //   切会话刚触发过刷新）时跳过这一拍 —— 那份刷新已带回最新 running，无需再拉全量 198KB。
-      //   后台会话静默期没有外部刷新，仍每 POLL_MS 真拉一次，running 检测灵敏度不变。
-      if (sessionListPullAgeMs() < POLL_MS) return
-      void refreshSessionList({ aux: false })
-    }, POLL_MS)
-  } else if (!need && pollTimer !== null) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-}
-
-/** 会话列表变化：补新会话水位 → 推进当前会话水位 → 调整轮询。 */
+/** 会话列表变化：补新会话水位 → 推进当前会话水位。 */
 function onSessions(sessions: readonly SessionListItem[]): void {
   let changed = false
 
@@ -175,7 +150,6 @@ function onSessions(sessions: readonly SessionListItem[]): void {
     if (cur && advanceRead(id, cur.updatedAt)) changed = true
   }
 
-  syncPolling(sessions)
   if (changed) emit()
 }
 
@@ -231,8 +205,8 @@ export function setActiveSession(id: string | null, owner = 'shell'): void {
     if (advanceRead(id, cur?.updatedAt ?? Date.now())) changed = true
   }
   if (!changed && before === firstActive()) return
-  syncPolling(sessions)
-  void refreshSessionList()
+  // ★ 这里曾经 `void refreshSessionList()`：切会话 → 拉一次 198KB 全量。
+  //   现已删除（v3）：`running` / `updatedAt` 由 `$events` 增量帧维护，切会话只需推进已读水位。
   log.debug("设置当前会话归属", {
     op: "set",
     where: "store/sessionActivityStore.ts#setActiveSession",
@@ -250,7 +224,6 @@ export function clearActiveSession(id: string): void {
     changed = true
   }
   if (!changed) return
-  syncPolling(getSessionListSnapshot().sessions)
   log.debug("清除当前会话归属", {
     op: "clear",
     where: "store/sessionActivityStore.ts#clearActiveSession",

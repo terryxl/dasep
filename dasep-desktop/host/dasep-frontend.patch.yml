@@ -107,6 +107,16 @@
     - id: dasep-workspaces
       name: '{{DESKTOP_URL}}/host/dasep-workspaces.ts'
 
+    # 会话列表瘦身桥：/api/dasep-sessions/*（channel=dasep-sessions）。
+    # 官方 `session/list` 是**全量**（281 行 / 198 KB，projections 占 60.8%），而主程序侧栏
+    # 只需要 id/标题/时间/状态，且 93% 的数字员工/团队会话本就不该进来。本桥读
+    # `sessionQuery.listSessions()`，按 cwd 剔除员工/团队会话，只带 title +
+    # sessionListMetadata 两个投影键（部分投影在 DSH 契约内，见方案 §5）。
+    # **必须**排在 session-controller 之后：依赖 sessionQuery/sessions/agents/sessionProjections
+    # 四个运行时服务，早于它们会停在 PENDING。
+    - id: dasep-sessions
+      name: '{{DESKTOP_URL}}/host/dasep-sessions.ts'
+
     # 桌面端自身偏好配置桥：/api/dasep-config/*（channel=dasep-config）。
     # 「默认工作空间」等是咱们自己的偏好，不绕道 DSH settings（DSH 会把用户段回写进
     # cordis.patch.yml，每次 dev-all 重启即被整体重写 → 重启丢失）。本桥直接读写独立

@@ -19,6 +19,10 @@
  * 同一个工作空间下，回退只为「新会话第一句话就想 @ 个文件」这个场景不至于不可用。
  * 一条会话都没有时不自动新建（凭空空建会话会往用户的会话列表里塞垃圾），报错让调用方提示。
  *
+ * ★ 会话行（含 cwd）**一律读共享会话列表快照**（`store/sessionListStore.ts`），不再自己发
+ * `session/list`：侧栏已经拉过的那份就是权威，读它零请求、口径一致（墓碑 / 员工团队会话
+ * 已过滤）；只在快照还空时补一次基线（状态机单飞，与侧栏首拉合并）。
+ *
  * 请求带**序号**丢弃过期响应（RPC 层没有 AbortSignal 透传）；查询做轻去抖，同 query 不重复打。
  *
  * @module hooks/useFileReferences
@@ -29,6 +33,7 @@ import { createRpcClient, type RpcClient } from '../services/client.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import type { AtCandidate } from '../components/chat/at-menu.model.ts'
+import { isSessionListReady, readSessionListSnapshot } from '../store/sessionListStore.ts'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.file-references')
@@ -37,8 +42,6 @@ const log = getDefaultLogger('dasep-ui.file-references')
 const DEBOUNCE_MS = 120
 /** 同一错误在这段时间内只记一次日志（连续敲 `@` 失败时别刷爆 app.log）。 */
 const LOG_THROTTLE_MS = 30_000
-/** 会话列表（取 cwd 用）的复用窗口：同一次「打 `@` 选文件」不必反复问后端。 */
-const SESSION_LIST_TTL_MS = 30_000
 
 export type FileRefStatus = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -49,39 +52,21 @@ function errorText(error: unknown): string {
   return typeof code === 'string' && code !== '' ? `${code}：${message}` : message
 }
 
-/** 回退用的「最近活跃会话」：模块级缓存（同一次运行里不必反复问）。 */
+/** 回退用的「最近活跃会话」：模块级缓存（同一次运行里不必反复取）。 */
 let fallbackSessionId: string | null = null
 let fallbackInflight: Promise<string | null> | null = null
-
-/** 会话列表 + cwd 的短 TTL 缓存（`session/list` 按活跃度排序，最新在前）。 */
-let sessionsCache: { at: number; items: readonly { sessionId: string; cwd?: string }[] } | null = null
-let sessionsInflight: Promise<readonly { sessionId: string; cwd?: string }[]> | null = null
-
-function listSessionsCached(): Promise<readonly { sessionId: string; cwd?: string }[]> {
-  const now = Date.now()
-  if (sessionsCache !== null && now - sessionsCache.at < SESSION_LIST_TTL_MS) {
-    return Promise.resolve(sessionsCache.items)
-  }
-  if (sessionsInflight !== null) return sessionsInflight
-  const request = client
-    .listSessions()
-    .then((items) => {
-      sessionsCache = { at: Date.now(), items }
-      return items
-    })
-    .finally(() => {
-      if (sessionsInflight === request) sessionsInflight = null
-    })
-  sessionsInflight = request
-  return request
-}
 
 function resolveFallbackSession(): Promise<string | null> {
   if (fallbackSessionId !== null) return Promise.resolve(fallbackSessionId)
   if (fallbackInflight !== null) return fallbackInflight
-  const request = listSessionsCached()
+  const request = readSessionListSnapshot()
     .then((sessions) => {
       fallbackSessionId = sessions[0]?.sessionId ?? null
+      // 空数组有两种含义：真的一条会话都没有（按空处理）／列表压根没读成功（要报错）。
+      // 后者若混同成「没有可用会话」，用户看到的就是一句误导性的文案。
+      if (fallbackSessionId === null && !isSessionListReady()) {
+        throw new Error('会话列表加载失败，无法定位工作目录')
+      }
       return fallbackSessionId
     })
     .finally(() => {
@@ -94,7 +79,7 @@ function resolveFallbackSession(): Promise<string | null> {
 /** 某个会话的工作目录（= provider 的索引边界）；取不到返回 `null`。 */
 async function sessionCwdOf(sessionId: string): Promise<string | null> {
   try {
-    const sessions = await listSessionsCached()
+    const sessions = await readSessionListSnapshot()
     return sessions.find((s) => s.sessionId === sessionId)?.cwd ?? null
   } catch (e: unknown) {
     // cwd 只是「拼绝对路径」用的加分项：拿不到就退回相对路径，不该让候选一起失败

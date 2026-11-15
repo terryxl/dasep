@@ -38,6 +38,49 @@ export interface ModuleRpcConnection {
   requestRejection(request: unknown): 401 | 403 | undefined
 }
 
+/**
+ * 会话落盘数据清理请求（2026-11-14 数字员工删除级联）。
+ *
+ * 语义 = 「这些会话从此不存在」：DSH 归档停活 → 删会话目录（jsonl）→ 清投影缓存域行 →
+ * 清 DASEP 元数据（dasep_session_meta / dasep_message_meta / 长会话镜像）→ 落删除墓碑。
+ */
+export interface DasepSessionPurgeRequest {
+  /** 显式会话 id（`session-<uuid>` 全键或裸 uuid，宿主内自行规范化）。 */
+  readonly sessionIds?: readonly string[]
+  /**
+   * 按工作空间目录前缀清理：命中 DSH workspace 记录（`path` 在该目录内）的全部会话一并删除。
+   * 用于「删员工 / 删群」——映射表可能漏记，但目录是唯一真源（群里所有对话都在 `shared/`、
+   * 任务对话在 `tasks/<taskId8>-<slug>/`）。
+   */
+  readonly cwdPrefixes?: readonly string[]
+  /** 命中 cwdPrefixes 的 DSH workspace 登记是否一并摘除（默认 true）。 */
+  readonly removeWorkspaces?: boolean
+}
+
+/** 会话落盘数据清理结果。 */
+export interface DasepSessionPurgeResult {
+  /** 清理链路走完的会话 id（含磁盘本来就不存在的幂等成功）。 */
+  readonly deleted: readonly string[]
+  /** 未能清理的会话（文件被占用 / 权限等）：调用方只需记录，不阻断业务删除。 */
+  readonly failed: readonly { readonly sessionId: string; readonly error: string }[]
+  /** 归档阶段报错的会话（多半是「会话本来就不存在」）：仍尝试了磁盘清理。 */
+  readonly archiveErrors: readonly { readonly sessionId: string; readonly error: string }[]
+  /** 摘掉的 DSH workspace 登记数。 */
+  readonly workspacesRemoved: number
+}
+
+/**
+ * 宿主「会话真删除」桥（`dasep-session-delete` 插件 provide 的 cordis 服务，可选）。
+ *
+ * 为什么模块后端需要它：数字员工删除是**业务侧**动作（模块 backend 里的 RPC），但会话正文
+ * 落在 DSH 的 jsonl / 投影缓存 / meta 里，只有宿主侧才拿得到 `workspaceRegistry` 与
+ * `sessionProjectionCache`。模块后端拿不到就退化为「只删业务行」，会留下「员工删了、聊天还在」
+ * 的孤儿（2026-11-14 用户报的正是这个）。缺省 undefined = 宿主未装配该桥，模块侧记日志降级。
+ */
+export interface DasepSessionPurgePort {
+  purgeSessions(request: DasepSessionPurgeRequest): Promise<DasepSessionPurgeResult>
+}
+
 /** registerModuleChannel 所需的 cordis 上下文子集（webServer / connection 必需）。 */
 export interface ModuleRpcContext {
   webServer: ModuleRpcWebServer
@@ -49,6 +92,11 @@ export interface ModuleRpcContext {
    * 模块 backend 可在 apply 里 `register()` 自己的 slash 命令（如 /视频下载）。缺省可空。
    */
   dasepCommands?: DasepCommandService
+  /**
+   * 会话落盘数据清理桥。模块删除业务实体（员工/群/任务）时用它连带清 DSH 侧落盘数据；
+   * 缺省 = 宿主未装配（模块侧记日志、只删业务行）。
+   */
+  dasepSessionPurge?: DasepSessionPurgePort
 }
 
 /** 一个 RPC handler：入参为信封 payload.args，返回任意 JSON 值。 */

@@ -23,7 +23,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 // host/*.ts 由 DSH 以 file:// 直接加载，且本目录不参与包名解析 —— 与 dasep-tools 同约定，
 // import dasep 库统一走相对 dist 路径（编译产物），运行时 / 类型检查一致可解析。
 import { getDefaultLogger, type ILogger, type DasepCommandService } from '@dasep-ai/common'
-import type { ModuleRpcContext } from '@dasep-ai/core'
+import type { ModuleRpcContext, DasepSessionPurgePort } from '@dasep-ai/core'
+// 会话落盘清理桥的进程内单例（dasep-session-delete 注册；模块删除级联用它清 DSH 会话）。
+import { getSessionPurge } from './dasep-session-purge-bridge.ts'
 
 export const name = 'dasep-module-backend'
 
@@ -138,6 +140,20 @@ export function apply(ctx: unknown): void {
       return resolveService('sessionController', (v): v is { create?: unknown } =>
         v !== null && typeof v === 'object' && typeof (v as { create?: unknown }).create === 'function')
     },
+    /**
+     * 会话落盘数据清理桥（我们自己的 `dasep-session-delete` 插件 provide 的 cordis 服务）。
+     *
+     * 用途：模块删除业务实体（员工/群/任务）时，把该实体名下的 DSH 会话一并真删
+     * （归档 → 删 jsonl → 清投影缓存 → 清 meta → 落墓碑），否则「员工删了、聊天还在」。
+     * 同样用惰性 getter：dasep-session-delete 与本插件的装配顺序不保证，sync 段一次性取值
+     * 若落空就永远落空。fail-open：拿不到 → 模块侧记日志、只删业务行。
+     */
+    get dasepSessionPurge(): DasepSessionPurgePort | undefined {
+      // 主通道：进程内单例（dasep-session-delete apply 时注册，与作用域/时序无关）。
+      // 兜底：cordis 服务（若将来换成 provide 注册方式，这里仍能取到）。
+      return getSessionPurge() ?? resolveService('dasepSessionPurge', (v): v is DasepSessionPurgePort =>
+        v !== null && typeof v === 'object' && typeof (v as { purgeSessions?: unknown }).purgeSessions === 'function')
+    },
     // DSH llm 服务（官方 cordis 服务，递进读取）：供模块 backend 复用做 LLM 调用（如结构化抽取）。
     llm: resolveService('llm', (v): v is { stream?: unknown } =>
       v !== null && typeof v === 'object' && typeof (v as { stream?: unknown }).stream === 'function'),
@@ -173,6 +189,7 @@ export function apply(ctx: unknown): void {
     `agentDefaultModel=${backendCtx.agentDefaultModel ? 'ok' : 'MISSING'}, ` +
     `sessions=${backendCtx.sessions ? 'ok' : 'MISSING'}, ` +
     `sessionController=${backendCtx.sessionController ? 'ok' : 'MISSING'}, ` +
+    `dasepSessionPurge=${backendCtx.dasepSessionPurge ? 'ok' : 'MISSING'}, ` +
     `dasepCommands=${backendCtx.dasepCommands ? 'ok' : 'MISSING'}`)
 
   // 后台异步装配：读启用清单 → import 各模块 backend → apply → 收集 disposer。

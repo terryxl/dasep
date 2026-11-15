@@ -35,6 +35,7 @@ import type { AskAnswer, AskRequest, AskRespondResult } from '../../components/Q
 import { DASEP_TOOLS_CHANNEL, getDefaultLogger, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
+import { errorFields } from './log.ts'
 /* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
  *
  * dasep-business 模块的 channel/方法常量**只在模块内**（backend/business-rpc.ts 与
@@ -64,7 +65,7 @@ import type {
   TaskListValue,
 } from './types.ts'
 // DSH 聊天 / 实时流 契约（dasep-common 契约层，浏览器安全）。
-import { createDshStreamClient, type DshStreamClient, type DshStreamError } from './stream.ts'
+import { getSharedStreamClient, type DshStreamClient, type DshStreamError } from './stream.ts'
 import type {
   CommandDescriptor,
   CredentialInfo,
@@ -220,6 +221,15 @@ const SETTINGS_CHANNEL = 'settings'
 const CREDENTIALS_CHANNEL = 'credentials'
 /** dasep-workspaces 桥通道（host/dasep-workspaces.ts，与官方 RPC 无关的 dasep channel）。 */
 const DASEP_WORKSPACES_CHANNEL = 'dasep-workspaces'
+/**
+ * dasep-sessions 桥通道（host/dasep-sessions.ts）：会话列表**瘦身**端点。
+ *
+ * 官方 `session/list` 是首屏 198 KB 全量（`projections` 占 60.8%、281 行里 93% 是数字员工/
+ * 团队会话），而侧栏只消费 id/标题/时间/状态。本通道按 cwd 剔除员工/团队会话，只带
+ * `title` / `sessionListMetadata` 两个投影键 → 约 20 行 4–10 KB。
+ * 失败或未装配时自动回落官方 `session/list`（见 `listSessions`），不留单点。
+ */
+const DASEP_SESSIONS_CHANNEL = 'dasep-sessions'
 /** dasep-config 桥通道（host/dasep-config.ts，桌面端自身偏好配置，独立 yml 存储）。 */
 const DASEP_CONFIG_CHANNEL = 'dasep-config'
 /**
@@ -292,8 +302,16 @@ export interface DshClient {
    * @returns 新派生会话的 sessionId。
    */
   fork(request: SessionForkRequest): Promise<SessionForkValue>
-  /** 列出可见会话（按活跃度排序）。 */
-  listSessions(): Promise<readonly SessionListItem[]>
+  /**
+   * 列出可见会话（按活跃度排序）。
+   *
+   * 先走瘦身端点 `dasep-sessions/list`（`cwd` 过滤 + 只带 title/sessionListMetadata），
+   * 失败回落官方 `session/list`（全量 198 KB）。`cwd` 只影响"看哪个工作空间"，
+   * 不传 = 全量减去数字员工/团队会话。
+   * @param opts - 可选 `cwd`（只看该工作空间）、`limit`（默认 60，服务端封顶 500）、
+   *   `fresh`（绕过 host 侧 3s 复用窗口；写操作后的真值校正才传）。
+   */
+  listSessions(opts?: { cwd?: string; limit?: number; fresh?: boolean }): Promise<readonly SessionListItem[]>
   /**
    * 列出某个 agent（会话）当前**生效**的 slash 命令目录。
    *
@@ -912,7 +930,7 @@ export type RpcClient = DshClient & DasepClient
  */
 export function createDshClient(
   rpc?: DshRpcCaller,
-  streams: DshStreamClient = createDshStreamClient(),
+  streams: DshStreamClient = getSharedStreamClient(),
 ): DshClient {
   const caller = rpc ?? createDshRpc()
   // DSH Remote 端点约定：payload 必须是恰好一个 plain-object 的 args 字段，
@@ -923,11 +941,53 @@ export function createDshClient(
     selectModel: (request) => caller.call<SessionSelectModelValue>(`${CHANNEL}/selectModel`, { args: { request } }),
     // 派生会话：形参名对齐 @Remote 签名 fork(request)（无 signal），gateway 按描述符校验。
     fork: (request) => caller.call<SessionForkValue>(`${CHANNEL}/fork`, { args: { request } }),
-    // 注意：session/list 的形参名是 `_request`（带下划线，见 vendor typert 描述符），
+    // 会话列表：**先走瘦身端点**（`dasep-sessions/list`，cwd 过滤 + 只带两个投影键），
+    // 失败（桥未装配 / 后端异常 / 老版本）再回落官方 `session/list`。
+    // 回落是"绝不比现在更差"的保险：瘦身端点的行是官方行的**子集**（少 cwd 过滤之外的多余键），
+    // 唯一差异是行数更少 —— 一旦它挂了，全量仍然能撑住侧栏。
+    //
+    // 官方 `session/list` 的形参名是 `_request`（带下划线，见 vendor typert 描述符），
     // 线格式必须写成 { _request: {} }；传 {} 会被 gateway 判为
     // `gateway/arguments-invalid: missing "_request"`。
-    listSessions: () =>
-      caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } }).then((value) => value.items),
+    listSessions: async (opts?: { cwd?: string; limit?: number; fresh?: boolean }) => {
+      const args: Record<string, unknown> = {}
+      if (typeof opts?.cwd === 'string' && opts.cwd !== '') args.cwd = opts.cwd
+      if (typeof opts?.limit === 'number') args.limit = opts.limit
+      // `fresh` = 不吃 host 侧 3s 复用窗口（写操作后的真值校正）。不传 = 允许复用。
+      if (opts?.fresh === true) args.fresh = true
+      const startedAt = Date.now()
+      try {
+        const slim = await caller.call<{ items: readonly SessionListItem[] }>(
+          `${DASEP_SESSIONS_CHANNEL}/list`,
+          { args },
+        )
+        if (Array.isArray(slim.items)) {
+          // 诊断口径：前端只该在"首连基线 / 手动刷新 / 写操作校正"时看到这条，
+          // 切会话与轮询**不应**产生它（vendors `ClientSessions` 靠 `$events` 推增量）。
+          log.info('会话列表已拉取', {
+            op: 'listSessions',
+            where: 'services/client.ts#listSessions',
+            fields: { endpoint: 'dasep-sessions/list', rows: slim.items.length, ms: Date.now() - startedAt },
+          })
+          return slim.items
+        }
+        throw new Error('dasep-sessions/list: missing items')
+      } catch (error) {
+        log.warn('瘦身会话列表不可用，回落官方 session/list', {
+          op: 'listSessions',
+          where: 'services/client.ts#listSessions',
+          fields: errorFields(error),
+        })
+        return caller.call<SessionListValue>(`${CHANNEL}/list`, { args: { _request: {} } }).then((value) => {
+          log.info('会话列表已拉取（官方全量回落）', {
+            op: 'listSessions',
+            where: 'services/client.ts#listSessions',
+            fields: { endpoint: 'session/list', rows: value.items.length, ms: Date.now() - startedAt },
+          })
+          return value.items
+        })
+      }
+    },
     listCommands: (agentId: string) =>
       caller.call<readonly CommandDescriptor[]>(`${COMMANDS_CHANNEL}/list`, { args: { agentId } }),
     listDasepCommands: () =>
@@ -1414,6 +1474,9 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
  */
 export function createRpcClient(rpc?: DshRpcCaller): RpcClient {
   const caller = rpc ?? createDshRpc()
-  const streams = createDshStreamClient()
+  // **必须**取共享实例：DSH 服务端对同一 peer 只允许一条 `/api/remote.mux`，
+  // 第二条升级会被 `rejectRemoteStreamUpgrade` 判 409（`stream-server.ts:486`）。
+  // 之前这里各建一条，表现为控制台反复 `409 → 断开 → 重连`。
+  const streams = getSharedStreamClient()
   return { ...createDshClient(caller, streams), ...createDasepClient(caller) }
 }

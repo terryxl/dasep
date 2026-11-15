@@ -3,6 +3,7 @@
   "active-packages": [
     "@deepseek-ai/dsh-workspace",
     "@deepseek-ai/dsh-api-session-controller",
+    "@deepseek-ai/dsh-api-remotes",
     "@deepseek-ai/dsh-api-workspace-controller",
     "@deepseek-ai/dsh-client-file-upload",
     "@deepseek-ai/dsh-api-settings-controller",

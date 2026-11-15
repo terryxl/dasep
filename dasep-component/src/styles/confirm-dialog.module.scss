@@ -117,3 +117,63 @@
 .danger:hover {
   background: var(--red-hover);
 }
+
+.primary:disabled,
+.danger:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* 结构化明细区（删除影响清单等长内容）：独立滚动，内部用语义标签即得统一样式 */
+.details {
+  margin: 10px 18px 2px;
+  padding: 10px 14px 12px;
+  max-height: 46vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--white-10);
+  border-radius: 10px;
+  background: var(--white-04);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--popup-text-2);
+}
+
+.details h4 {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--popup-text);
+}
+
+.details h4:first-child {
+  margin-top: 0;
+}
+
+.details ul {
+  margin: 0;
+  padding-left: 16px;
+  list-style: disc;
+}
+
+.details li {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.details code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--popup-text);
+  overflow-wrap: anywhere;
+}
+
+/* 列表项色点：删除项红、保留项绿。用 data-tone 而非类名 —— 调用方是模块前端，
+   拿不到本 CSS module 的哈希类名，属性选择器才能跨模块生效。 */
+.details li[data-tone='drop']::marker {
+  color: var(--red);
+}
+
+.details li[data-tone='keep']::marker {
+  color: var(--green, #3fb950);
+}
