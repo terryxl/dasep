@@ -97,12 +97,12 @@ function resolveWriteTarget(input: ApprovalDispatchInput): { table: string; op: 
         return undefined
     }
     // 业务 toolId：`<connector>.<entity>.<capability>`
-    const parts = input.toolId.split('.')
-    if (parts.length < 2) return undefined
-    const op = parts[parts.length - 1]
-    if (op !== 'update' && op !== 'delete') return undefined
-    const table = parts.slice(0, -1).join('.')
-    return table === '' ? undefined : { table, op: op as 'update' | 'delete' }
+    const raw = input.toolId
+    // 真实目录的工具名是 `表名_能力`（如 `sys-xxx_voucher_update`），兼容旧 `表名.能力`
+    const match = /([._])(update|delete)$/.exec(raw)
+    if (match === null) return undefined
+    const table = raw.slice(0, -match[0].length)
+    return table === '' ? undefined : { table, op: match[2] as 'update' | 'delete' }
 }
 
 /**

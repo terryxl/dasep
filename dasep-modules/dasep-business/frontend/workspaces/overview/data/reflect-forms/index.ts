@@ -17,17 +17,20 @@
 
 import type { ActionConfig, FieldAccess, MaskKind, ViewConfig, FieldPolicy, ViewAccess } from '@dasep-ai/common'
 import type { RfFormFixture } from './types.ts'
-import { VOUCHER_FIXTURE } from './voucher.ts'
-import { BALANCE_FIXTURE } from './balance.ts'
-import { ASSET_CARD_FIXTURE } from './asset-card.ts'
+// ⚠️ 2026-11-16：全域数映改走真实目录（后端 reflectCatalog），示例表单件**已下线**。
+//    三份 fixture（voucher / balance / asset-card）保留在仓库里备查，但**不再注册、不再打包进树**。
+//    要恢复示例数据，把下面三行 import 与 REFLECT_FORMS 的取值还原即可。
+// import { VOUCHER_FIXTURE } from './voucher.ts'
+// import { BALANCE_FIXTURE } from './balance.ts'
+// import { ASSET_CARD_FIXTURE } from './asset-card.ts'
 
 export type { RfFormFixture, RfFormLayout } from './types.ts'
-export { VOUCHER_FIXTURE } from './voucher.ts'
-export { BALANCE_FIXTURE } from './balance.ts'
-export { ASSET_CARD_FIXTURE } from './asset-card.ts'
+// export { VOUCHER_FIXTURE } from './voucher.ts'
+// export { BALANCE_FIXTURE } from './balance.ts'
+// export { ASSET_CARD_FIXTURE } from './asset-card.ts'
 
-/** 已备好 mock 件的业务（按 `RfFormFixture.businessId` 关联目录里的表单种子）。 */
-export const REFLECT_FORMS: readonly RfFormFixture[] = [VOUCHER_FIXTURE, BALANCE_FIXTURE, ASSET_CARD_FIXTURE]
+/** 已备好 mock 件的业务 —— **已清空**：真实表单的契约来自后端「已提交契约」。 */
+export const REFLECT_FORMS: readonly RfFormFixture[] = []
 
 const BY_BUSINESS = new Map(REFLECT_FORMS.map((fixture) => [fixture.businessId, fixture]))
 

@@ -53,16 +53,19 @@ import {
     type ViewAccess,
     type ViewDescriptor,
 } from '@dasep-ai/common'
-import {
-    ASSETS,
-    ASSETS_REVISION,
-    businessOfViewId,
-    CONNECTORS,
-    specOfViewId as mockSpecOfViewId,
-    VIEWS,
-    viewOfBusiness,
-} from './permission-catalog.ts'
-import { fixtureOfBusiness, type RfFormFixture } from './reflect-forms/index.ts'
+// ⚠️ 2026-11-16：示例（mock）目录**已下线**，全域数映只读真实目录。
+//    要恢复示例数据，把下面这段 import 与「mock 兜底」的分支还原即可。
+// import {
+//     ASSETS,
+//     ASSETS_REVISION,
+//     businessOfViewId,
+//     CONNECTORS,
+//     specOfViewId as mockSpecOfViewId,
+//     VIEWS,
+//     viewOfBusiness,
+// } from './permission-catalog.ts'
+// import { fixtureOfBusiness, type RfFormFixture } from './reflect-forms/index.ts'
+import type { RfFormFixture } from './reflect-forms/types.ts'
 
 /** 能力闸门的展示文案（左树提示 / 按钮标题共用）—— 从目录透出，组件不必直接依赖 catalog。 */
 export { capabilityLabel } from './permission-catalog.ts'
@@ -74,11 +77,8 @@ export { capabilityLabel } from './permission-catalog.ts'
  */
 export function specOfViewId(viewId: string | undefined): ResourceSpec | undefined {
     if (viewId === undefined) return undefined
-    if (REAL !== null) {
-        const spec = REAL.specs.get(viewId)
-        if (spec !== undefined) return spec
-    }
-    return mockSpecOfViewId(viewId)
+    // ★ 2026-11-16：只认真实目录的已提交契约；没有就是没有（不再回落示例契约）
+    return REAL?.specs.get(viewId)
 }
 
 /**
@@ -105,37 +105,21 @@ export interface RfActive {
     viewId?: string
 }
 
-/** 树的全部输入（一处给全，页面 / 测试共用）—— ★ 这就是「云端那几份数据」的汇合点。 */
-export const REFLECT_INPUT: ReflectTreeInput = {
-    connectors: CONNECTORS,
-    views: VIEWS,
-    assets: ASSETS,
-    revision: ASSETS_REVISION,
-}
-
-/** ★ 一次求值：树与右侧共用（§6.9.4「同一 revision」）。 */
-const EVALUATED = evalAssets(ASSETS)
-
 /**
- * ★ 派生出的授权树 —— **页面只认它**。
+ * ★ 2026-11-16：**不再有 mock 树**。
  *
- * 形状与云端 `GET /api/v1/authorization/business-tree` 的响应**完全一致**：
- * 云端直接下发树时，本常量换成那次 fetch 的结果即可，组件一行不改。
+ * 原来的 `REFLECT_INPUT / REFLECT_TREE / REFLECT_SYSTEMS / REFLECT_COUNTS` 是示例目录
+ * （用友 ERP / 泛微 OA / 飞书 / 钉钉 / 金蝶 ERP 那 5 个系统）派生的，已整体下线：
+ * 真源只剩后端 `dasep_business_system` + 已提交契约编译出的 `ResourceSpec`。
+ * 下面的 `EMPTY_TREE` 仅用于「真实目录还没加载 / 加载失败」时保持函数签名不变（对外是空树）。
  */
-export const REFLECT_TREE: ReflectTreeDto = buildReflectTree(REFLECT_INPUT)
+const EMPTY_TREE: ReflectTreeDto = buildReflectTree({ connectors: [], views: [], assets: [], revision: 'empty' })
 
-/** 左树数据源 —— `ReflectTreeDto.systems` **原样转发**，不投影、不改名。 */
-export const REFLECT_SYSTEMS: readonly ReflectSystemNode[] = REFLECT_TREE.systems
+/** 左树数据源（空树占位；实际永远走 `reflectSystems()`，它优先真实目录）。 */
+export const REFLECT_SYSTEMS: readonly ReflectSystemNode[] = EMPTY_TREE.systems
 
-/** 系统 / 模块 / 业务总数（左栏头部卡片副标题）—— **只数可见的**（= 授权的投影）。 */
-const TREE_COUNTS = countTree(REFLECT_TREE)
-
-/** 左栏头部卡片用（「N 个系统 · M 个业务」；业务 = 一张表单 = 一个树叶子）。 */
-export const REFLECT_COUNTS = {
-    systems: TREE_COUNTS.systems,
-    modules: TREE_COUNTS.modules,
-    businesses: TREE_COUNTS.views,
-} as const
+/** 兼容旧引用：示例树已删除，指向空树。 */
+export const REFLECT_TREE: ReflectTreeDto = EMPTY_TREE
 
 /* ────────────────────────────────────────────── 真实目录（P3：本次会话新增） */
 
@@ -214,14 +198,14 @@ export async function loadRealCatalog(): Promise<boolean> {
     }
 }
 
-/** 左树数据源：真实目录优先，否则 mock。 */
+/** 左树数据源：**只读真实目录**（没加载 / 加载失败 → 空树，不再给示例数据）。 */
 export function reflectSystems(): readonly ReflectSystemNode[] {
-    return REAL?.tree.systems ?? REFLECT_SYSTEMS
+    return REAL?.tree.systems ?? EMPTY_TREE.systems
 }
 
-/** 头部卡片计数：真实目录优先，否则 mock。 */
+/** 头部卡片计数：只读真实目录（空 → 0 个系统）。 */
 export function reflectCounts(): { systems: number; modules: number; businesses: number } {
-    return REAL?.counts ?? REFLECT_COUNTS
+    return REAL?.counts ?? { systems: 0, modules: 0, businesses: 0 }
 }
 
 /** 数据范围的人话（页面顶栏提示用）。★ 本地文案，**不属于契约**。 */
@@ -279,19 +263,8 @@ export function viewIdOfRef(ref: {
         ]
         for (const { leaf, moduleId } of leaves) {
             if (ref.module !== undefined && ref.module !== '' && (moduleId ?? '') !== ref.module) continue
-            // ★ 真实目录：`#` 引用写出去的 `form` 就是 viewId（没有 mock 的 businessId 一层）
-            if (REAL !== null) {
-                if (ref.form !== undefined && leaf.viewId !== ref.form) continue
-                return leaf.viewId
-            }
-            const businessId = businessOfViewId(leaf.viewId)
-            if (ref.businessId !== undefined && businessId !== ref.businessId) continue
-            if (ref.form !== undefined) {
-                const meta = businessId === undefined ? undefined : viewOfBusiness(businessId)
-                // 与写出去的口径同一条：`entity ?? businessId`
-                const code = meta?.entity ?? businessId
-                if (code !== ref.form) continue
-            }
+            // ★ 真实目录：`#` 引用写出去的 `form` 就是 viewId（示例目录已下线，只剩这一种口径）
+            if (ref.form !== undefined && leaf.viewId !== ref.form) continue
             return leaf.viewId
         }
     }
@@ -299,14 +272,13 @@ export function viewIdOfRef(ref: {
 }
 
 /**
- * 树叶子（`viewId`）→ mock 契约件。
+ * 树叶子（`viewId`）→ 示例契约件 —— **已停用**（2026-11-16 示例目录下线）。
  *
- * ⚠️ 这一层归一只在本文件做：`reflect-forms/index.ts` **不认识** `viewId`（它按 businessId 索引），
- * 而 `viewId` 由目录侧的 `deriveFromOpenApiDocument` 产出 —— 两边的桥就是 `businessOfViewId()`。
- * 放在这里还顺手避免了 `reflect-forms` 反向 import `permission-catalog` 造成的循环依赖。
+ * 保留函数只为不改调用方签名：现在永远返回 `undefined`，表单契约改由 `specOfViewId()`
+ * 从真实目录（已提交契约）取。
  */
-export function reflectFormOf(viewId: string | undefined): RfFormFixture | undefined {
-    return viewId === undefined ? undefined : fixtureOfBusiness(businessOfViewId(viewId))
+export function reflectFormOf(_viewId: string | undefined): RfFormFixture | undefined {
+    return undefined
 }
 
 /**
@@ -328,10 +300,9 @@ export function realFormOf(viewId: string | undefined): RfFormFixture | undefine
     }
 }
 
-/** 某张表单的授权读面（右侧渲染按钮 / 字段策略用）—— 与左树同源同版。 */
+/** 某张表单的授权读面（右侧渲染按钮 / 字段策略用）—— 只读真实目录；没有目录 = 无任何能力。 */
 export function businessAccess(viewId: string | undefined): ViewAccess {
-    if (REAL !== null) return viewAccess(viewId ?? '', REAL.views, REAL.evaled)
-    return viewAccess(viewId ?? '', VIEWS, EVALUATED)
+    return viewAccess(viewId ?? '', REAL?.views ?? [], REAL?.evaled ?? evalAssets([]))
 }
 
 /**
@@ -357,50 +328,23 @@ export interface ReflectFormRef {
 
 /** 全部可引用的表单（按树的显示顺序）。 */
 export function formRefs(): readonly ReflectFormRef[] {
-    // ★ 真实目录：`form` 直接写 viewId（后端 `reflectQuery` 就按它找回契约），与 mock 分支各自自洽
-    if (REAL !== null) {
-        const out: ReflectFormRef[] = []
-        const pushReal = (view: ReflectViewNode, sys: ReflectSystemNode, moduleId?: string): void => {
-            out.push({
-                title: view.title,
-                sourceLabel: `全域数映·${sys.instanceName}·${view.title}`,
-                data: {
-                    system: sys.connectorId,
-                    kind: 'mcp',
-                    ...(moduleId === undefined ? {} : { module: moduleId }),
-                    form: view.viewId,
-                },
-            })
-        }
-        for (const system of reflectSystems()) {
-            for (const mod of system.modules) for (const view of mod.views) pushReal(view, system, mod.moduleId)
-            for (const view of system.views ?? []) pushReal(view, system)
-        }
-        return out
-    }
+    // ★ 只读真实目录：`form` 直接写 viewId（后端 `reflectQuery` 就按它找回契约）
     const out: ReflectFormRef[] = []
-    const push = (view: ReflectViewNode, systemDisplay: string): void => {
-        const businessId = businessOfViewId(view.viewId)
-        const seed = businessId === undefined ? undefined : viewOfBusiness(businessId)
-        if (seed === undefined) return
+    const pushReal = (view: ReflectViewNode, sys: ReflectSystemNode, moduleId?: string): void => {
         out.push({
             title: view.title,
-            // 抬头是「来源页·三方系统·表单」：同一张「凭证管理」在多个 ERP 里都有，
-            // 只写「全域数映·凭证管理」看不出数据从哪个系统来（`<mcp src>` 直接用它）。
-            // 三方系统段 = 左树显示名（`instanceName`），名字动态取自树节点，不另起名。
-            sourceLabel: `全域数映·${systemDisplay}·${view.title}`,
+            sourceLabel: `全域数映·${sys.instanceName}·${view.title}`,
             data: {
-                system: seed.connectorId,
+                system: sys.connectorId,
                 kind: 'mcp',
-                ...(seed.moduleId === undefined ? {} : { module: seed.moduleId }),
-                form: seed.entity ?? seed.businessId,
+                ...(moduleId === undefined ? {} : { module: moduleId }),
+                form: view.viewId,
             },
         })
     }
-    for (const system of REFLECT_SYSTEMS) {
-        for (const mod of system.modules) for (const view of mod.views) push(view, system.instanceName)
-        // 无模块层的系统（飞书 / 钉钉 / 企业微信）：叶子直挂系统
-        for (const view of system.views ?? []) push(view, system.instanceName)
+    for (const system of reflectSystems()) {
+        for (const mod of system.modules) for (const view of mod.views) pushReal(view, system, mod.moduleId)
+        for (const view of system.views ?? []) pushReal(view, system)
     }
     return out
 }

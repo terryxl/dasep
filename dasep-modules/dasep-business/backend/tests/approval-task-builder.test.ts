@@ -7,7 +7,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createApprovalTask, parseDuration, buildArgsSummary, hashString, decideApproval, type ApprovalSubject } from '@dasep-ai/common'
-import { APPROVAL_POLICY, BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from '../src/approval/index.ts'
+import { APPROVAL_POLICY } from '../src/approval/index.ts'
+import { BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from './fixtures/business-catalog.fixture.ts'
 import { userPermissionSnapshotOf } from '../src/permission-snapshot.ts'
 
 const NOW = Date.parse('2026-10-17T09:00:00.000Z')

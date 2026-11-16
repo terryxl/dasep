@@ -21,13 +21,7 @@
 import { getDefaultLogger } from '@dasep-ai/common'
 import type { ApprovalCenter, ApprovalToolRegistration } from '@dasep-ai/core'
 import { APPROVAL_POLICY } from '../data/approval-policy.ts'
-import {
-    BUSINESS_ASSETS,
-    BUSINESS_CATALOG,
-    BUSINESS_CONNECTORS,
-    BUSINESS_OPERATIONS,
-    BUSINESS_VIEWS,
-} from '../data/business-catalog.ts'
+import { BUSINESS_CATALOG, businessCatalogState, writeLikeOperations } from '../data/business-catalog.ts'
 
 /** 日志定位（仓库相对路径 + 方法名）。 */
 const WHERE = { file: 'dasep-modules/dasep-business/backend/src/approval/register.ts' }
@@ -36,24 +30,24 @@ const WHERE = { file: 'dasep-modules/dasep-business/backend/src/approval/registe
 const log = () => getDefaultLogger('dasep-business-store')
 
 /**
- * 构建业务写类工具声明 —— 遍历 `BUSINESS_OPERATIONS`，取写类工具：
- * `op.verb === 'update' || op.verb === 'delete'`（即 `op.writeLike` 且 capability ∈ update/delete；
- * `create` / `import` 本期不注册为审批监管工具 —— 与桌面旧闸门的监管范围一致）。
+ * 构建业务写类工具声明 —— 遍历**真实目录**里的写类操作
+ * （`op.verb === 'update' || op.verb === 'delete'`；`create` / `import` 本期不注册为审批监管工具，
+ * 与桌面旧闸门的监管范围一致）。
  *
- * 每条声明带全量判定真源（assets / operations / connectors / views），骨架期冗余可接受。
+ * 目录来自 `dasep_business_system` + 已提交契约（启动期注入）；**表为空 ⇒ 返回空数组**，
+ * 不再有第二份手写种子。每条声明带全量判定真源（assets / operations / connectors / views）。
  */
 export function buildBusinessWriteRegistrations(): ApprovalToolRegistration[] {
-    return BUSINESS_OPERATIONS.filter(
-        (op) => op.verb === 'update' || op.verb === 'delete',
-    ).map((op): ApprovalToolRegistration => ({
+    const state = businessCatalogState()
+    return writeLikeOperations().map((op): ApprovalToolRegistration => ({
         toolId: op.toolId,
         policy: APPROVAL_POLICY,
         catalog: BUSINESS_CATALOG,
         permissions: { allowedVerbs: [op.verb], maxRisk: 'high' },
-        assets: BUSINESS_ASSETS,
-        operations: BUSINESS_OPERATIONS,
-        connectors: BUSINESS_CONNECTORS,
-        views: BUSINESS_VIEWS,
+        assets: state.assets,
+        operations: state.operations,
+        connectors: state.connectors,
+        views: state.views,
     }))
 }
 

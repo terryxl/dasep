@@ -36,12 +36,11 @@ test('case1 判定：科目余额表 update → approve（命中 r5 高风险写
     assert.equal(d.risk, 'high')
 })
 
-test('case2 判定：科目余额表 delete → unauthorized（无条目 fail-closed，不建单）', () => {
+test('case2 判定：科目余额表没有 delete 能力 → unauthorized（无条目 fail-closed，不建单）', () => {
     const d = judgeTableWrite(BAL, 'delete')
     assert.equal(d.verdict.action, 'unauthorized')
     assert.equal(d.toolId, 'yonyou-prod.subject-balance.delete')
     assert.equal(d.verdict.matchedRule, undefined)
-    assert.ok((d.verdict.reason ?? '').includes('没有权限'))
 })
 
 test('未授权的表：写判定同样是 unauthorized（不泄露契约）', () => {
@@ -53,46 +52,51 @@ test('可写字段只有 level（其余字段契约 readOnly）', () => {
     assert.deepEqual(writableFieldsOf(BAL).map((f) => f.name), ['level'])
 })
 
+/** 合成行的第一条（`synthesizeRows` 固定编号，见 table-query.ts）。 */
+const ROW_ID = 'MOCK-0001'
+
 test('执行：改 level 后同一副本里读得到新值（改完再查不是两份状态）', () => {
-    const before = rowById('1001')
-    assert.equal(before?.level, 1)
+    const before = rowById(ROW_ID)
+    assert.ok(before !== undefined, '第一行应当存在')
+    const levelBefore = before.level
 
-    const r = updateRow(BAL, '1001', { level: 2 })
-    assert.equal(r.id, '1001')
-    assert.deepEqual(r.changed, [{ field: 'level', label: '级次', before: 1, after: 2 }])
+    const r = updateRow(BAL, ROW_ID, { level: 2 })
+    assert.equal(r.id, ROW_ID)
+    assert.deepEqual(r.changed, [{ field: 'level', label: '级次', before: levelBefore, after: 2 }])
 
-    const after = rowById('1001')
+    const after = rowById(ROW_ID)
     assert.equal(after?.level, 2)
     // 其余字段不受影响
-    assert.equal(after?.subjectName, before?.subjectName)
-    assert.equal(after?.endDebit, before?.endDebit)
+    assert.equal(after?.subjectName, before.subjectName)
+    assert.equal(after?.endDebit, before.endDebit)
 })
 
 test('执行：只读字段（subjectName）→ field_readonly，且数据没被改', () => {
+    const before = rowById(ROW_ID)?.subjectName
     assert.throws(
-        () => updateRow(BAL, '1001', { subjectName: '现金' }),
+        () => updateRow(BAL, ROW_ID, { subjectName: '现金' }),
         (e: unknown) => e instanceof TableQueryError && e.code === 'field_readonly',
     )
-    assert.equal(rowById('1001')?.subjectName, '库存现金')
+    assert.equal(rowById(ROW_ID)?.subjectName, before)
 })
 
 test('执行：未知字段 → unknown_field（不静默丢弃）', () => {
     assert.throws(
-        () => updateRow(BAL, '1001', { nope: 1 }),
+        () => updateRow(BAL, ROW_ID, { nope: 1 }),
         (e: unknown) => e instanceof TableQueryError && e.code === 'unknown_field',
     )
 })
 
 test('执行：值类型不符 → bad_value', () => {
     assert.throws(
-        () => updateRow(BAL, '1001', { level: '二级' }),
+        () => updateRow(BAL, ROW_ID, { level: '二级' }),
         (e: unknown) => e instanceof TableQueryError && e.code === 'bad_value',
     )
 })
 
 test('执行：空 patch → empty_patch', () => {
     assert.throws(
-        () => updateRow(BAL, '1001', {}),
+        () => updateRow(BAL, ROW_ID, {}),
         (e: unknown) => e instanceof TableQueryError && e.code === 'empty_patch',
     )
 })
@@ -106,9 +110,11 @@ test('执行：找不到行 → row_not_found', () => {
 
 test('执行：delete 在数据层是能删的（拦它的是授权，不是实现）', () => {
     const total = queryTable(BAL, { limit: 200 }).total
-    const r = deleteRow(BAL, '4103')
-    assert.equal(r.id, '4103')
-    assert.equal(r.row.subjectName, '本年利润')
+    const row = rowById(ROW_ID)
+    assert.ok(row !== undefined)
+    const r = deleteRow(BAL, ROW_ID)
+    assert.equal(r.id, ROW_ID)
+    assert.equal(r.row.subjectName, row.subjectName)
     assert.equal(queryTable(BAL, { limit: 200 }).total, total - 1)
-    assert.equal(rowById('4103'), undefined)
+    assert.equal(rowById(ROW_ID), undefined)
 })

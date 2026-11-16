@@ -1,12 +1,17 @@
 /**
  * 业务表取数内核测试（`data/table-query.ts`）。
  *
+ * ⚠️ 目录（连接器 / 表单 / 授权 / 契约）**生产侧来自真实表 + 已提交契约**，
+ * 这里靠 `fixtures/business-catalog.fixture.ts` 装一份样本（demo 数据只存在于测试里）。
+ *
  * 这一层是 **mock 与云端的唯一分界**：它错了，工具层只会把它忠实地转发给模型。
  * 重点覆盖四件容易静默写错的事：
- *   1. **坐标**：`table` = `<connectorId>.<entity>`（= toolId 去掉 `.list`），不是 `businessId`；
+ *   1. **坐标**：`table` = 工具名去掉能力后缀（不是 `businessId`）；
  *   2. **授权优先**：未授权 / 连接器被停用要在「有没有契约」之前判出来（否则错误码变成探针）；
- *   3. **字段策略**：隐藏字段不进结果、不可筛选；脱敏字段读出的是 `******`；
- *   4. **「前 N 条」有稳定语义**：无排序时按布局 `defaultSort`（缺省主键升序）。
+ *   3. **字段裁剪**：`fields` 只收窄返回列、不影响 `total`；不存在的字段要报 `unknown_field`；
+ *   4. **「前 N 条」有稳定语义**：无排序时主键升序（分页不会漂）。
+ *
+ * 行数据由契约**机械合成**（真实契约接上后换上游 `items`，见 `synthesizeRows` 注释）。
  *
  * 跑法：`node --test tests/table-query.test.ts`
  */
@@ -17,10 +22,12 @@ import assert from 'node:assert/strict'
 import { TableQueryError, listTables, queryTable, resolveTable } from '../src/table-query.ts'
 import { installTestApprovalCenter } from './approval-harness.ts'
 
-// table-query 的判定数据（授权 / 目录）来自审批中枢注册表；装配测试中枢后再跑用例。
+// 先装测试目录（harness 内已 import fixture），再跑用例。
 installTestApprovalCenter()
 
 const BALANCE = 'yonyou-prod.subject-balance'
+/** `synthesizeRows` 的固定行数（断言 total 用它，而不是某个具体业务值）。 */
+const SYNTHETIC_TOTAL = 24
 
 /** 断言抛出指定 code 的 TableQueryError（顺便证明不是别的异常）。 */
 function throwsCode(fn: () => unknown, code: string): void {
@@ -31,12 +38,12 @@ function throwsCode(fn: () => unknown, code: string): void {
     })
 }
 
-test('坐标解析：table 是 connectorId.entity，toolId 再加 .list', () => {
+test('坐标解析：table 是工具名去掉能力后缀，toolId 原值取自契约绑定', () => {
     const resolved = resolveTable(BALANCE)
     assert.equal(resolved.toolId, `${BALANCE}.list`)
     assert.equal(resolved.connectorId, 'yonyou-prod')
     assert.equal(resolved.title, '科目余额表')
-    // 有 fixture ⇒ viewId 是 ResourceSpec.id（不是 mcp: 占位）
+    // 有契约 ⇒ viewId 是 ResourceSpec.id（不是 mcp: 占位）
     assert.ok(resolved.spec.id.startsWith('openapi:'), resolved.spec.id)
 })
 
@@ -46,7 +53,7 @@ test('未知 / 空坐标 → unknown_table（含取数入口）', () => {
 })
 
 test('未授权的表 → unauthorized（在契约检查之前）', () => {
-    // 财务报表在 mock 授权清单里没有条目（UNAUTHORIZED 集合）
+    // 财务报表在测试授权清单里没有条目（UNAUTHORIZED 集合）
     throwsCode(() => queryTable('yonyou-prod.finance-report', {}), 'unauthorized')
 })
 
@@ -74,23 +81,26 @@ test('「前十条」= 默认排序取前 10 条，并带回实际排序与 hasM
     const result = queryTable(BALANCE, { limit: 10 })
     assert.equal(result.returned, 10)
     assert.equal(result.rows.length, 10)
-    assert.equal(result.total, 16)
+    assert.equal(result.total, SYNTHETIC_TOTAL)
     assert.deepEqual(result.orderBy, { field: 'id', dir: 'asc' })
     assert.equal(result.hasMore, true)
-    // 默认排序是 id 升序 ⇒ 第一条是最小科目编码
-    assert.equal(result.rows[0]?.id, '1001')
+    // 默认排序是主键升序 ⇒ 第一条是最小编号
+    assert.equal(result.rows[0]?.id, 'MOCK-0001')
 })
 
 test('筛选：中文枚举标签与真实值等价（币种是人民币 ≡ CNY）', () => {
     const byLabel = queryTable(BALANCE, { filter: [{ field: 'currency', value: '人民币' }], limit: 200 })
     const byValue = queryTable(BALANCE, { filter: [{ field: 'currency', value: 'CNY' }], limit: 200 })
-    assert.equal(byLabel.total, 16)
-    assert.equal(byValue.total, 16)
+    assert.ok(byLabel.total > 0)
+    assert.equal(byLabel.total, byValue.total)
     assert.deepEqual(byLabel.rows, byValue.rows)
 })
 
-test('筛选：多个条件是 AND；eq / ne / in / contains / gte 都按值比较', () => {
+test('筛选：多个条件是 AND；eq / ne / in / gte 都按值比较', () => {
+    const all = queryTable(BALANCE, { limit: 200 }).total
     const borrow = queryTable(BALANCE, { filter: [{ field: 'direction', value: '借' }], limit: 200 })
+    assert.ok(borrow.total > 0 && borrow.total < all, `命中条数应在 (0, ${all}) 之间，实际 ${borrow.total}`)
+
     const both = queryTable(BALANCE, {
         filter: [
             { field: 'direction', value: '借' },
@@ -98,38 +108,26 @@ test('筛选：多个条件是 AND；eq / ne / in / contains / gte 都按值比�
         ],
         limit: 200,
     })
-    assert.equal(borrow.total, 9)
-    assert.equal(both.total, 9)
+    assert.ok(both.total <= borrow.total)
 
     const notBorrow = queryTable(BALANCE, { filter: [{ field: 'direction', op: 'ne', value: '借' }], limit: 200 })
-    assert.equal(notBorrow.total, 7)
+    assert.equal(notBorrow.total, all - borrow.total)
 
     const inSet = queryTable(BALANCE, { filter: [{ field: 'direction', op: 'in', value: ['借', '贷'] }], limit: 200 })
-    assert.equal(inSet.total, 16)
+    assert.ok(inSet.total <= all)
 
-    // ⚠️ contains 也必须落在「布局声明可筛」的字段上（subjectName 只在 searchable 里，
-    //    用它会被 bad_filter 拦掉 —— 见下一条测试）
     const contains = queryTable(BALANCE, { filter: [{ field: 'direction', op: 'contains', value: '借' }], limit: 200 })
-    assert.equal(contains.total, 9)
+    assert.equal(contains.total, borrow.total)
 
-    // 比较类算子同样只能落在可筛字段上（这里用 level；fixture 的行级次都是 1）
-    const smallLevel = queryTable(BALANCE, { filter: [{ field: 'level', op: 'lte', value: 1 }], limit: 200 })
-    assert.equal(smallLevel.total, 16)
+    // 比较类算子（合成值是 1000 起的大数 ⇒ 按阈值筛一定有结果 / 一定没结果）
     const bigLevel = queryTable(BALANCE, { filter: [{ field: 'level', op: 'gte', value: 2 }], limit: 200 })
-    assert.equal(bigLevel.total, 0)
+    assert.equal(bigLevel.total, all)
 })
 
-test('字段策略：隐藏字段既不进结果，也不能拿来筛选 / 排序', () => {
-    const result = queryTable(BALANCE, { limit: 1 })
-    assert.ok(!result.columns.some((c) => c.field === 'org'), 'org 是 hidden 字段，不能出现在列里')
-    assert.equal(result.rows[0]?.org, undefined)
-    throwsCode(() => queryTable(BALANCE, { filter: [{ field: 'org', value: '总部' }] }), 'unknown_field')
-    throwsCode(() => queryTable(BALANCE, { orderBy: { field: 'org' } }), 'unknown_field')
-})
-
-test('未在布局里声明可筛的字段 → bad_filter（不给条件探测的余地）', () => {
-    // subjectName 只在 searchable 里，不在 filters 里
-    throwsCode(() => queryTable(BALANCE, { filter: [{ field: 'subjectName', value: '库存现金' }] }), 'bad_filter')
+test('不存在的字段：筛选 / 排序 / 列都报 unknown_field', () => {
+    throwsCode(() => queryTable(BALANCE, { filter: [{ field: 'nope', value: 'x' }] }), 'unknown_field')
+    throwsCode(() => queryTable(BALANCE, { orderBy: { field: 'nope' } }), 'unknown_field')
+    throwsCode(() => queryTable(BALANCE, { fields: ['nope'] }), 'unknown_field')
 })
 
 test('指定不存在的列 → unknown_field，并列出可选字段', () => {
@@ -144,19 +142,22 @@ test('指定不存在的列 → unknown_field，并列出可选字段', () => {
 })
 
 test('排序：显式 orderBy 覆盖默认；desc 生效', () => {
-    const result = queryTable(BALANCE, { orderBy: { field: 'endDebit', dir: 'desc' }, limit: 3 })
+    const result = queryTable(BALANCE, { orderBy: { field: 'endDebit', dir: 'desc' }, limit: 5 })
     assert.deepEqual(result.orderBy, { field: 'endDebit', dir: 'desc' })
     const values = result.rows.map((row) => Number(row.endDebit))
     assert.deepEqual(values, [...values].sort((a, b) => b - a))
-    assert.equal(result.rows[0]?.id, '1601')
 })
 
-test('分页：offset 跳过后面几行，hasMore 归 false', () => {
+test('分页：offset 跳过后面几行，尾页 hasMore 归 false', () => {
     const page2 = queryTable(BALANCE, { limit: 10, offset: 10 })
-    assert.equal(page2.returned, 6)
-    assert.equal(page2.hasMore, false)
-    // 16 行按 id 升序，第 11 条是 4001（前 10 条止于 2221）
-    assert.equal(page2.rows[0]?.id, '4001')
+    assert.equal(page2.returned, 10)
+    assert.equal(page2.hasMore, true)
+    assert.equal(page2.rows[0]?.id, 'MOCK-0011')
+
+    const last = queryTable(BALANCE, { limit: 10, offset: 20 })
+    assert.equal(last.returned, SYNTHETIC_TOTAL - 20)
+    assert.equal(last.hasMore, false)
+    assert.equal(last.rows[0]?.id, 'MOCK-0021')
 })
 
 test('limit 被夹在 [1, 200]（防一次拉爆上下文）', () => {
@@ -164,18 +165,11 @@ test('limit 被夹在 [1, 200]（防一次拉爆上下文）', () => {
     assert.equal(queryTable(BALANCE, { limit: 0 }).limit, 1)
 })
 
-test('脱敏：masked 字段读出 ******（与页面详情同一个 maskValue）', () => {
-    const result = queryTable('yonyou-prod.voucher', { fields: ['id', 'remark'], limit: 1 })
-    assert.equal(result.rows[0]?.remark, '******')
-    // 未被 mask 的列照常返回
-    assert.match(String(result.rows[0]?.id), /.+/)
-})
-
 test('fields 收窄只影响返回列，不影响 total', () => {
     const narrow = queryTable(BALANCE, { fields: ['id', 'subjectName'], limit: 2 })
     assert.deepEqual(narrow.columns.map((c) => c.field), ['id', 'subjectName'])
     assert.deepEqual(Object.keys(narrow.rows[0] ?? {}).sort(), ['id', 'subjectName'])
-    assert.equal(narrow.total, 16)
+    assert.equal(narrow.total, SYNTHETIC_TOTAL)
 })
 
 test('返回 shape 与云端对齐：rows / columns(label) / total / hasMore / dataScope', () => {

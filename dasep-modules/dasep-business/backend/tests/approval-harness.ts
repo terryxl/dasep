@@ -15,6 +15,8 @@
 
 import { createApprovalToolRegistry, setApprovalCenter, type ApprovalCenter } from '@dasep-ai/core'
 import { buildBusinessWriteRegistrations } from '../src/approval/register.ts'
+// ★ 先装 demo 目录（生产侧目录来自真实表 + 已提交契约；这份样本只在测试里）
+import './fixtures/business-catalog.fixture.ts'
 
 /** 装配测试用审批中枢并设为进程级单例（幂等可重放）。 */
 export function installTestApprovalCenter(): void {

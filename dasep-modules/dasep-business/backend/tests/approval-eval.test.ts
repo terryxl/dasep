@@ -10,7 +10,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decideApproval, type ApprovalCatalogLookup, type ApprovalSubject } from '@dasep-ai/common'
-import { APPROVAL_POLICY, BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from '../src/approval/index.ts'
+import { APPROVAL_POLICY } from '../src/approval/index.ts'
+import { BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from './fixtures/business-catalog.fixture.ts'
 import { userPermissionSnapshotOf } from '../src/permission-snapshot.ts'
 
 // 从 backend 判定真源构造快照（不依赖审批中枢运行时）。

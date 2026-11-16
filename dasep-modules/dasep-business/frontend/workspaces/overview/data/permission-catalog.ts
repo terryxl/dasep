@@ -37,7 +37,8 @@
  */
 
 import { type AuthorizationEntry, type CapabilityKind, type ConnectorDescriptor, type DataScope, type FieldPolicy, type OperationDescriptor, type OperationVerb, type PermissionScope, type ViewBinding, type ViewDescriptor, type ResourceSpec, deriveFromOpenApiDocument } from '@dasep-ai/common'
-import { BALANCE_FIXTURE, VOUCHER_FIXTURE, ASSET_CARD_FIXTURE } from './reflect-forms/index.ts'
+// ⚠️ 2026-11-16：示例表单件已下线（全域数映改读真实目录）。fixture 通路保留，但不再注入任何 mock 件。
+// import { BALANCE_FIXTURE, VOUCHER_FIXTURE, ASSET_CARD_FIXTURE } from './reflect-forms/index.ts'
 import type { RfFormFixture } from './reflect-forms/types.ts'
 
 /** 授权清单 + 树的版本戳（两者必须同一版，§6.9.4 硬约束）。 */
@@ -125,7 +126,7 @@ const SYSTEM_SEEDS: readonly SystemSeed[] = [
                         businessId: 'yonyou-gl-1',
                         title: '凭证管理',
                         entity: 'voucher',
-                        fixture: VOUCHER_FIXTURE,
+                        // fixture: VOUCHER_FIXTURE,   // 示例件已下线：真实契约来自后端 reflectCatalog
                         risk: 'high',
                         capabilities: ['list', 'get', 'create', 'update', 'delete', 'export'],
                         // 字段级 + 数据范围（挂 list 条目）：期间只读、备注脱敏、只看本部门及下级
@@ -136,7 +137,7 @@ const SYSTEM_SEEDS: readonly SystemSeed[] = [
                         businessId: 'yonyou-gl-2',
                         title: '科目余额表',
                         entity: 'subject-balance',
-                        fixture: BALANCE_FIXTURE,
+                        // fixture: BALANCE_FIXTURE,   // 示例件已下线
                         // ⚠️ 不写 seed.risk：写类能力（update）自动落 risk='high'（OPERATIONS 展开规则），
                         // 使 r5（L4 高危写 approve）命中 → 「可操作但需审核」；list/get 仍为 low 直接放行。
                         // 能力 = 授权可见（按钮出现）× 审批（update → r5 建单挂起 / list·get 放行）。
@@ -167,7 +168,7 @@ const SYSTEM_SEEDS: readonly SystemSeed[] = [
                 moduleId: 'yonyou-fa',
                 name: '固定资产',
                 views: [
-                    { businessId: 'yonyou-fa-1', title: '资产卡片', entity: 'asset-card', fixture: ASSET_CARD_FIXTURE, capabilities: ['list', 'get', 'create', 'update'] },
+                    { businessId: 'yonyou-fa-1', title: '资产卡片', entity: 'asset-card', capabilities: ['list', 'get', 'create', 'update'] },
                     { businessId: 'yonyou-fa-2', title: '折旧计提', entity: 'depreciation', risk: 'high', capabilities: ['list', 'get'] },
                 ],
             },

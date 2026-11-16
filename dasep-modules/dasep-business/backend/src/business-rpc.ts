@@ -9,8 +9,8 @@
  * 约定对齐），不放进 dasep-common——企业业务是独立模块。
  *
  * 方法：
- * - `business/systemList`：**真源 dasep_business_system 表**（系统接入页维护）；表为空时回落
- *   mock 投影（`data/business-catalog.ts#BUSINESS_CONNECTORS`，全域数映左树开发期仍可取数）；
+ * - `business/systemList`：**唯一真源 `dasep_business_system` 表**（系统接入页维护）；
+ *   表为空就返回空清单，**不再回落 mock 投影**（示例数据只存在于种子目录，不进真实清单）；
  * - `business/systemUpsert|systemRemove|systemSetState`：系统清单 CRUD（P0）；
  * - `business/credentialSet|credentialStatus`：系统登录凭据 —— 密文只进 forge 保险库
  *   （`~/.dasep/openapi-forge/secrets.json`，AES-256-GCM）；**credentialStatus 绝不回
@@ -33,7 +33,6 @@
 import { getApprovalCenter, resolveDeploymentMode, type ModuleRpcMethods } from '@dasep-ai/core'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { BUSINESS_CONNECTORS } from './data/business-catalog.ts'
 import { TableQueryError, queryTable } from './table-query.ts'
 import {
   deleteForgeCredential,
@@ -117,7 +116,7 @@ export interface SystemDto {
   baseUrl: string
   /** configured / enabled / disabled。 */
   state: string
-  /** user / cloud；mock 兜底时 = 'mock'。 */
+  /** 来源：user（界面登记）/ cloud（云端下发）。 */
   source: string
   /** 已关联 OpenAPI 契约份数。 */
   contractCount: number
@@ -152,24 +151,6 @@ function systemDto(row: BusinessSystemRow, contractCount: number): SystemDto {
     credential: { configured: hasSecret, username },
     updatedAt: row.updated_at,
   }
-}
-
-/** mock 兜底（表为空时保持全域数映左树可取数；形状与真 DTO 一致）。 */
-function systemListDtoMock(): SystemDto[] {
-  return BUSINESS_CONNECTORS.map((c) => ({
-    id: c.connectorId,
-    name: c.displayPath ?? c.systemName ?? c.connectorId,
-    systemCode: c.systemCode,
-    instanceName: c.instanceName,
-    modules: (c.modules ?? []).map((m) => m.moduleId),
-    note: '',
-    baseUrl: '',
-    state: 'configured',
-    source: 'mock',
-    contractCount: 0,
-    credential: { configured: false, username: '' },
-    updatedAt: 0,
-  }))
 }
 
 /** 业务库（index.ts apply 时注入；RPC 期一定已就绪，防御一下给明确报错）。 */
@@ -310,12 +291,11 @@ function readManifest(draftDir: string): ContractManifestLike | null {
 /** 组装企业业务方法表。 */
 export function businessChannelMethods(): ModuleRpcMethods {
   return {
-    // 系统列表：真源 dasep_business_system；表为空回落 mock（开发期全域数映左树仍可取数）
+    // 系统列表：唯一真源 dasep_business_system；表为空 = 空清单（不回落 mock 种子）
     'business/systemList': async () => {
       const store = requireStore()
       const [rows, counts] = await Promise.all([store.listSystems(), store.countOpenApiBySystem()])
-      const systems = rows.map((r) => systemDto(r, counts.get(r.id) ?? 0))
-      return { systems: systems.length > 0 ? systems : systemListDtoMock() }
+      return { systems: rows.map((r) => systemDto(r, counts.get(r.id) ?? 0)) }
     },
 
     // 新建 / 编辑系统（id 空 = 新建；编辑保留 credential_ref / source / state，不被表单覆盖）

@@ -29,6 +29,10 @@ import { BUSINESS_APPROVAL_CHANNEL, businessApprovalChannelMethods } from '../sr
 import { executeLocal } from '../src/approval-runner.ts'
 import { buildBusinessWriteRegistrations } from '../src/approval/register.ts'
 import { queryTable, listTables } from '../src/table-query.ts'
+// ★ 目录样本（生产目录来自真实表 + 契约）；本文件验的是 **SaaS** 审批链路
+import './fixtures/business-catalog.fixture.ts'
+
+process.env.DASEP_DEPLOY_MODE = 'saas'
 
 /** Windows 上 SQLite WAL 的 -wal/-shm 句柄在 db.close() 后可能延迟释放 → rmSync 偶发 EBUSY。同步重试。 */
 function cleanup(dir: string): void {
@@ -90,7 +94,7 @@ test('模块工具链路：dispatch 建单 → channel 裁决 → 结果下行 �
     moduleId: 'dasep.business',
     toolId: 'dasep_table_update',
     subject: { kind: 'operation', toolId: 'dasep_table_update' },
-    args: { table: 'yonyou-prod.subject-balance', id: '1001', patch: { level: 2 }, reason: '冒烟测试' },
+    args: { table: 'yonyou-prod.subject-balance', id: 'MOCK-0001', patch: { level: 2 }, reason: '冒烟测试' },
     sessionId: 'sess-smoke',
     callId: 'call-1',
     turnId: 'turn-1',
@@ -134,7 +138,7 @@ test('模块工具链路：dispatch 建单 → channel 裁决 → 结果下行 �
     moduleId: 'dasep.business',
     toolId: 'dasep_table_update',
     subject: { kind: 'operation', toolId: 'dasep_table_update' },
-    args: { table: 'yonyou-prod.subject-balance', id: '1001', patch: { level: 3 }, reason: '冒烟-驳回' },
+    args: { table: 'yonyou-prod.subject-balance', id: 'MOCK-0001', patch: { level: 3 }, reason: '冒烟-驳回' },
     sessionId: 'sess-smoke-2',
     callId: 'call-2',
     turnId: 'turn-2',
@@ -177,7 +181,7 @@ test('无权限分支：科目余额表 delete（未配置能力）→ dispatch 
     moduleId: 'dasep.business',
     toolId: 'dasep_table_delete',
     subject: { kind: 'operation', toolId: 'dasep_table_delete' },
-    args: { table: 'yonyou-prod.subject-balance', id: '1001' },
+    args: { table: 'yonyou-prod.subject-balance', id: 'MOCK-0001' },
     sessionId: 'sess-smoke-block',
     callId: 'call-3',
     turnId: 'turn-3',

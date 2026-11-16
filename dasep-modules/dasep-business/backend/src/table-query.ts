@@ -32,13 +32,11 @@
  * @module backend/src/table-query
  */
 
-import { createAuthorizationAccess, decideToolExecution, evalAssets, type ApprovalCatalogLookup, type AuthorizationEntry, type ToolExecutionVerdict, type ViewDescriptor, maskValue, type EnumOption, type FieldSpec, type FieldType, type MaskKind, type ResourceSpec } from '@dasep-ai/common'
-// 判定数据（授权 / 策略 / 目录）一律经统一审批中枢惰性取数（./business-approval-data.ts）；
-// 结构反查（viewId ↔ 业务 ↔ 种子）来自结构投影（../data/business-forms.ts，mock 真源）。
-import { businessDecisionData } from './business-approval-data.ts'
-import type { BusinessDecisionData } from './business-approval-data.ts'
-import { businessOfViewId, specOfViewId, viewOfBusiness } from './data/business-forms.ts'
-import type { FlatView } from './data/business-forms.ts'
+import { createAuthorizationAccess, decideToolExecution, evalAssets, type ApprovalCatalogLookup, type AuthorizationEntry, type CapabilityKind, type ToolExecutionVerdict, type ViewDescriptor, maskValue, type EnumOption, type FieldSpec, type FieldType, type MaskKind, type ResourceSpec } from '@dasep-ai/common'
+// 判定/结构数据一律取**当前业务目录**（真实表 + 已提交契约，启动期注入）——
+// 本地没有业务审批，所以这里不再走审批中枢（`business-approval-data.ts`）。
+import { businessCatalogState, specOfViewId } from './data/business-catalog.ts'
+import type { BusinessCatalogState } from './data/business-catalog.ts'
 
 /** 一行的形状（字段名 → 值）。与上游 item 完全同构。 */
 export type TableRow = Readonly<Record<string, unknown>>
@@ -154,7 +152,7 @@ export class TableQueryError extends Error {
  * 「要不要人批」由 dispatch 按 `toolId` 走审批判定（策略来自审批中枢）。
  */
 function authorizedOrThrow(located: LocatedView): AuthorizationEntry {
-    const toolId = `${located.table}.list`
+    const toolId = toolIdOfCapability(located, 'list')
     const evaluated = evalAssets(located.data.assets)
     if (evaluated.connectorDenied.has(located.connectorId)) {
         throw new TableQueryError(
@@ -183,7 +181,6 @@ export interface ResolvedTable {
     readonly connectorId: string
     readonly title: string
     readonly spec: ResourceSpec
-    readonly seed: FlatView
     /** 可见且可导出的扁平字段（已剔除 `hidden` 与对象 / 数组子表）。 */
     readonly fields: readonly FieldSpec[]
     /** 需要脱敏的字段（`fieldPolicy.masked`）—— 读出来的值必须过 `maskValue()`。 */
@@ -208,8 +205,8 @@ interface LocatedView {
     readonly connectorId: string
     readonly title: string
     readonly view: ViewDescriptor
-    /** 本次解析时从审批中枢取到的判定整包（未就绪则 locateView 已抛错 fail-closed）。 */
-    readonly data: BusinessDecisionData
+    /** 本次解析时取到的**当前业务目录**（表为空 = 空目录，解析不到就报 unknown_table）。 */
+    readonly data: BusinessCatalogState
 }
 
 function locateView(table: string): LocatedView {
@@ -217,38 +214,53 @@ function locateView(table: string): LocatedView {
     if (name === '') {
         throw new TableQueryError('unknown_table', 'table 参数为空。请从 <mcp> 块的 table 属性取值。')
     }
-    // 判定数据惰性取数：中枢未就绪则抛错（fail-closed），读路径同样失败（预期语义）。
-    const data = businessDecisionData()
-    const toolId = `${name}.list`
-    const op = data.operations.find((o) => o.toolId === toolId)
-    if (op === undefined) {
+    // 目录每次都取当前实例（启动期注入；表为空 = 空目录 ⇒ 下面的 unknown_table 照常抛）
+    const data = businessCatalogState()
+    // 表名 = list 工具名去掉末尾能力段（真实惯例 `表名_list`，兼容旧 `表名.list`）
+    const view = data.views.find((v) =>
+        v.bindings.some((b) => b.capability === 'list' && aliasOfToolId(b.toolId) === name),
+    )
+    if (view === undefined) {
         throw new TableQueryError(
             'unknown_table',
-            `没有名为「${name}」的业务表。table 必须取自 <mcp> 块的 table 属性（形如 'yonyou-prod.subject-balance'），不要自己拼。`,
+            `没有名为「${name}」的业务表。table 必须取自 <mcp> 块的 table 属性，不要自己拼；当前可查：${listTables().map((t) => t.table).join(', ') || '（目录为空 —— 系统接入里还没有已提交契约的系统）'}`,
         )
     }
-    const view = data.views.find((v) => v.bindings.some((b) => b.toolId === toolId))
-    if (view === undefined) {
-        throw new TableQueryError('unknown_table', `业务表「${name}」没有 list 能力，不能查询。`)
-    }
-    return { table: name, connectorId: op.connectorId, title: view.title, view, data }
+    return { table: name, connectorId: view.connectorId, title: view.title, view, data }
+}
+
+/** 能力后缀（真实惯例 `表名_能力`，兼容旧 `表名.能力`）。 */
+const CAP_SUFFIX = /[._](list|get|create|update|delete|export|import)$/
+
+/** 工具名 → 表名别名（去掉末尾能力段）。 */
+function aliasOfToolId(toolId: string): string {
+    return toolId.replace(CAP_SUFFIX, '')
+}
+
+/** 这张表某能力的工具名（**取表单 bindings 的原值**，不在本地另拼一套命名规则）。 */
+function toolIdOfCapability(located: LocatedView, capability: CapabilityKind): string {
+    const binding = located.view.bindings.find((b) => b.capability === capability)
+    if (binding !== undefined) return binding.toolId
+    // 表单没声明这个能力：**不抛**，按同一分隔符拼出「不存在的工具名」——
+    // 判定层据此查不到目录条目 ⇒ 走 fail-closed（拒绝/建单由策略决定），
+    // 而不是把一个授权问题变成解析异常。
+    const listBinding = located.view.bindings.find((b) => b.capability === 'list')
+    const separator = listBinding !== undefined && listBinding.toolId.includes('_list') ? '_' : '.'
+    return `${located.table}${separator}${capability}`
 }
 
 /** 取字段契约（**判权之后**才调用；没有契约就明确报 `no_contract`）。 */
-function contractOf(located: LocatedView): { seed: FlatView; spec: ResourceSpec } {
-    const businessId = businessOfViewId(located.view.viewId)
-    const seed = businessId === undefined ? undefined : viewOfBusiness(businessId)
+function contractOf(located: LocatedView): ResourceSpec {
     const spec = specOfViewId(located.view.viewId)
-    if (seed === undefined || spec === undefined) {
-        // mock 阶段只有「有 mock OpenAPI 契约」的表能取数（`SPECS` 的生成规则见
-        // `data/business-forms.ts` 文件头）：其余表的 `viewId` 还是 `mcp:<businessId>` 占位，
-        // 没有字段定义 ⇒ **不能凭空编字段**（那样 mock 的形状就与云端不一致了）。
+    if (spec === undefined) {
+        // 只有「契约已提交并编译出 ResourceSpec」的表能取数：其余表没有字段定义
+        // ⇒ **不能凭空编字段**（那样本地形状就与真实契约不一致了）。
         throw new TableQueryError(
             'no_contract',
-            `业务表「${located.table}」还没有字段契约，无法在 mock 阶段读写。当前可查：${listTables().map((t) => t.table).join(', ')}`,
+            `业务表「${located.table}」还没有字段契约，无法读写。当前可查：${listTables().map((t) => t.table).join(', ')}`,
         )
     }
-    return { seed, spec }
+    return spec
 }
 
 /**
@@ -261,17 +273,15 @@ export function resolveTable(table: string): ResolvedTable {
     // ★ 授权先判、契约后取：未授权的表不该因为「有没有字段契约」给出不同错误
     //   （否则错误码本身就成了"这张表有没有契约"的探针）。
     const entry = authorizedOrThrow(located)
-    const { seed, spec } = contractOf(located)
-    const hidden = new Set(seed.fieldPolicy?.hidden ?? [])
-    const fields = spec.fields.filter((f) => isFlat(f) && !hidden.has(f.name))
-    const masked = seed.fieldPolicy?.masked ?? {}
+    const spec = contractOf(located)
+    const fields = spec.fields.filter((f) => isFlat(f))
+    const masked: Readonly<Record<string, MaskKind>> = {}
     return {
         table: located.table,
-        toolId: `${located.table}.list`,
+        toolId: toolIdOfCapability(located, 'list'),
         connectorId: located.connectorId,
         title: spec.title,
         spec,
-        seed,
         fields,
         masked,
         entry,
@@ -346,20 +356,17 @@ function synthesizeRows(spec: ResourceSpec, count: number): TableRow[] {
  */
 const STORE = new Map<string, TableRow[]>()
 
-/** 取行只需要三样东西（读写两条路径都能提供）。 */
+/** 取行只需要两样东西（读写两条路径都能提供）。 */
 interface RowsSource {
     readonly table: string
     readonly spec: ResourceSpec
-    readonly seed: FlatView
 }
 
 /** 取原始行：**接云端时只改这一处**（进程内副本 → 上游 `items`）。 */
 function rowsOf(resolved: RowsSource): TableRow[] {
     const cached = STORE.get(resolved.table)
     if (cached !== undefined) return cached
-    const fixture = resolved.seed.fixture
-    const base = fixture === undefined ? synthesizeRows(resolved.spec, SYNTHETIC_ROWS) : fixture.rows
-    // 拷一层：fixture 是模块级常量（`readonly`），写路径不能就地改它
+    const base = synthesizeRows(resolved.spec, SYNTHETIC_ROWS)
     const rows = base.map((row) => ({ ...row }))
     STORE.set(resolved.table, rows)
     return rows
@@ -424,24 +431,13 @@ function matches(row: TableRow, filter: TableFilter, field: FieldSpec | undefine
     }
 }
 
-/** 布局里的筛选声明（`layout.list.filters`）—— 允许拿来筛的字段白名单。 */
+/** 允许筛选的字段白名单 —— 真实目录没有本地布局声明，因此**契约里的扁平字段都允许**筛。 */
 function filterableFields(resolved: ResolvedTable): Set<string> {
-    const declared = resolved.seed.fixture?.layout.list?.filters ?? []
-    const out = new Set<string>()
-    for (const f of declared) {
-        // `filters` 的形状是 `{ field }`（本地展示意图），字段名直接可用
-        if (typeof f.field === 'string') out.add(f.field)
-    }
-    return out
+    return new Set(resolved.fields.map((f) => f.name))
 }
 
-/** 布局里的默认排序（「前 N 条」的稳定语义就来自它）。 */
+/** 默认排序：主键升序（永远可排序，保证分页稳定）。 */
 function defaultSort(resolved: ResolvedTable): { field: string; dir: 'asc' | 'desc' } {
-    const declared = resolved.seed.fixture?.layout.list?.defaultSort
-    if (declared !== undefined && typeof declared.field === 'string') {
-        return { field: declared.field, dir: declared.dir === 'desc' ? 'desc' : 'asc' }
-    }
-    // 没有布局 ⇒ 退回主键升序（永远可排序，保证分页稳定）
     return { field: resolved.spec.primaryKey ?? 'id', dir: 'asc' }
 }
 
@@ -501,7 +497,7 @@ export function queryTable(table: string, query: TableQuery = {}): TableQueryRes
     })
 
     // ④ 分页（limit 夹在 [1, LIMIT_MAX]）
-    const limit = Math.min(Math.max(Math.trunc(query.limit ?? resolved.seed.fixture?.layout.list?.pageSize ?? LIMIT_DEFAULT), 1), LIMIT_MAX)
+    const limit = Math.min(Math.max(Math.trunc(query.limit ?? LIMIT_DEFAULT), 1), LIMIT_MAX)
     const offset = Math.max(Math.trunc(query.offset ?? 0), 0)
     const page = sorted.slice(offset, offset + limit)
 
@@ -538,20 +534,19 @@ export function queryTable(table: string, query: TableQuery = {}): TableQueryRes
 }
 
 /**
- * **mock 阶段可查**的表清单（工具描述 / 提示词 / 错误文案都从这里取，避免第二份名单）。
+ * 可查的表清单（工具描述 / 提示词 / 错误文案都从这里取，避免第二份名单）。
  *
- * 只列有 `ResourceSpec` 的表：没契约的表连字段都不知道，编一份就等于造一个假形状。
- * 接云端后这里改成真实目录（`GET /api/v1/authorization/business-tree` 的叶子 + 各表单契约），
- * 调用方（工具描述、提示词）不动。
+ * 只列**有契约**的表：没契约的表连字段都不知道，编一份就等于造一个假形状。
+ * 目录本身来自真实表 + 已提交契约（启动期注入）；表为空 ⇒ 清单为空。
  */
 export function listTables(): readonly { table: string; title: string; system: string }[] {
-    const data = businessDecisionData()
+    const data = businessCatalogState()
     const out: { table: string; title: string; system: string }[] = []
     for (const view of data.views) {
         if (specOfViewId(view.viewId) === undefined) continue
         const binding = view.bindings.find((b) => b.capability === 'list')
         if (binding === undefined) continue
-        out.push({ table: binding.toolId.slice(0, -'.list'.length), title: view.title, system: view.connectorId })
+        out.push({ table: aliasOfToolId(binding.toolId), title: view.title, system: view.connectorId })
     }
     return out
 }
@@ -592,8 +587,12 @@ export interface TableWriteDecision {
 export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDecision {
     const located = locateView(table)
     const data = located.data
-    const toolId = `${located.table}.${op}`
+    const toolId = toolIdOfCapability(located, op)
     const risk = data.operations.find((o) => o.toolId === toolId)?.risk ?? 'high'
+    // 审批策略只有 SaaS 会注入；本地走到这里说明调用方口径错了（dispatch 本地已短路）
+    if (data.policy === undefined) {
+        throw new TableQueryError('unauthorized', '当前部署没有审批策略（本地不做业务审批）。')
+    }
 
     // 连接器级一票否决：与读路径同口径（`authorizedFor` 只看 operation 条目，
     // 连接器被停用这件事由清单的 `connectorDenied` 表达 —— 两条路径必须一致）。
@@ -622,7 +621,7 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
             if (found === undefined) return undefined
             return {
                 connectorId: found.connectorId,
-                action: found.toolId.slice(found.connectorId.length + 1),
+                action: `${aliasOfToolId(found.toolId)}.${found.capability}`,
                 verb: found.verb,
                 risk: found.risk,
             }
@@ -652,8 +651,9 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
  */
 export function writableFieldsOf(table: string): readonly FieldSpec[] {
     const located = locateView(table)
-    const { seed, spec } = contractOf(located)
-    const hidden = new Set(seed.fieldPolicy?.hidden ?? [])
+    const spec = contractOf(located)
+    // 真实目录不带字段级策略（本地不隐藏 / 不脱敏）；契约 readOnly 仍是硬约束
+    const hidden = new Set<string>()
     return spec.fields.filter((f) => isFlat(f) && !hidden.has(f.name) && f.readOnly !== true)
 }
 
@@ -730,7 +730,7 @@ interface UpdatePlan {
  */
 function planUpdate(table: string, id: string, patch: unknown): UpdatePlan {
     const located = locateView(table)
-    const { seed, spec } = contractOf(located)
+    const spec = contractOf(located)
     const idField = spec.primaryKey ?? 'id'
     const key = String(id ?? '').trim()
     if (key === '') {
@@ -744,7 +744,8 @@ function planUpdate(table: string, id: string, patch: unknown): UpdatePlan {
         throw new TableQueryError('empty_patch', 'patch 为空 —— 没有要改的字段。')
     }
 
-    const hidden = new Set(seed.fieldPolicy?.hidden ?? [])
+    // 真实目录不带字段级策略（本地不隐藏 / 不脱敏）；契约 readOnly 仍是硬约束
+    const hidden = new Set<string>()
     const writable = new Map(
         spec.fields
             .filter((f) => isFlat(f) && !hidden.has(f.name) && f.readOnly !== true)
@@ -766,7 +767,7 @@ function planUpdate(table: string, id: string, patch: unknown): UpdatePlan {
         next.push({ field, value: coerceValue(field, raw) })
     }
 
-    const rows = rowsOf({ table: located.table, spec, seed })
+    const rows = rowsOf({ table: located.table, spec })
     const index = rows.findIndex((row) => String(row[idField]) === key)
     if (index < 0) {
         throw new TableQueryError('row_not_found', `按「${idField}」=「${key}」找不到这一行（可能已被删除）。`)
@@ -798,13 +799,13 @@ export function previewUpdate(table: string, id: string, patch: unknown): TableU
 /** 读一行（写前存在性校验 / 删单的 `diff` 用）。找不到抛 `row_not_found`。 */
 export function readRow(table: string, id: string): { table: string; title: string; id: string; row: TableRow } {
     const located = locateView(table)
-    const { seed, spec } = contractOf(located)
+    const spec = contractOf(located)
     const idField = spec.primaryKey ?? 'id'
     const key = String(id ?? '').trim()
     if (key === '') {
         throw new TableQueryError('row_not_found', `缺少主键「${idField}」，不知道要看哪一行。`)
     }
-    const row = rowsOf({ table: located.table, spec, seed }).find((r) => String(r[idField]) === key)
+    const row = rowsOf({ table: located.table, spec }).find((r) => String(r[idField]) === key)
     if (row === undefined) {
         throw new TableQueryError('row_not_found', `按「${idField}」=「${key}」找不到这一行（可能已被删除）。`)
     }
@@ -819,9 +820,10 @@ export function readRow(table: string, id: string): { table: string; title: stri
  */
 export function describeRow(table: string, id: string, maxFields = 6): string {
     const located = locateView(table)
-    const { seed, spec } = contractOf(located)
-    const hidden = new Set(seed.fieldPolicy?.hidden ?? [])
-    const masked = seed.fieldPolicy?.masked ?? {}
+    const spec = contractOf(located)
+    // 真实目录不带字段级策略（本地不隐藏 / 不脱敏）；契约 readOnly 仍是硬约束
+    const hidden = new Set<string>()
+    const masked: Readonly<Record<string, MaskKind>> = {}
     const { row } = readRow(table, id)
     const parts: string[] = []
     for (const field of spec.fields) {
@@ -861,13 +863,13 @@ export interface TableDeleteResult {
  */
 export function deleteRow(table: string, id: string): TableDeleteResult {
     const located = locateView(table)
-    const { seed, spec } = contractOf(located)
+    const spec = contractOf(located)
     const idField = spec.primaryKey ?? 'id'
     const key = String(id ?? '').trim()
     if (key === '') {
         throw new TableQueryError('row_not_found', `缺少主键「${idField}」，不知道要删哪一行。`)
     }
-    const rows = rowsOf({ table: located.table, spec, seed })
+    const rows = rowsOf({ table: located.table, spec })
     const index = rows.findIndex((row) => String(row[idField]) === key)
     if (index < 0) {
         throw new TableQueryError('row_not_found', `按「${idField}」=「${key}」找不到这一行（可能已被删除）。`)

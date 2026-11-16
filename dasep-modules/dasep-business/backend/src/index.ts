@@ -19,6 +19,7 @@ import {
     getApprovalCenter,
     getModuleApprovalRegistry,
     registerModuleChannel,
+    resolveDeploymentMode,
     setModuleApprovalRegistry,
     type ModuleRpcContext,
 } from '@dasep-ai/core'
@@ -34,7 +35,10 @@ import {
 import { ACTIONS } from './tools/business-table-tools.ts'
 import { executeLocal } from './approval-runner.ts'
 // openapi-forge（业务系统 / 本地连接器）：表定义在 schema.ts，工具注册在 register.ts，db 注入 connector.ts
-import { ensureBusinessSystemSchema } from './openapi-forge/schema.ts'
+import { ensureBusinessSystemSchema, BusinessSystemStore } from './openapi-forge/schema.ts'
+import { buildReflectCatalog } from './openapi-forge/reflect-catalog.ts'
+import { buildOperationsOf, setBusinessCatalogState } from './data/business-catalog.ts'
+import { APPROVAL_POLICY } from './data/approval-policy.ts'
 import { setForgeDb, type ToolRegistry } from './openapi-forge/connector.ts'
 import { registerForgeModuleTools } from './openapi-forge/register.ts'
 
@@ -68,12 +72,35 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     await ensureBusinessSystemSchema(db)
     setForgeDb(db)
 
+    // ①.5 业务目录：**真实表 + 已提交契约** → 注入目录（表为空 = 空目录；没有示例数据）
+    //    审批策略只在 SaaS 注入（本地不审批，见 ③）。
+    const deployment = resolveDeploymentMode()
+    const store = new BusinessSystemStore(db)
+    const catalog = await buildReflectCatalog(store)
+    setBusinessCatalogState({
+      revision: catalog.revision,
+      connectors: catalog.connectors,
+      views: catalog.views,
+      assets: catalog.assets,
+      operations: buildOperationsOf(catalog.views),
+      specs: catalog.specs,
+      ...(deployment === 'saas' ? { policy: APPROVAL_POLICY } : {}),
+    })
+
     // ② 模块 RPC channel（前端取数）
     const rpcDispose = registerModuleChannel(ctx, BUSINESS_CHANNEL, businessChannelMethods())
     // ② 模块审核 channel（裁决 / 撤回 / 查询 / 过期）
     const approvalDispose = registerModuleChannel(ctx, BUSINESS_APPROVAL_CHANNEL, businessApprovalChannelMethods())
-    // ③ 注册业务写类工具声明进统一审批中枢（判定真源 + 策略 + assets；中枢未就绪记 warn 跳过）
-    registerBusinessTools(getApprovalCenter())
+    // ③ 写类工具注册**只在 SaaS**：本地不做业务审批（跨用户审批才需要建单）；
+    //    本地即使注册了也没人建单，反而会让读路径误以为「有审批数据」。
+    if (deployment === 'saas') {
+      registerBusinessTools(getApprovalCenter())
+    } else {
+      log().debug('本地部署：不做业务审批，业务写类工具不注册进审批中枢', {
+        where: `${WHERE.file}#apply()`,
+        deployment,
+      })
+    }
 
     // ④ 模块审批注册（单例双向兜底：Host 未装配时 backend 自持有；后到者 get 同一实例）
     if (getModuleApprovalRegistry() === null) {
