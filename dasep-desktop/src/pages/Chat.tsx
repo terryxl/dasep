@@ -110,7 +110,8 @@ function quoteKeyOf(q: QuoteRef): string {
  *  - 优先读取`sessionId` prop，没有则取`session.sessionId`(activeId) 放到effect维护
  *  - Chat 新建/分支会话，activeId 更新，通过prop 回调`onSessionChange`通知上层
  *  注意：此处有潜在bug风险，需要保持key稳定
- *  key变更会触发草稿迁移，跨会话草稿复用
+ *  key 只决定「读哪个桶」，**本身不迁移草稿**：换窗口各读各的桶，只有本窗口新建会话
+ *  拿到真实 id 时才迁移（见下方 moveDraft 的 useEffect，按 prop 是否变化判定）。
  */
 function useDraftKey(propId: string | null, activeId: string | null): string {
   const seen = useRef<{ prop: string | null; active: string | null; key: string } | null>(null);
@@ -225,14 +226,22 @@ export default function Chat({
   const attachments = useChatAttachments(draftKey);
   attachmentsRef.current = attachments;
   const hasAttach = attachments.items.length > 0;
-  // 会话id切换时**迁移草稿**，新旧会话草稿迁移
-  // 当 `""` 空id（新建会话）切换为真实会话id，迁移草稿
+  // 会话id切换时**迁移草稿**
+  //
+  // 迁移只允许发生在一种情况：**本窗口自己新建的会话**拿到真实 id（prop 没变、key 从 `""` 变真实 id）。
+  // 侧栏点进一个已有会话时 prop 会变 —— 那是「换窗口」，草稿绝不能跟着搬：否则新建任务里打的字
+  // 会被塞进刚点开的会话，且 `""` 桶被搬空 → 回到新建任务时草稿没了（用户实报）。
   const prevDraftKeyRef = useRef(draftKey);
+  const prevDraftPropRef = useRef(sessionId ?? "");
   useEffect(() => {
-    const prev = prevDraftKeyRef.current;
+    const prevKey = prevDraftKeyRef.current;
+    const prevProp = prevDraftPropRef.current;
+    const nextProp = sessionId ?? "";
     prevDraftKeyRef.current = draftKey;
-    if (prev === "" && draftKey !== "") moveDraft("", draftKey);
-  }, [draftKey]);
+    prevDraftPropRef.current = nextProp;
+    const propChanged = nextProp !== prevProp;
+    if (!propChanged && prevKey === "" && draftKey !== "") moveDraft("", draftKey);
+  }, [draftKey, sessionId]);
   // 会话（draftKey）切换：清空排队段编辑态（编辑上下文与会话绑定）。
   useEffect(() => {
     setEditingQueueId(null);

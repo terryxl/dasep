@@ -35,9 +35,15 @@ export interface ForgeToolOutput {
   render: (args: unknown, value: unknown) => unknown[]
 }
 
-/** 执行上下文（宿主注入；本模块只用到 signal，缺省也能跑）。 */
+/** 执行上下文（宿主注入；本模块只用到 signal 与会话工作空间，缺省也能跑）。 */
 export interface ForgeToolExec {
   signal?: AbortSignal
+  /**
+   * 当前对话用户选择的工作空间（绝对路径）。
+   * 所有产物（corpus / build / coverage / draft / 临时 profile）都写在这下面；
+   * 宿主没注入时回落到配置项，再回落到进程 cwd。
+   */
+  workspaceDir?: string
 }
 
 /** 工具定义（**结构与宿主 ToolDefinition 对齐**，但不 import 它）。 */

@@ -545,14 +545,21 @@ export function businessChannelMethods(): ModuleRpcMethods {
     // ── 契约上传 / 验证（契约弹出框：多次上传 + 合法性检查）──────────────────
 
     // 工作空间下可选作契约的 OpenAPI 文件（/openapi 技能产物 + 根目录里命名像规范的文档）。
-    'business/specFiles': async () => ({ files: listWorkspaceSpecs() }),
+    // `workspaceDir` = 当前对话用户选择的工作空间（前端传会话 cwd）；不传则用配置 / 进程 cwd。
+    'business/specFiles': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const ws = typeof a.workspaceDir === 'string' ? a.workspaceDir.trim() : ''
+      return { files: listWorkspaceSpecs(ws) }
+    },
 
     // 只校验、不落库：text（本地选的文件内容）或 path（工作空间内文件路径）二选一。
     'business/contractValidate': async (args) => {
       const a = (args ?? {}) as Record<string, unknown>
+      const ws = typeof a.workspaceDir === 'string' ? a.workspaceDir.trim() : ''
       const r = validateSpecSource({
         ...(typeof a.text === 'string' ? { text: a.text } : {}),
         ...(typeof a.path === 'string' ? { path: a.path } : {}),
+        ...(ws !== '' ? { workspace: ws } : {}),
       })
       const { spec: _spec, ...dto } = r
       return dto
@@ -569,7 +576,8 @@ export function businessChannelMethods(): ModuleRpcMethods {
       let text = typeof a.text === 'string' ? a.text : ''
       if (text.trim() === '' && path === '') throw new Error('没有可导入的内容：请选择工作空间文件或本地文件')
       if (text.trim() === '' && path !== '') {
-        text = readFileSync(resolveWorkspaceSpecPath(path), 'utf8')
+        const ws = typeof a.workspaceDir === 'string' ? a.workspaceDir.trim() : ''
+        text = readFileSync(resolveWorkspaceSpecPath(path, ws), 'utf8')
       }
       const checked = validateSpecSource({ text })
       if (!checked.ok || checked.spec === null) {

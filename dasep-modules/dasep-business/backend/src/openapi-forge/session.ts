@@ -298,6 +298,11 @@ export async function startRecording(input: {
   /** 只读按钮白名单（如 ["查询","搜索","刷新"]）；危险文字始终被黑名单拦住。 */
   crawlActions?: string[]
   /**
+   * 侧边栏/导航容器选择器（可选）。系统结构千差万别，不传时录制器按
+   * 「语义标签 → 结构特征」两层自动识别；传了就只按这个选择器点。
+   */
+  crawlNavSelector?: string
+  /**
    * 自动登录凭据（**只在内存中**传递）：填表 +（可选）点登录。
    * 值不写进语料、不进日志、不进会话返回值；`stopRecording` 之后随进程消失。
    */
@@ -400,6 +405,9 @@ export async function startRecording(input: {
             crawlMaxPages: input.crawlMaxPages ?? 60,
             crawlWaitLoginSec: input.crawlWaitLoginSec ?? 20,
             crawlActions: input.crawlActions ?? ['查询', '搜索', '刷新'],
+            ...(typeof input.crawlNavSelector === 'string' && input.crawlNavSelector.trim()
+              ? { crawlNavSelector: input.crawlNavSelector.trim() }
+              : {}),
           }
         : {}),
       ...(profileDir ? { profileDir, keepProfile: keepLogin } : {}),

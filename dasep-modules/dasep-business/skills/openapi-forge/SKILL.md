@@ -46,7 +46,7 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    - Captcha / SMS / MFA: filling stops and the user takes over.
    Two modes:
    - **manual (default)**: you log in and click through the flows; the sidecar only listens.
-   - **`autoCrawl: true`**: after `crawlWaitLoginSec` (default 20s, min 10s) the sidecar takes the window and walks same-origin links breadth-first (`crawlMaxPages`, default 60). Add pages the user pasted via `extraUrls`. It clicks read-only buttons from `crawlActions` (default `查询` / `搜索` / `刷新`); a hard blacklist (`删除 / 清空 / 保存 / 提交 / 停用 / 注销 / delete / save …`) always wins, and login/logout pages and file downloads are skipped.
+   - **`autoCrawl: true`**: after `crawlWaitLoginSec` (default 20s, min 10s) the sidecar takes the window and walks the system: same-origin links breadth-first, **then the sidebar menu** — SPA menus are click targets, not `a[href]`, so link-only crawling reports "crawling" while the window never moves (`crawlMaxPages`, default 60). Add pages the user pasted via `extraUrls`. It clicks read-only buttons from `crawlActions` (default `查询` / `搜索` / `刷新`); a hard blacklist (`删除 / 清空 / 保存 / 提交 / 停用 / 注销 / delete / save …`) always wins, and login/logout pages and file downloads are skipped.
    Either way every visited page also yields a `page-meta.ndjson` row (title, breadcrumb, table headers, `label`/`placeholder` field names, button texts) — evidence for field labels, not a place to invent text.
 3. **`openapi_record_stop`** — stop, persist the corpus, return capture-quality stats (requests, kept, per-noise-class drops, hosts) plus `corpus-summary.json`. Large `dropped` is normal filtering; only `kept=0` is alarming (usually the user did not really operate).
 4. **`openapi_build_spec`** — compile the draft; `evidence` is `native` or `har`.
@@ -57,7 +57,7 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 5. **`openapi_coverage_report`** — **always run; no report means no delivery.** Two modes:
    - `har`: numbers come from real traffic. Gaps = pages visited with zero requests in the attribution window; read them back to the user page by page.
    - `native`: no corpus. **Never fabricate a coverage percentage** (`mode:"native"`, `ratio:0` means "unmeasurable"). Report one gap: the endpoints prove the spec *declares* them, not that the implementation *serves* them.
-6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `openapi-forge/<systemId>/contract/` (`draft.yaml`, `draft.json`, `contract-manifest.json`, version history).
+6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `<workspace>/openapi-forge/<systemId>/contract/` (`draft.yaml`, `draft.json`, `contract-manifest.json`, version history). `<workspace>` is **the working space the user selected for this conversation** (e.g. `dasepWorkSpace`), not the code repository and not Settings' `workspaceDir`. Everything this skill writes (corpus, build, coverage, draft, temp profiles) stays under it. Only when the user imports the contract in **Settings · Business systems** is a copy placed in `~/.dasep/openapi-forge/contracts/` and made live.
 
 ## Three sentences the delivery must state
 
@@ -69,8 +69,7 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 
 - Credentials are typed only when `autoLogin` is explicitly on; they are read from the vault, passed in memory, never persisted by this skill. No credential is ever tried against a system it does not belong to.
 - No login state kept: temporary profile, deleted on stop. Users who want persistence enable "keep login" in Settings · Contract generation themselves.
-- Corpus stays in the workspace: not uploaded, not shared, not in log bodies; kept by default.
-- Never call a write endpoint of the client system. Capture depends on the user's real clicks.
+- Corpus stays in the workspace: not uploaded, not shared, not in log bodies; kept by default.- Never call a write endpoint of the client system. Capture depends on the user's real clicks.
 - Recording acts as the user; confirm the target address explicitly before starting.
 - `autoCrawl` takes the window over from the user. Confirm before enabling, prefer a small `crawlMaxPages` on the first run, and never whitelist a label that writes data.
 

@@ -474,3 +474,64 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 - 首屏的**下限**仍是会话物化本身：347 KB / 540 条记录的 follow 快照 2.06 s。本轮只删掉了
   重复的那一发（省 0.7–3.3 s），没有降低物化成本。要再往下压需要 DSH 侧增量快照或分页快照，属于内核改动。
 - `dasep-skill-pack-index.ts` 的模块技能合并、P0 两条、骨架屏 800 ms 宽限，端到端都还没在页面上复核。
+
+---
+
+## 13. 「api 都回来了，页面还不加载」= 页面在等 follow 快照（2026-11-16 14:45）
+
+### 13.1 复测口径
+
+用户口径：「速度有点慢，api 都访问完了，页面迟迟不加载」。DevTools Network（Fetch/XHR 过滤）里
+`get / pending / listBySession / selectModel / projections / write` 全部 200、0.3–2.8 KB、毫秒级。
+
+结论：**那些不是页面渲染的门**。`useChatSession` 只有在收到 `session/follow` 的**首帧 snapshot**
+时才 `setStatus('ready')`，`ChatHistory` 的骨架屏由 `status === 'ready'` 决定是否淡出。
+follow 走 WebSocket，不在 Fetch/XHR 分类里，所以峰值耗时在面板上看不见。
+
+### 13.2 实测（`~/.dasep/logs/2026-11-16/app.log`，按 `已打开实时流` ↔ `follow 首帧 snapshot` 配对）
+
+| 会话 | open → 首帧快照 |
+|---|---:|
+| `session-9bcb88a5`（19 条用户消息 / 675 条记录） | **13,552 ms** |
+| `session-28a7b378` | **8,357 ms** |
+| `session-e7eef2e2` | 6,164 / 6,164 ms |
+| `session-d8eb341e` | 6,100 / 748 ms |
+| `session-9a7e8e4b` | 5,128 ms |
+| 同会话**第二次**打开 | 0 / 71 / 630 ms |
+
+规律：**冷会话首开 5–13 s（要把磁盘上的会话日志回放物化），同会话二次打开几十毫秒到 0.7 s**。
+DSH 刚重启后全部冷态，所以「刚启动那阵子点谁都要等」。
+
+同一天计数：`已打开实时流` **59** 次、`follow 首帧 snapshot` **37** 次 → **22 次 open 没等到快照就被下一次切换覆盖**，
+服务端为这 22 次白做物化，还和用户真正等的那一次抢磁盘。
+
+`projections` 全天 **0** 次 → §12 的摘除确实生效，它已不在首屏路径。
+`activeStreams: 3` **不是泄漏**：session/follow + workspace/follow + `$events` 共用一条 socket 的三个注册项，
+`startFollow` 本来就先 close 旧流再开新的。
+
+### 13.3 本轮改动（只做前端，P0 口径）
+
+`dasep-component/src/chat-view/components/chat/useChatSession.ts`：
+
+1. 新增 `SESSION_OPEN_DEBOUNCE_MS = 150`：`activeId` effect 里开流改为**防抖**，
+   连续切会话只开最后一次（原来每点一下都开一条流 → 白付一次物化）。清理函数会清定时器。
+2. 新增 `followedSidRef`：同一会话已有活流时 `startFollow` 直接返回
+   （StrictMode 双挂载 / 无关 state 导致 effect 重跑，不再重开流 = 不再重新物化）；
+   `retryOpen` 显式 `force=true`，错误态「重试打开」仍能真的重开。
+3. 卸载与切会话的清理里一并复位 `openTimerRef` / `followedSidRef`。
+
+`tsc -p tsconfig.check.json --noEmit` exit 0；只改前端，页面 `Ctrl+R` 生效，无需重启 DSH。
+
+### 13.4 未解决（如实记录）
+
+- **冷会话首开的 5–13 s 是服务端物化成本**，前端只能避免「白做/并行做」，不能把这个数变没。
+  真要压下去要么 DSH 侧增量/分页快照，要么给会话加持久化的已物化快照缓存（内核改动）。
+- 页面重载后的**第一次**点击仍然最慢（全冷态）；`projections` 已摘、`listBySession`（0.3 KB）与
+  `selectModel`（0.9 KB）各被调 2–3 次属小浪费，不影响观感，暂未处理。
+- 防抖带来「手停下后多等 150 ms」；若观感上仍慢，可降到 80–100 ms，但合并收益相应变小。
+
+### 13.5 待复核
+
+- [ ] `Ctrl+R` 后连续点 5 个会话：app.log 里 `已打开实时流` 应只剩 1 条（防抖生效）。
+- [ ] 同一会话重复打开（切走再切回）一次只开 1 条流。
+- [ ] 错误态「重试打开」仍能重开（force 分支）。

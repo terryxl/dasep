@@ -81,6 +81,19 @@ function sessionIdOf(agent: unknown): string {
 }
 
 /**
+ * 从 agent 上下文取**对话工作空间**（DSH `SessionHeader.cwd`）。
+ *
+ * 这就是用户在聊天里选的那个工作空间（如 `dasepWorkSpace`）——技能产出的所有
+ * 临时数据与契约草稿都写在这下面，**不写代码仓库根目录**。
+ */
+function workspaceOf(agent: unknown): string {
+  if (agent === null || typeof agent !== 'object') return ''
+  const a = agent as { session?: { header?: { cwd?: unknown } } }
+  const cwd = a.session?.header?.cwd
+  return typeof cwd === 'string' ? cwd : ''
+}
+
+/**
  * 技能工具的 `when` 准入条件（DSH `tools.register(def, { when })`，resolve 每轮实时调用）。
  * 仅当 openapi-forge 技能在该会话激活时才 admitted（模型可见）；未激活则隐藏。
  */
@@ -109,7 +122,13 @@ function withConfig(tool: ForgeToolDefinition): ForgeToolDefinition {
     ...tool,
     execute: async (args, exec) => {
       refreshForgeConfig()
-      return tool.execute(args, exec)
+      // 宿主注入会话工作空间：产物一律写「当前对话用户选的工作空间」，不是进程 cwd
+      const sessionWorkspace = workspaceOf((exec as { agent?: unknown } | undefined)?.agent)
+      const merged =
+        sessionWorkspace !== ''
+          ? { ...(exec ?? {}), workspaceDir: sessionWorkspace }
+          : exec
+      return tool.execute(args, merged)
     },
   }
 }

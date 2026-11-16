@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ContractManifest, EvidenceKind, ForgeToolExec, RiskLevel } from './types.ts'
+import { forgeContractDir, forgeSystemDir } from './paths.ts'
 
 /** 规范化后求 sha256：yaml 文本按行 trim 尾空格 + 统一 LF，避免换行差异导致 hash 漂移。 */
 export function hashContent(text: string): string {
@@ -30,13 +31,13 @@ export function hashContent(text: string): string {
 }
 
 /** 契约目录（相对 workspace）。 */
-export function contractDir(systemId: string): string {
-  return `openapi-forge/${systemId}/contract`
+export function contractDir(systemId: string, exec?: ForgeToolExec): string {
+  return forgeContractDir(systemId, exec)
 }
 
 /** 工件的根目录（build.json / corpus / coverage 都在这里）。 */
-export function forgeBaseDir(systemId: string): string {
-  return `openapi-forge/${systemId}`
+export function forgeBaseDir(systemId: string, exec?: ForgeToolExec): string {
+  return forgeSystemDir(systemId, exec)
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -184,7 +185,7 @@ export async function writeDraft(input: WriteDraftInput): Promise<{
       input.spec.info = info
     }
 
-    const dir = contractDir(input.systemId)
+    const dir = contractDir(input.systemId, input.exec)
     mkdirSync(join(dir, 'history'), { recursive: true })
 
     const yaml = toYaml(input.spec)

@@ -86,12 +86,15 @@ const recordStartTool: ForgeToolDefinition = {
         items: { type: 'string' },
         description: 'allow clicking read-only buttons by text; default ["查询","搜索","刷新"]. Delete/clear/save/disable are always blocked',
       },
+      crawlNavSelector: str(
+        '可选：导航容器 CSS 选择器。不传则由录制器按「语义标签 nav/aside/[role=navigation] → 结构特征（左侧竖排短文字列表、顶部横排短文字列表）」自动识别；系统结构特殊时用它指定',
+      ),
     },
     required: ['targetUrl', 'systemId'],
   },
   output: textOutput(),
   timeoutMs: FORGE_LONG_TIMEOUT_MS,
-  execute: async (args) => {
+  execute: async (args, exec) => {
     const a = args as {
       targetUrl?: string
       baseUrl?: string
@@ -104,6 +107,7 @@ const recordStartTool: ForgeToolDefinition = {
       crawlMaxPages?: number
       crawlWaitLoginSec?: number
       crawlActions?: string[]
+      crawlNavSelector?: string
     }
     // 与 probe 的 `baseUrl` 同义：模型刚探测完往往直接复用那个字段名，不再罚它一次失败调用
     const targetUrl = a.targetUrl ?? a.baseUrl
@@ -113,7 +117,7 @@ const recordStartTool: ForgeToolDefinition = {
     if (!/^https?:\/\//i.test(targetUrl)) return { ok: false, error: `targetUrl 必须是 http/https 地址：${targetUrl}` }
     // 额外入口逐个校验，避免把非 http 字符串塞给浏览器
     const extraUrls = (a.extraUrls ?? []).filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u))
-    const base = forgeBaseDir(systemId)
+    const base = forgeBaseDir(systemId, exec)
     // 语料目录：合并模式（默认）= 一直写 corpus/，多次录制追加补覆盖；
     // 关闭合并 = 每次另起 corpus-<时间戳>/，避免上一次的业务数据混进来。
     const cfg = getForgeConfig()
@@ -151,6 +155,9 @@ const recordStartTool: ForgeToolDefinition = {
             ...(typeof a.crawlMaxPages === 'number' ? { crawlMaxPages: a.crawlMaxPages } : {}),
             ...(typeof a.crawlWaitLoginSec === 'number' ? { crawlWaitLoginSec: a.crawlWaitLoginSec } : {}),
             ...(Array.isArray(a.crawlActions) ? { crawlActions: a.crawlActions } : {}),
+            ...(typeof a.crawlNavSelector === 'string' && a.crawlNavSelector.trim()
+              ? { crawlNavSelector: a.crawlNavSelector.trim() }
+              : {}),
           }
         : {}),
     })
@@ -275,9 +282,9 @@ const recordStopTool: ForgeToolDefinition = {
   },
   output: textOutput(),
   timeoutMs: FORGE_LONG_TIMEOUT_MS,
-  execute: async (args) => {
+  execute: async (args, exec) => {
     const a = args as { systemId: string; evidence: 'native' | 'har'; source?: string; corpusDirs?: string[] }
-    const base = forgeBaseDir(a.systemId)
+    const base = forgeBaseDir(a.systemId, exec)
 
     let compiled
     let sourceText = ''
@@ -377,9 +384,9 @@ const coverageTool: ForgeToolDefinition = {
   },
   output: textOutput(),
   timeoutMs: READ_TIMEOUT_MS,
-  execute: async (args) => {
+  execute: async (args, exec) => {
     const a = args as { systemId: string; endpointCount?: number; corpusDirs?: string[] }
-    const base = forgeBaseDir(a.systemId)
+    const base = forgeBaseDir(a.systemId, exec)
     let endpointCount = a.endpointCount ?? 0
     let corpusDirs = (a.corpusDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0)
     let evidence: 'native' | 'har' | undefined
@@ -425,9 +432,9 @@ const writeContractTool: ForgeToolDefinition = {
   },
   output: textOutput(),
   timeoutMs: READ_TIMEOUT_MS,
-  execute: async (args) => {
+  execute: async (args, exec) => {
     const a = args as { systemId: string; systemName?: string; moduleScope?: string }
-    const base = forgeBaseDir(a.systemId)
+    const base = forgeBaseDir(a.systemId, exec)
     const buildPath = join(base, 'build.json')
     if (!existsSync(buildPath)) {
       return { ok: false, error: '还没有编译产物：请先调用 openapi_build_spec' }
@@ -481,6 +488,7 @@ const writeContractTool: ForgeToolDefinition = {
       evidence: build.evidence,
       corpusText,
       coverage,
+      ...(exec !== undefined ? { exec } : {}),
     })
     if (!result.ok || !result.manifest) return result
 

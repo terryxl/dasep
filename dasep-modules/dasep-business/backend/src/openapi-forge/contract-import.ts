@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { forgeRoot } from '@dasep-ai/storage'
 import { countOperations } from './compile.ts'
+import { forgeWorkspace } from './paths.ts'
 import { parseYaml, yamlErrorMessage } from './yaml.ts'
 
 /** 允许的文件后缀（匹配文件名尾部，不是整串 —— `draft.json` 要能过）。 */
@@ -33,19 +34,19 @@ const SKIP_DIRS = new Set([
 /** 单文件上限（2MB）；扫描条数上限。 */
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_FILES = 200
-/** 工作空间根目录（/openapi 技能的 draft 相对 cwd 写，导入也落这里）。 */
+/** 工作空间根目录（`/openapi` 技能的 draft 相对工作目录写，导入也落这里）。 */
 export function workspaceRoot(): string {
-  return process.cwd()
+  return forgeWorkspace()
 }
 
 /**
- * 允许读入的根目录（两个，缺一不可）：
- * - 当前进程工作空间：`openapi-forge/<systemId>/contract/draft.yaml` 等技能产物；
+ * 允许读入的根目录（缺一不可）：
+ * - 当前工作空间（**对话里用户选的那个**）：`openapi-forge/<systemId>/contract/draft.yaml` 等技能产物；
  * - `~/.dasep/openapi-forge`：`contracts/<系统>/<模块>/<版本>.json` 已提交契约、配置等。
- * DSH 进程 cwd 与聊天会话 cwd 可能不同，只认一个根会漏掉用户真正生成的文件。
+ * 工作空间由调用方显式给出（RPC 传会话 cwd），没有则退回配置 / 进程 cwd。
  */
-export function allowedRoots(): string[] {
-  return [resolve(workspaceRoot()), resolve(forgeRoot())]
+export function allowedRoots(workspace?: string): string[] {
+  return [resolve(workspace !== undefined && workspace !== '' ? workspace : workspaceRoot()), resolve(forgeRoot())]
 }
 
 /** 工作空间里可选的 OpenAPI 产物。 */
@@ -82,8 +83,8 @@ function isInsideAllowed(abs: string, roots: string[]): boolean {
 }
 
 /** 把入参路径解析成「允许根内、可读」的绝对路径；不合法直接抛。 */
-export function resolveWorkspaceSpecPath(input: string): string {
-  const roots = allowedRoots()
+export function resolveWorkspaceSpecPath(input: string, workspace?: string): string {
+  const roots = allowedRoots(workspace)
   // 绝对路径直接用；相对路径按「工作空间 → forge 根」依次尝试
   const candidates = isAbsolute(input)
     ? [resolve(input)]
@@ -146,9 +147,9 @@ function walk(dir: string, root: string, depth: number, out: SpecFileDto[]): voi
  * 两个来源：① `openapi-forge/**`（/openapi 技能生成的 draft/build，一定收）；
  * ② 工作空间根下 2 层内文件名含 openapi/swagger/spec 的文档（用户手工放的）。
  */
-export function listWorkspaceSpecs(): SpecFileDto[] {
+export function listWorkspaceSpecs(workspace?: string): SpecFileDto[] {
   const out: SpecFileDto[] = []
-  const ws = resolve(workspaceRoot())
+  const ws = resolve(workspace !== undefined && workspace !== '' ? workspace : workspaceRoot())
   const fr = resolve(forgeRoot())
   const wsForge = join(ws, 'openapi-forge')
   if (existsSync(wsForge)) walk(wsForge, ws, 0, out)

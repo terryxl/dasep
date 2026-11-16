@@ -32,6 +32,11 @@ export interface ForgeConfig {
   autoLogin: boolean
   /** 录制时是否自动遍历页面（默认 false：由用户自己点）。 */
   autoCrawl: boolean
+  /**
+   * 工作目录（**绝对路径**）：`openapi-forge/` 产物（build / coverage / draft / corpus）
+   * 全部写在这下面。空字符串 = 用进程当前目录（进程 cwd 不可控时务必显式配）。
+   */
+  workspaceDir: string
 }
 
 export const DEFAULT_CONFIG: ForgeConfig = {
@@ -43,6 +48,7 @@ export const DEFAULT_CONFIG: ForgeConfig = {
   llmEnhance: true,
   autoLogin: false,
   autoCrawl: false,
+  workspaceDir: '',
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -72,6 +78,7 @@ export function applyForgeConfig(patch: unknown): ForgeConfig {
     llmEnhance: asBool(src.llmEnhance, DEFAULT_CONFIG.llmEnhance),
     autoLogin: asBool(src.autoLogin, DEFAULT_CONFIG.autoLogin),
     autoCrawl: asBool(src.autoCrawl, DEFAULT_CONFIG.autoCrawl),
+    workspaceDir: typeof src.workspaceDir === 'string' ? src.workspaceDir.trim() : DEFAULT_CONFIG.workspaceDir,
   }
   return cfg
 }

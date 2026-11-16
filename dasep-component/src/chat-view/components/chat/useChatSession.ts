@@ -145,6 +145,17 @@ const IDLE_CHECK_INTERVAL_MS = 5_000;
 const RECONNECT_MAX_ATTEMPTS = 3;
 
 /**
+ * 切会话开流的防抖窗口（ms）。
+ *
+ * 实测（2026-11-16 app.log）：一天 59 次 `已打开实时流` 里 **22 次**没等到 `follow 首帧 snapshot`
+ * 就被下一次切换覆盖 —— 服务端那次「把磁盘上的会话日志回放物化成快照」的工作全白做，还会和
+ * 用户真正在等的那一次抢磁盘。快速连点侧栏时尤其明显：点 5 下＝排 5 次物化，最后那次反而更慢。
+ *
+ * 防抖后连续切换只保留最后一次 open；代价只是「手停下后多等这一个窗口」，而不是每点一下都开一次流。
+ */
+const SESSION_OPEN_DEBOUNCE_MS = 150;
+
+/**
  * 跨组件实例保存「已提交但尚未落库」的用户提问（2026-11-06 问题4）。
  *
  * 切页时 App 会卸载整个 Chat 组件 → useChatSession 重新挂载 → optimisticRef / working
@@ -895,6 +906,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 最近一次成功提交的用户文本：超时后供「重试本消息」重新 submit。
   const lastUserTextRef = useRef<string | null>(null);
   const followCloseRef = useRef<(() => void) | null>(null);
+  // 当前已开流的会话 id：同一会话重复触达（StrictMode 双挂载 / 无关 state 变化引发的
+  // effect 重跑）不再重开流 —— 重开一次就是服务端重新物化一次。
+  const followedSidRef = useRef<string | null>(null);
+  // 待执行的「开流」防抖定时器（切会话时清掉上一次，保证只开最后那一次）。
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 打开世代：每次实际建立流自增。旧流回调凭世代校验丢弃迟到帧，
   // 根治「快速切换会话 / 断流重试时旧流 snapshot/事件帧污染新会话视图」（对齐 vendor openGeneration 防呆）。
   const followGenRef = useRef(0);
@@ -2017,9 +2033,15 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     [flush, handleFrame, clearViewState],
   );
 
-  /** 订阅一个 session 的实时流（开流前先关旧流、取消待执行重连、清空视图）。 */
+  /**
+   * 订阅一个 session 的实时流（开流前先关旧流、取消待执行重连、清空视图）。
+   *
+   * `force`：错误态「重试打开」要真的重开（那条流已经死了，但仍占着 followedSidRef）。
+   */
   const startFollow = useCallback(
-    (sid: string) => {
+    (sid: string, force = false) => {
+      // 同一会话已有活流 → 什么都不做。切走再切回另有 gen 校验保证，不会用到旧流帧。
+      if (!force && followedSidRef.current === sid && followCloseRef.current) return;
       followCloseRef.current?.();
       followCloseRef.current = null;
       if (reconnectTimerRef.current) {
@@ -2027,6 +2049,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         reconnectTimerRef.current = null;
       }
       followAttemptRef.current = 0;
+      followedSidRef.current = sid;
       // 新世代：丢弃旧流迟到的帧。
       const gen = ++followGenRef.current;
       openFollowStream(sid, gen, true);
@@ -2049,12 +2072,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         rafIdRef.current = null;
       }
       rafPendingRef.current = false;
+      if (openTimerRef.current !== null) {
+        clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
       }
       followCloseRef.current?.();
       followCloseRef.current = null;
+      followedSidRef.current = null;
     };
   }, []);
 
@@ -2147,25 +2175,37 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       setContextTokens(null);
       return;
     }
-    startFollow(activeId);
-    // 新会话就绪：先记录当前使用的模型（有无显式选择都打，便于核对聊天实际生效的模型）。
-    const sel = getModelSelection();
-    log.info("新会话就绪，当前模型", {
-      op: "session-open",
-      where: "useChatSession.ts#activeId",
-      fields: {
-        sessionId: activeId,
-        provider: sel?.provider ?? null,
-        model: sel?.model ?? null,
-        reasoningEffort: sel?.reasoningEffort ?? null,
-      },
-    });
+    // 开流放进防抖窗口：连续切会话只保留最后一次 open，避免为「点一下就切走」的会话
+    // 白付一次冷会话物化（见 SESSION_OPEN_DEBOUNCE_MS 的实测数据）。
+    const openTimer = setTimeout(() => {
+      openTimerRef.current = null;
+      if (!aliveRef.current) return;
+      startFollow(activeId);
+      // 新会话就绪：先记录当前使用的模型（有无显式选择都打，便于核对聊天实际生效的模型）。
+      const sel = getModelSelection();
+      log.info("新会话就绪，当前模型", {
+        op: "session-open",
+        where: "useChatSession.ts#activeId",
+        fields: {
+          sessionId: activeId,
+          provider: sel?.provider ?? null,
+          model: sel?.model ?? null,
+          reasoningEffort: sel?.reasoningEffort ?? null,
+        },
+      });
+    }, SESSION_OPEN_DEBOUNCE_MS);
+    openTimerRef.current = openTimer;
     // 2026-11-14：切进已有会话**不再**自动同步模型（用户口径：只有在输入框下面主动
     // 选模型才允许设置/写库）。新会话首问的路径仍在 submit 里 await syncModelToSession，
     // 保证第一条提问用用户刚选的模型；此处只做「打开」，不产生任何模型设置请求。
     return () => {
+      if (openTimerRef.current !== null) {
+        clearTimeout(openTimerRef.current);
+        openTimerRef.current = null;
+      }
       followCloseRef.current?.();
       followCloseRef.current = null;
+      followedSidRef.current = null;
       if (reconnectTimerRef.current) {
         clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -2521,7 +2561,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const retryOpen = useCallback(() => {
     const sid = activeId;
     if (!sid) return;
-    startFollow(sid);
+    // force：错误态那条流已经死了，但仍占着 followedSidRef，必须真的重开。
+    startFollow(sid, true);
   }, [activeId, startFollow]);
 
   /** 重试本消息：超时/可重试失败后，把最近一次提交的用户文本重新 submit。 */

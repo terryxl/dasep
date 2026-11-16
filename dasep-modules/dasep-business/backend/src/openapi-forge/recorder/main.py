@@ -269,6 +269,104 @@ LOGIN_LIKE_RE = re.compile(r"(login|signin|sign-in|logout|signout|sign-out|注�
 # 文件下载链接不遍历（会变成下载而不是页面）
 FILE_LIKE_RE = re.compile(r"\.(pdf|xls|xlsx|doc|docx|ppt|pptx|zip|rar|7z|png|jpe?g|gif|mp4|mp3|csv)(\?|$)", re.IGNORECASE)
 
+# 侧栏 / 导航条目识别：**不认 class 名**（各系统写法千差万别），三层递进：
+#   ① 调用方给的 CSS 选择器（最准）
+#   ② 语义标签：nav / aside / [role=navigation|menu|menubar]
+#   ③ 结构特征：短文字、可见、同层 ≥3 个、竖排（贴左）或横排（贴顶）—— 菜单的形状
+# 找到的条目打上临时属性 data-of-nav，后续按属性精确点击（文字匹配会被图标/空白/同名干扰）。
+NAV_ITEMS_JS = r"""(selector) => {
+  document.querySelectorAll('[data-of-nav]').forEach((el) => el.removeAttribute('data-of-nav'));
+
+  const vis = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden' && s.pointerEvents !== 'none';
+  };
+  const labelOf = (el) => {
+    const raw = (el.innerText || el.textContent || '').trim();
+    if (!raw || raw.includes('\n')) return '';
+    const t = raw.replace(/\s+/g, ' ');
+    if (t.length < 2 || t.length > 12) return '';
+    return t;
+  };
+  const W = window.innerWidth, H = window.innerHeight;
+
+  // 在若干「容器」里收集可点条目；没有容器就扫自己的直接子节点
+  const harvest = (root, own) => {
+    const kids = own ? Array.from(root.children) : Array.from(
+      root.querySelectorAll('li, a, button, [role="menuitem"], [role="link"], [role="tab"], [tabindex="0"]')
+    );
+    const out = [];
+    for (const el of kids) {
+      if (!vis(el)) continue;
+      const t = labelOf(el);
+      if (!t) continue;
+      out.push({ el: el, text: t });
+    }
+    return out;
+  };
+
+  const candidates = [];
+  let usedSelector = false;
+
+  // ① 显式选择器：用户/模型指定，优先级最高
+  if (selector) {
+    try {
+      const roots = Array.from(document.querySelectorAll(selector));
+      for (const r of roots) candidates.push(...harvest(r, false));
+      usedSelector = candidates.length > 0;
+    } catch (e) { /* 选择器非法就当没传 */ }
+  }
+
+  // ② 语义标签
+  if (!usedSelector) {
+    const roots = Array.from(document.querySelectorAll('nav, aside, [role="navigation"], [role="menu"], [role="menubar"]'));
+    for (const r of roots) candidates.push(...harvest(r, true));
+  }
+
+  // ③ 结构特征：同层短文字条目「成列/成行」即为菜单
+  const addStructural = () => {
+    const els = Array.from(document.querySelectorAll('body *'));
+    for (const parent of els) {
+      if (!vis(parent)) continue;
+      const rect = parent.getBoundingClientRect();
+      const kids = Array.from(parent.children).filter(vis);
+      if (kids.length < 3 || kids.length > 60) continue;
+      const items = [];
+      for (const k of kids) {
+        const t = labelOf(k);
+        const r = k.getBoundingClientRect();
+        if (!t) { items.length = 0; break; }
+        items.push({ el: k, text: t, x: r.left, y: r.top, w: r.width, h: r.height });
+      }
+      if (items.length < 3) continue;
+      // 竖排：每行一个，y 递增且间距小，整体贴左
+      const vertical = items.every((it, i) =>
+        i === 0 || (it.y >= items[i - 1].y && it.y - items[i - 1].y < 60 && Math.abs(it.x - items[0].x) < 24));
+      const leftSide = rect.left < W * 0.35 && rect.width <= W * 0.45;
+      // 横排：同一行，x 递增
+      const horizontal = items.every((it, i) => i === 0 || (Math.abs(it.y - items[0].y) < 18 && it.x > items[i - 1].x));
+      const topBar = rect.top < H * 0.22;
+      if ((vertical && leftSide) || (horizontal && topBar)) candidates.push(...items.map((it) => ({ el: it.el, text: it.text })));
+    }
+  };
+  if (candidates.length === 0) addStructural();
+
+  const seen = new Set();
+  const out = [];
+  let i = 0;
+  for (const c of candidates) {
+    if (seen.has(c.text)) continue;
+    seen.add(c.text);
+    c.el.setAttribute('data-of-nav', String(i));
+    out.push({ i: i, text: c.text });
+    i += 1;
+    if (i >= 120) break;
+  }
+  return out;
+}"""
+
 # 页面信息抽取：标题、面包屑、表头、表单字段、按钮文字。
 # 只用可访问性/语义标签，不猜 class 名（各家 UI 框架 class 各异，猜了就会漏）。
 DOM_META_JS = """
@@ -542,8 +640,8 @@ async def _auto_login(page: Any, login: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def _crawl(page: Any, seeds: list[str], max_pages: int, wait_login_sec: float, actions: list[str]) -> None:
-    """同源广度遍历：只做导航（+ 白名单里的只读按钮），绝不点危险按钮。
+async def _crawl(page: Any, seeds: list[str], max_pages: int, wait_login_sec: float, actions: list[str], nav_selector: str = "") -> None:
+    """同源遍历：链接 BFS + **侧边菜单点击**（SPA 没有 a[href] 时靠它），绝不点危险按钮。
 
     ★ 这个函数会接管同一个浏览器窗口 —— 用户还在手工登录时启动会打断他，
       所以由 `crawlWaitLoginSec` 先等一会儿，并且默认至少要等 10 秒。
@@ -616,11 +714,75 @@ async def _crawl(page: Any, seeds: list[str], max_pages: int, wait_login_sec: fl
                 seen.add(n)
                 queue.append(link)
 
+        # ── 第二阶段：点导航条目（SPA 没有 a[href] 时全靠这一段） ──
+        if visited < max_pages:
+            visited += await _crawl_menus(page, max_pages - visited, origin, nav_selector)
+            S.counts["crawlPages"] = visited
+
         S.emit("crawl-done")
     except Exception:
         S.counts["crawlErrors"] += 1
     finally:
         S.crawl_running = False
+
+
+async def _crawl_menus(page: Any, budget: int, origin: str, nav_selector: str = "") -> int:
+    """按导航条目逐个点开，每点一次采一页。返回**新访问**的页数。
+
+    ★ 条目识别不写死 class 名：按 `nav_selector` → 语义标签 → 结构特征（见 NAV_ITEMS_JS）。
+    ★ 只点链接/菜单条目，不点任何按钮动作；命中黑名单或登录/退出文字一律跳过。
+    ★ 每轮重新枚举一次 —— 点开父级后子菜单才会出现在 DOM 里（两级树必须迭代）。
+    """
+    if budget <= 0:
+        return 0
+    clicked: set[str] = set()
+    visited = 0
+    rounds = 0
+    while visited < budget and rounds < 8:
+        rounds += 1
+        try:
+            items = await page.evaluate(NAV_ITEMS_JS, nav_selector)
+        except Exception:
+            items = []
+        fresh = [it for it in items if isinstance(it, dict) and (str(it.get("text") or "")) not in clicked]
+        if not fresh:
+            break
+        stale = False
+        for it in fresh:
+            if visited >= budget:
+                break
+            text = it.get("text") or ""
+            idx = it.get("i")
+            if DANGEROUS_ACTION_RE.search(text) or LOGIN_LIKE_RE.search(text):
+                clicked.add(text)
+                S.counts["crawlSkipped"] += 1
+                continue
+            try:
+                locator = page.locator(f'[data-of-nav="{idx}"]').first
+                if await locator.count() == 0 or not await locator.is_visible():
+                    # 上一跳把 DOM 重绘了，临时属性没了 → 本轮作废，重新枚举（**不能记成已点**）
+                    stale = True
+                    break
+                await locator.click(timeout=5_000)
+            except Exception:
+                clicked.add(text)
+                S.counts["crawlErrors"] += 1
+                continue
+            clicked.add(text)
+            try:
+                await page.wait_for_load_state("networkidle", timeout=3_000)
+            except Exception:
+                pass
+            await asyncio.sleep(0.6)
+            if origin and _origin(page.url or "") != origin:
+                S.counts["crawlSkipped"] += 1
+                continue
+            visited += 1
+            await _harvest(page, attempts=2)
+            S.emit("crawl")
+        if stale:
+            continue
+    return visited
 
 
 def _attach(page: Any) -> None:
@@ -792,11 +954,13 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
             else:
                 wait_login = max(10.0, float(args.get("crawlWaitLoginSec") or 20))
             max_pages = max(1, int(args.get("crawlMaxPages") or 60))
+            nav_selector = str(args.get("crawlNavSelector") or "").strip()
             crawl_note = (
                 f"已启动自动遍历：入口 {len(seeds)} 个、上限 {max_pages} 页、"
                 f"先等 {int(wait_login)}s，只读按钮 {actions or '未开启'}"
+                + (f"，导航选择器 {nav_selector}" if nav_selector else "，导航按结构自动识别")
             )
-            asyncio.create_task(_crawl(page, seeds, max_pages, wait_login, actions))
+            asyncio.create_task(_crawl(page, seeds, max_pages, wait_login, actions, nav_selector))
 
     return _ok(
         {

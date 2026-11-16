@@ -37,6 +37,7 @@ import {
 import { textOutput, type ForgeToolDefinition, type JsonSchemaNode } from './types.ts'
 import { callForgeOp } from './call-tool.ts'
 import { BusinessSystemStore } from './schema.ts'
+import { forgeWorkspace } from './paths.ts'
 
 const WHERE = { file: 'dasep-business/backend/src/openapi-forge/connector.ts', fn: 'apply' }
 const log = () => getDefaultLogger('dasep-business-forge-connector')
@@ -239,7 +240,7 @@ export interface DeployLocalArgs {
 
 /** 部署一个本地连接器：契约 → ops → 落部署清单 + 注册 op 工具 + 落业务系统行。 */
 export async function deployLocalConnector(args: DeployLocalArgs): Promise<{ ok: boolean; serverName?: string; toolCount?: number; baseUrl?: string; error?: string }> {
-  const read = readSpec(args.workspaceDir ?? process.cwd(), args.systemId)
+  const read = readSpec(args.workspaceDir ?? forgeWorkspace(), args.systemId)
   if ('error' in read) return { ok: false, error: read.error }
 
   const serverName = toServerName(args.systemId)
@@ -415,15 +416,16 @@ export function forgeConnectorTools(): ForgeToolDefinition[] {
           properties: { kind: { type: 'string', enum: ['bearer', 'basic', 'apikey', 'none'] } },
           additionalProperties: true,
         },
-        workspaceDir: str('可选：工作区根目录（契约 openapi-forge/<systemId> 所在处，默认进程 cwd）'),
+        workspaceDir: str('可选：工作区根目录（契约 openapi-forge/<systemId> 所在处，默认当前对话工作空间）'),
       },
       required: ['systemId'],
     },
     output: textOutput(),
     timeoutMs: 60_000,
-    execute: async (a) => {
+    execute: async (a, exec) => {
       const args = a as DeployLocalArgs
-      return deployLocalConnector(args)
+      // 没显式给 workspaceDir 时按当前会话工作空间读契约（不是进程 cwd）
+      return deployLocalConnector({ ...args, workspaceDir: args.workspaceDir ?? forgeWorkspace(exec) })
     },
   }
 

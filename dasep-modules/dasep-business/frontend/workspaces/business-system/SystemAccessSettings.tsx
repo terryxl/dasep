@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createDshRpc } from "@dasep-ai/common";
+import { createDshRpc, getWorkspaceHost } from "@dasep-ai/common";
 import { ConfirmDialog, ICONS, Overlay, settingsStyles } from "@dasep-ai/component";
 import styles from "./business-system.module.scss";
 
@@ -301,9 +301,22 @@ export default function SystemAccessSettings() {
     }
   };
 
+  // 当前对话选择的工作空间：技能产物（draft/契约）就写在这下面，导入时也从这里挑。
+  const workspaceDirOf = async (): Promise<string | undefined> => {
+    try {
+      const ws = await getWorkspaceHost().getDefaultWorkspace();
+      return ws?.path !== undefined && ws.path !== "" ? ws.path : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const loadSpecFiles = async () => {
     try {
-      const res = await createDshRpc().call<{ files: SpecFileDto[] }>(RPC.specFiles);
+      const workspaceDir = await workspaceDirOf();
+      const res = await createDshRpc().call<{ files: SpecFileDto[] }>(RPC.specFiles, {
+        args: workspaceDir !== undefined ? { workspaceDir } : {},
+      });
       setSpecFiles(res.files ?? []);
     } catch {
       setSpecFiles([]);
@@ -407,9 +420,11 @@ export default function SystemAccessSettings() {
     setUpBusy("validating");
     setUpError("");
     try {
+      const workspaceDir = await workspaceDirOf();
       const res = await createDshRpc().call<SpecValidation>(RPC.contractValidate, {
         args: {
           ...(upload.text.trim() !== "" ? { text: upload.text } : { path: upload.path }),
+          ...(workspaceDir !== undefined ? { workspaceDir } : {}),
         },
       });
       setValidation(res);
@@ -429,11 +444,13 @@ export default function SystemAccessSettings() {
     }
     setUpBusy("importing");
     setUpError("");
+    const workspaceDir = await workspaceDirOf();
     const ok = await call(RPC.contractImport, {
       systemId: ctView.system.id,
       moduleScope: upload.moduleScope,
       version: upload.version,
       sourceName: upload.sourceName,
+      ...(workspaceDir !== undefined ? { workspaceDir } : {}),
       ...(upload.text.trim() !== "" ? { text: upload.text } : { path: upload.path }),
     });
     setUpBusy("");
