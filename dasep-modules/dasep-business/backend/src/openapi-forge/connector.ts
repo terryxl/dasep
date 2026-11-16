@@ -283,10 +283,13 @@ export async function deployLocalConnector(args: DeployLocalArgs): Promise<{ ok:
         instanceName: serverName,
         modules: prevModules,
         note: prev?.note ?? '',
+        baseUrl: prev?.base_url ?? baseUrl,
         credentialRef: serverName,
         source: prev?.source ?? 'user',
         state: 'enabled',
       })
+      // 已有行但地址为空 → 用连接器的 baseUrl 回填，录制时才能按 origin 认到这个系统
+      if ((prev?.base_url ?? '') === '' && baseUrl !== '') await store.setBaseUrl(args.systemId, baseUrl)
       // 实例绑定（防御式）：dasep_connector_instance 若存在同名实例行（云端 / 手工建的 MCP 实例），
       // 补 system_id 关联列——本地 op 工具部署不造该表行，无行则本 UPDATE 为空操作。
       if (dbInstance !== null) {
@@ -450,11 +453,16 @@ export function forgeConnectorTools(): ForgeToolDefinition[] {
 
   const listTool: ForgeToolDefinition = {
     name: 'openapi_list_local_connectors',
-    description: '列出本机已部署的 openapi-forge 本地连接器（serverName / 系统 / baseUrl / 工具数）。',
+    description: '列出本机已部署的 openapi-forge 本地连接器（serverName / 系统 / baseUrl / 工具数）。业务库未接入时明确报错，不返回空列表。',
     parameters: { type: 'object', properties: {} },
     output: textOutput(),
     timeoutMs: 30_000,
-    execute: async () => listLocalConnectors(),
+    execute: async () => {
+      // 空数组会把「一个都没部署」和「根本读不到业务库」说成同一件事 —— 后者必须显式失败
+      const db = getForgeDb()
+      if (!db) return { ok: false, error: '业务库未接入：无法读取连接器清单（宿主未调用 setForgeDb）' }
+      return { ok: true, connectors: listLocalConnectors() }
+    },
   }
 
   const removeTool: ForgeToolDefinition = {

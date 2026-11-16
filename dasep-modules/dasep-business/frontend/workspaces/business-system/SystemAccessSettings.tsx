@@ -48,6 +48,8 @@ interface SystemDto {
   instanceName: string;
   modules: string[];
   note: string;
+  /** 系统入口地址（录制时按 origin 认系统、取凭据）。 */
+  baseUrl: string;
   state: string;
   source: string;
   contractCount: number;
@@ -123,6 +125,7 @@ interface EditDraft {
   instanceName: string;
   modulesText: string;
   note: string;
+  baseUrl: string;
 }
 
 /** 凭据弹框草稿（三个字段都可选填；留空 = 保持不变）。 */
@@ -153,7 +156,7 @@ interface UploadDraft {
 }
 
 function emptyDraft(): EditDraft {
-  return { id: "", name: "", systemCode: "", instanceName: "", modulesText: "", note: "" };
+  return { id: "", name: "", systemCode: "", instanceName: "", modulesText: "", note: "", baseUrl: "" };
 }
 
 function emptyUpload(): UploadDraft {
@@ -240,6 +243,7 @@ export default function SystemAccessSettings() {
         .map((m) => m.trim())
         .filter((m) => m !== ""),
       note: edit.note,
+      baseUrl: edit.baseUrl,
     });
     if (ok) {
       setEdit(null);
@@ -585,6 +589,7 @@ export default function SystemAccessSettings() {
                             instanceName: s.instanceName,
                             modulesText: s.modules.join(", "),
                             note: s.note,
+                            baseUrl: s.baseUrl ?? "",
                           })
                         }
                       >
@@ -619,6 +624,7 @@ export default function SystemAccessSettings() {
                 { key: "name", label: "名称", ph: "必填，如：用友 NC" },
                 { key: "systemCode", label: "编码", ph: "如 yonyou / feishu（契约生成时的系统标识）" },
                 { key: "instanceName", label: "实例名", ph: "可选，多实例系统区分用" },
+                { key: "baseUrl", label: "系统地址", ph: "如 http://localhost:3000（录制时按它认系统、取凭据）" },
               ].map((f) => (
                 <div className={styles.fieldRow} key={f.key}>
                   <div className={styles.fieldLb}>{f.label}</div>

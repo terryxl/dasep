@@ -113,6 +113,8 @@ export interface SystemDto {
   /** 模块作用域（如 ['finance','supply']）。 */
   modules: string[]
   note: string
+  /** 系统入口地址（录制时按 origin 认系统、取凭据；未填则只能按 id 认）。 */
+  baseUrl: string
   /** configured / enabled / disabled。 */
   state: string
   /** user / cloud；mock 兜底时 = 'mock'。 */
@@ -143,6 +145,7 @@ function systemDto(row: BusinessSystemRow, contractCount: number): SystemDto {
     instanceName: row.instance_name,
     modules,
     note: row.note,
+    baseUrl: row.base_url ?? '',
     state: row.state,
     source: row.source,
     contractCount,
@@ -160,6 +163,7 @@ function systemListDtoMock(): SystemDto[] {
     instanceName: c.instanceName,
     modules: (c.modules ?? []).map((m) => m.moduleId),
     note: '',
+    baseUrl: '',
     state: 'configured',
     source: 'mock',
     contractCount: 0,
@@ -334,11 +338,18 @@ export function businessChannelMethods(): ModuleRpcMethods {
         instanceName: typeof a.instanceName === 'string' ? a.instanceName.trim() : '',
         modules,
         note: typeof a.note === 'string' ? a.note : '',
+        // 入口地址：显式传了就以它为准；没传保留原值（编辑弹框不填不该清空）
+        baseUrl: typeof a.baseUrl === 'string' ? a.baseUrl.trim() : (prev?.base_url ?? ''),
         // 编辑时保留既有归属列（凭据 ref / 来源 / 状态只由各自的 RPC 与部署链路改）
         credentialRef: prev?.credential_ref ?? '',
         source: prev?.source ?? 'user',
         state: prev?.state ?? 'configured',
       })
+      // upsert 的 base_url 只在 INSERT 生效，编辑已有行需要单独落一次
+      const baseUrlNext = typeof a.baseUrl === 'string' ? a.baseUrl.trim() : ''
+      if (prev !== null && baseUrlNext !== '' && baseUrlNext !== (prev.base_url ?? '')) {
+        await store.setBaseUrl(id, baseUrlNext)
+      }
       return { ok: true as const, id }
     },
 

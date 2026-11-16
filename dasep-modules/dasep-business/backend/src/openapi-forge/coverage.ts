@@ -91,6 +91,11 @@ export async function buildCoverageReport(input: {
    * 给了就忽略 `corpusDir` 的单一语义，按目录顺序合并页面与请求；缺目录只跳过不报错。
    */
   corpusDirs?: string[]
+  /**
+   * 证据来源。`native` = 契约来自系统自带的规范（没有语料）→ **不按缺口口径出报告**，
+   * 而是出「实现可用性未验证」口径的报告。
+   */
+  evidence?: 'native' | 'har'
   exec?: ForgeToolExec
 }): Promise<CoverageReport> {
   const dirs = (input.corpusDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0)
@@ -100,6 +105,9 @@ export async function buildCoverageReport(input: {
     (dir) => existsSync(join(dir, 'pages.ndjson')) || existsSync(join(dir, 'exchanges.ndjson')),
   )
   if (!anyCorpus) {
+    // native：规范在、语料不在。照实出报告（页面数不可测 + 实现可用性未验证），
+    // 而不是 ok:false —— 后者会把「六步流程第 5 步必须跑」卡死，逼模型跳过诚实的交代。
+    if (input.evidence === 'native') return writeNativeReport(input)
     return {
       ok: false,
       reachablePages: 0,
@@ -107,7 +115,8 @@ export async function buildCoverageReport(input: {
       endpoints: input.endpointCount,
       gaps: [],
       ratio: 0,
-      error: `语料不存在：${corpusDirs.join(' / ')}（没有录制就没有覆盖报告）`,
+      mode: 'corpus',
+      error: `语料不存在：${corpusDirs.join(' / ')}（har 来源必须先录制才有覆盖报告）`,
     }
   }
 
@@ -174,6 +183,7 @@ export async function buildCoverageReport(input: {
 
   const report: CoverageReport = {
     ok: true,
+    mode: 'corpus',
     reachablePages,
     visitedPages,
     endpoints: input.endpointCount,
@@ -191,6 +201,78 @@ export async function buildCoverageReport(input: {
   }
 
   return report
+}
+
+/**
+ * native 口径的覆盖报告：**没有语料**，所以页面可达/访问不可测。
+ *
+ * 它照样要落盘（coverage.json + coverage-report.md），因为交付时必须有一份
+ * 「说清这份契约证明了什么、没证明什么」的东西 —— 这正是 SKILL.md 第 5 步的意图。
+ * 与 corpus 口径的区别只有一条：缺口不是「页面没点到」，而是「实现可用性没验证」。
+ */
+function writeNativeReport(input: {
+  systemId: string
+  corpusDir: string
+  endpointCount: number
+}): CoverageReport {
+  const dir = artifactDirOf(input.corpusDir)
+  const report: CoverageReport = {
+    ok: true,
+    mode: 'native',
+    reachablePages: 0,
+    visitedPages: 0,
+    endpoints: input.endpointCount,
+    ratio: 0,
+    gaps: [
+      {
+        page: '(整份契约)',
+        hint: `native 来源、无抓包语料：这 ${input.endpointCount} 个 endpoint 只证明「规范里声明了」，没证明「实现可用」。要验证可用性，补一次录制或在连接器上逐条试调。`,
+      },
+    ],
+    notes: [
+      '本契约由系统自带规范编译，未经过真实流量验证。',
+      '页面可达/访问数不可测（无录制语料），因此不给出覆盖率百分比。',
+      '交付时必须说明：覆盖的是规范声明的部分，不是「实现已可用」的部分。',
+    ],
+  }
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'coverage.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+    writeFileSync(join(dir, 'coverage-report.md'), renderNativeMarkdown(input.systemId, report), 'utf8')
+  } catch (err) {
+    report.error = `写覆盖报告失败：${err instanceof Error ? err.message : String(err)}`
+  }
+  return report
+}
+
+function renderNativeMarkdown(systemId: string, report: CoverageReport): string {
+  return [
+    `# 覆盖报告 · ${systemId}（native 口径）`,
+    '',
+    '> 证据来自系统自带的 OpenAPI 规范，**没有抓包语料**。所以这份报告不能回答「哪些页面走过了」，',
+    '> 只能回答「规范里声明了什么、这些声明有没有被验证过」。',
+    '',
+    '## 总量',
+    '',
+    '| 指标 | 数值 |',
+    '|---|---|',
+    `| 契约 endpoint 数 | ${report.endpoints} |`,
+    '| 导航可达页面 | 不可测（无录制语料） |',
+    '| 实际访问页面 | 不可测（无录制语料） |',
+    '| 覆盖率（访问/可达） | 不适用 |',
+    `| 缺口条目 | ${report.gaps.length} |`,
+    '',
+    '## 缺口',
+    '',
+    '| 范围 | 说明 |',
+    '|---|---|',
+    ...report.gaps.map((g) => `| \`${g.page}\` | ${g.hint} |`),
+    '',
+    '## 交付时必须说清',
+    '',
+    ...(report.notes ?? []).map((n) => `- ${n}`),
+    '',
+  ].join('\n')
 }
 
 function renderMarkdown(

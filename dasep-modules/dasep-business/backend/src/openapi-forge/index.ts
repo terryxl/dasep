@@ -19,8 +19,9 @@ import { buildCoverageReport } from './coverage.ts'
 import { summarizeCorpus } from './corpus.ts'
 import { writeDraft, forgeBaseDir } from './contract.ts'
 import { getForgeConfig } from './config.ts'
-import { getForgeDb } from './connector.ts'
+import { forgeConnectorTools, getForgeDb } from './connector.ts'
 import { BusinessSystemStore } from './schema.ts'
+import { getForgeCredential } from '@dasep-ai/storage'
 
 const str = (description: string) => ({ type: 'string', description })
 const obj = (description: string) => ({ type: 'object', additionalProperties: true, description })
@@ -56,28 +57,175 @@ const probeTool: ForgeToolDefinition = {
 const recordStartTool: ForgeToolDefinition = {
   name: 'openapi_record_start',
   description:
-    '打开一个有界面的浏览器窗口并开始旁观抓包（XHR/Fetch）。请用户自己完成登录与业务操作——本工具不会代为输入账号密码。同一时刻只允许一个录制会话。',
+    '打开有界面的浏览器开始旁观抓包（XHR/Fetch）。默认由用户自己登录。' +
+    'autoLogin=true 时从「设置 · 业务系统」的加密凭据取账号密码自动登录（填表 + 点登录），只在显式开启时生效；' +
+    '凭据只经内存传给录制器，不落语料、不进日志。' +
+    'autoCrawl=true 时登录完成后接管窗口同源遍历（只导航 + 白名单只读按钮），并采集每页 DOM 元信息给字段补中文名。',
   parameters: {
     type: 'object',
     properties: {
-      targetUrl: str('要录制的系统入口地址'),
+      targetUrl: str('要录制的系统入口地址（http/https）'),
       systemId: str('系统标识（英文短横线），决定契约目录与语料目录'),
+      autoLogin: {
+        type: 'boolean',
+        description:
+          'auto-login with the credential saved for this business system (default false). Matching: systemId → registered origin of targetUrl; never tries credentials across systems.',
+      },
+      username: str('可选：覆盖 vault 里的用户名（仅调试用；填了就不读凭据库）'),
+      password: str('可选：覆盖 vault 里的密码（仅调试用；不落盘、不回显）'),
+      autoCrawl: { type: 'boolean', description: '是否自动遍历（默认 false：由用户自己点）' },
+      extraUrls: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '额外入口页面地址（用户直接给的页面 URL），与 targetUrl 一起作为遍历起点',
+      },
+      crawlMaxPages: { type: 'number', description: '遍历页数上限，默认 60' },
+      crawlWaitLoginSec: { type: 'number', description: '启动遍历前等待秒数（留给用户登录），默认 20、最小 10' },
+      crawlActions: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'allow clicking read-only buttons by text; default ["查询","搜索","刷新"]. Delete/clear/save/disable are always blocked',
+      },
     },
     required: ['targetUrl', 'systemId'],
   },
   output: textOutput(),
   timeoutMs: FORGE_LONG_TIMEOUT_MS,
   execute: async (args) => {
-    const a = args as { targetUrl: string; systemId: string }
-    const base = forgeBaseDir(a.systemId)
+    const a = args as {
+      targetUrl?: string
+      baseUrl?: string
+      systemId?: string
+      autoLogin?: boolean
+      username?: string
+      password?: string
+      autoCrawl?: boolean
+      extraUrls?: string[]
+      crawlMaxPages?: number
+      crawlWaitLoginSec?: number
+      crawlActions?: string[]
+    }
+    // 与 probe 的 `baseUrl` 同义：模型刚探测完往往直接复用那个字段名，不再罚它一次失败调用
+    const targetUrl = a.targetUrl ?? a.baseUrl
+    const systemId = a.systemId
+    if (!systemId) return { ok: false, error: '缺少 systemId：录制前必须先确定系统标识' }
+    if (!targetUrl) return { ok: false, error: '缺少 targetUrl：录制要打开的入口地址' }
+    if (!/^https?:\/\//i.test(targetUrl)) return { ok: false, error: `targetUrl 必须是 http/https 地址：${targetUrl}` }
+    // 额外入口逐个校验，避免把非 http 字符串塞给浏览器
+    const extraUrls = (a.extraUrls ?? []).filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u))
+    const base = forgeBaseDir(systemId)
     // 语料目录：合并模式（默认）= 一直写 corpus/，多次录制追加补覆盖；
     // 关闭合并 = 每次另起 corpus-<时间戳>/，避免上一次的业务数据混进来。
     const cfg = getForgeConfig()
     const corpusDir = cfg.mergeCorpus
       ? join(base, 'corpus')
       : join(base, `corpus-${Date.now().toString(36)}`)
-    return startRecording({ targetUrl: a.targetUrl, systemId: a.systemId, corpusDir })
+
+    // 参数没显式给时按「设置 · 契约生成」里的开关走，聊天里只需要说"跑一遍"
+    const autoLogin = a.autoLogin === true || (a.autoLogin === undefined && cfg.autoLogin)
+    const autoCrawl = a.autoCrawl === true || (a.autoCrawl === undefined && cfg.autoCrawl)
+
+    let login: { username: string; password: string; autoSubmit: true; source: string } | undefined
+    if (autoLogin) {
+      const resolved = await resolveLoginCredential({
+        systemId,
+        targetUrl,
+        username: a.username,
+        password: a.password,
+      })
+      if (!resolved.ok) {
+        return { ok: false, error: resolved.error }
+      }
+      login = { username: resolved.username, password: resolved.password, autoSubmit: true, source: resolved.source }
+    }
+
+    return startRecording({
+      targetUrl,
+      systemId,
+      corpusDir,
+      ...(login ? { login } : {}),
+      ...(autoCrawl
+        ? {
+            autoCrawl: true,
+            extraUrls,
+            ...(typeof a.crawlMaxPages === 'number' ? { crawlMaxPages: a.crawlMaxPages } : {}),
+            ...(typeof a.crawlWaitLoginSec === 'number' ? { crawlWaitLoginSec: a.crawlWaitLoginSec } : {}),
+            ...(Array.isArray(a.crawlActions) ? { crawlActions: a.crawlActions } : {}),
+          }
+        : {}),
+    })
   },
+}
+
+/**
+ * 按 systemId → system_code → 入口地址 origin 的顺序找业务系统行，找不到返回 null。
+ *
+ * ★ 纯函数（不碰库），便于单测；也把「为什么不逐个试」这条口径钉在代码里：
+ *   只有 id / 编码 / 同一 origin 三种**确定性**依据，没有任何"挨个尝试"的分支。
+ */
+export function matchBusinessSystem<T extends { id: string; system_code: string; base_url: string }>(
+  rows: readonly T[],
+  input: { systemId: string; targetUrl: string },
+): T | null {
+  const originOf = (url: string): string => {
+    try {
+      const u = new URL(url)
+      return `${u.protocol}//${u.host}`.toLowerCase()
+    } catch {
+      return ''
+    }
+  }
+  const byId = rows.find((r) => r.id === input.systemId)
+  if (byId !== undefined) return byId
+  const byCode = rows.find((r) => r.system_code === input.systemId)
+  if (byCode !== undefined) return byCode
+  const targetOrigin = originOf(input.targetUrl)
+  if (targetOrigin === '') return null
+  return rows.find((r) => r.base_url !== '' && originOf(r.base_url) === targetOrigin) ?? null
+}
+
+/**
+ * 解析自动登录凭据：**按 systemId 精确匹配，其次按入口地址 origin 匹配行，绝不跨系统试密码**。
+ *
+ * 1. 显式传入 username/password（调试用）→ 直接用；
+ * 2. `matchBusinessSystem` 找到业务系统行 → 用其 credential_ref 读 vault；
+ * 3. 没找到 / 凭据不全 → 明确报错（要求先在设置里登记系统与账号密码）。
+ */
+async function resolveLoginCredential(input: {
+  systemId: string
+  targetUrl: string
+  username?: string
+  password?: string
+}): Promise<{ ok: true; username: string; password: string; source: string } | { ok: false; error: string }> {
+  if (typeof input.username === 'string' && input.username.trim() !== '' && typeof input.password === 'string') {
+    return { ok: true, username: input.username.trim(), password: input.password, source: 'args' }
+  }
+
+  const db = getForgeDb()
+  if (db === null) {
+    return { ok: false, error: '业务库未接入：读不到「设置 · 业务系统」里的凭据' }
+  }
+  const store = new BusinessSystemStore(db)
+  const row = matchBusinessSystem(await store.listSystems(), input)
+  if (row === null) {
+    return {
+      ok: false,
+      error:
+        `没找到 systemId=${input.systemId} 或地址 ${input.targetUrl} 对应的业务系统。` +
+        '请先在「设置 · 业务系统」登记该系统（填系统地址）并保存账号密码；不会拿别的系统的凭据去试。',
+    }
+  }
+  const ref = row.credential_ref !== '' ? row.credential_ref : `business-system/${row.id}`
+  const cred = getForgeCredential(ref)
+  const username = typeof cred?.username === 'string' ? cred.username : ''
+  const password = typeof cred?.password === 'string' ? cred.password : ''
+  if (username === '' || password === '') {
+    return {
+      ok: false,
+      error: `业务系统 ${row.id} 的凭据不完整（缺用户名或密码）：请在「设置 · 业务系统」的账号密码里补全`,
+    }
+  }
+  return { ok: true, username, password, source: `business-system/${row.id}` }
 }
 
 /** ③ 停止录制：回收 sidecar 并 flush 语料，随后给一份采集质量统计。 */
@@ -107,8 +255,7 @@ const recordStopTool: ForgeToolDefinition = {
   },
 }
 
-/** ④ 编译：证据 → OpenAPI 3.x 初稿（含路径模板归一与 schema 归并）。 */
-const buildSpecTool: ForgeToolDefinition = {
+/** ④ 编译：证据 → OpenAPI 3.x 初稿（含路径模板归一与 schema 归并）。 */const buildSpecTool: ForgeToolDefinition = {
   name: 'openapi_build_spec',
   description:
     '把证据编译成 OpenAPI 3.x 初稿：把抓到的具体路径归一成模板（/order/12345/detail → /order/{id}/detail），合并同类请求的 schema，并做脱敏与风险建议。产出仍是 draft，不可直接交付。',
@@ -214,7 +361,7 @@ const buildSpecTool: ForgeToolDefinition = {
 const coverageTool: ForgeToolDefinition = {
   name: 'openapi_coverage_report',
   description:
-    '输出覆盖报告：可达页面数、实际访问数、契约 endpoint 数、以及「有入口但没观测到请求」的缺口清单。没有被页面触发的接口抓不到，报告是唯一诚实的交代方式。',
+    '输出覆盖报告（**必跑**）：契约 endpoint 数、可达/已访问页面、以及「有入口但没观测到请求」的缺口清单。native 来源没有语料时按「实现可用性未验证」口径出报告（页面数不可测、不给覆盖率百分比），不会因为缺语料而拒绝出报告。',
   parameters: {
     type: 'object',
     properties: {
@@ -235,16 +382,19 @@ const coverageTool: ForgeToolDefinition = {
     const base = forgeBaseDir(a.systemId)
     let endpointCount = a.endpointCount ?? 0
     let corpusDirs = (a.corpusDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0)
-    if (!endpointCount || corpusDirs.length === 0) {
+    let evidence: 'native' | 'har' | undefined
+    if (!endpointCount || corpusDirs.length === 0 || evidence === undefined) {
       try {
         const build = JSON.parse(readFileSync(join(base, 'build.json'), 'utf8')) as {
           endpoints?: number
           corpusDirs?: string[]
+          evidence?: 'native' | 'har'
         }
         if (!endpointCount) endpointCount = Number(build.endpoints ?? 0)
         if (corpusDirs.length === 0 && Array.isArray(build.corpusDirs)) {
           corpusDirs = build.corpusDirs.filter((d) => typeof d === 'string' && d.length > 0)
         }
+        if (build.evidence === 'native' || build.evidence === 'har') evidence = build.evidence
       } catch {
         // 没有编译产物时按单目录 + 0 对账，不阻断覆盖报告
       }
@@ -253,6 +403,7 @@ const coverageTool: ForgeToolDefinition = {
       systemId: a.systemId,
       corpusDir: corpusDirs[0] ?? join(base, 'corpus'),
       ...(corpusDirs.length > 0 ? { corpusDirs } : {}),
+      ...(evidence !== undefined ? { evidence } : {}),
       endpointCount,
     })
   },
@@ -305,10 +456,20 @@ const writeContractTool: ForgeToolDefinition = {
     }
     if (!corpusText) corpusText = build.sourceText ?? ''
 
-    let coverage: { ratio: number; gaps: number } | undefined
+    let coverage: { ratio: number; gaps: number; mode?: 'corpus' | 'native' } | undefined
     try {
-      const cov = JSON.parse(readFileSync(join(base, 'coverage.json'), 'utf8')) as { ratio?: number; gaps?: unknown[] }
-      coverage = { ratio: Number(cov.ratio ?? 0), gaps: Array.isArray(cov.gaps) ? cov.gaps.length : 0 }
+      const cov = JSON.parse(readFileSync(join(base, 'coverage.json'), 'utf8')) as {
+        ratio?: number
+        gaps?: unknown[]
+        mode?: 'corpus' | 'native'
+      }
+      coverage = {
+        ratio: Number(cov.ratio ?? 0),
+        gaps: Array.isArray(cov.gaps) ? cov.gaps.length : 0,
+        // 口径要带进 manifest：native 的 ratio=0 不是「零覆盖」，是「不可测」，
+        // 下游若把 0 当成覆盖率会误判。
+        ...(cov.mode === 'native' || cov.mode === 'corpus' ? { mode: cov.mode } : {}),
+      }
     } catch {
       // 没跑覆盖报告就落盘：manifest 里如实写 0（交付时由 SKILL 拦）
     }
@@ -369,9 +530,20 @@ const writeContractTool: ForgeToolDefinition = {
   },
 }
 
-/** 全部 6 个契约生产端工具（顺序稳定，供注册与文档对照）。 */
+/** 契约生产端 6 个工具（顺序稳定，供注册与文档对照）。 */
 export function forgeTools(): ForgeToolDefinition[] {
   return [probeTool, recordStartTool, recordStopTool, buildSpecTool, coverageTool, writeContractTool]
+}
+
+/**
+ * 本技能对外暴露的**全部**工具 = 契约生产 6 + 连接器管理 4。
+ *
+ * ★ 装配口径（用户明确要求）：技能被使用时十个工具必须**一起上**，
+ *   少一个就一个都不上（校验在 `register.ts`）。所以这里只有一个入口，
+ *   不允许调用方自行挑一半 —— 之前「只装配 forgeTools() 的 6 个」就是这种漏配。
+ */
+export function forgeAllTools(): ForgeToolDefinition[] {
+  return [...forgeTools(), ...forgeConnectorTools()]
 }
 
 /** 工具分组（按能力阶段；供前端菜单 / 审计按阶段列出）。 */
@@ -380,6 +552,7 @@ export const forgeToolGroups: Record<string, ForgeToolDefinition[]> = {
   record: [recordStartTool, recordStopTool],
   build: [buildSpecTool, writeContractTool],
   coverage: [coverageTool],
+  connector: forgeConnectorTools(),
 }
 
 export type { ForgeToolDefinition } from './types.ts'

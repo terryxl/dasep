@@ -17,15 +17,31 @@
  *
  * ★ 零外部依赖：只用 node:child_process / node:fs / node:path / node:readline。
  */
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  createNodeRuntimeIO,
+  loadRuntimeManifest,
+  resolveCapability,
+  resolveRuntime,
+  overrideEnvName,
+} from '@dasep-ai/common/runtime'
 import { getForgeConfig } from './config.ts'
 import type { ForgeToolExec, RecordSession } from './types.ts'
+
+/**
+ * P1（2026-11-15）：解释器解析统一走 `@dasep-ai/common/runtime`。
+ * 旧 env DASEP_OPENAPI_FORGE_PYTHON 作为**过渡别名**保留（overrideExecutable），
+ * 新的统一名是 overrideEnvName('python') = DASEP_PYTHON_EXECUTABLE。
+ * 报错文案一律取 resolveCapability() 的 hint，不再各自写 pip install。
+ */
+const LEGACY_PYTHON_ENV = 'DASEP_OPENAPI_FORGE_PYTHON'
+const CAPABILITY_ID = 'browser-capture'
 
 /** 本次录制的临时 profile 目录（非 null 时在 stop 后清掉）。 */
 let tempProfileDir: string | null = null
@@ -96,31 +112,47 @@ function recorderDir(): string {
 }
 
 /**
- * 定位解释器：显式环境变量 → 本目录 .venv → 系统 python。
- * 用 `--version` 真跑一次，而不是 `existsSync`（PATH 里的命令没有路径）。
+ * 兼容旧部署：私有 env DASEP_OPENAPI_FORGE_PYTHON 与 recorder/.venv 作为 override
+ * 交给统一解析器。新统一名 DASEP_PYTHON_EXECUTABLE 由 resolveRuntime() 自己读。
  */
-function resolvePython(): string | undefined {
-  const candidates: string[] = []
-  const explicit = process.env.DASEP_OPENAPI_FORGE_PYTHON
-  if (explicit) candidates.push(explicit)
-
+function legacyPythonOverride(): string | undefined {
+  const legacy = process.env[LEGACY_PYTHON_ENV]
+  if (legacy) return legacy
   const venv =
     process.platform === 'win32'
       ? join(recorderDir(), '.venv', 'Scripts', 'python.exe')
       : join(recorderDir(), '.venv', 'bin', 'python')
-  candidates.push(venv, 'python3', 'python', 'py')
+  return existsSync(venv) ? venv : undefined
+}
 
-  for (const c of candidates) {
-    const hasPath = c.includes('/') || c.includes('\\')
-    if (hasPath && !existsSync(c)) continue
-    try {
-      const probe = spawnSync(c, ['--version'], { timeout: 5000, windowsHide: true })
-      if (probe.status === 0) return c
-    } catch {
-      // 继续试下一个
-    }
+/**
+ * 统一解析：读运行期清单 runtime.json（构建期由 prepare-runtime.mjs 从仓库根
+ * runtime-dependencies.yml 编译），再走 resolveRuntime('python')。
+ * 清单缺失/运行时不就绪 → 结构化错误，不再静默回落到系统 python。
+ */
+function pythonRuntime(): { executable?: string; error?: string } {
+  const loaded = loadRuntimeManifest()
+  if (!loaded.manifest) {
+    return { error: `运行时清单未就绪：${loaded.errors.join('；')}` }
   }
-  return undefined
+  const r = resolveRuntime('python', {
+    manifest: loaded.manifest,
+    io: createNodeRuntimeIO(),
+    overrideExecutable: legacyPythonOverride(),
+  })
+  if (!r.ready) return { error: r.hint ?? r.missing.join('；') }
+  return { executable: r.executable }
+}
+
+/** 能力级统一 hint（含「安装依赖」目标 id），不再各自写 pip install。 */
+function capabilityHint(): string {
+  const loaded = loadRuntimeManifest()
+  if (!loaded.manifest) return `运行时清单未就绪：${loaded.errors.join('；')}`
+  const r = resolveCapability(CAPABILITY_ID, {
+    manifest: loaded.manifest,
+    io: createNodeRuntimeIO(),
+  })
+  return r.hint ?? r.missing.join('；')
 }
 
 function attach(s: Sidecar): void {
@@ -251,19 +283,48 @@ export async function startRecording(input: {
    * true = `~/.dasep/openapi-forge/browser-profile`，同一系统第二次录制免重登。
    */
   profileDir?: string
+  /**
+   * 自动遍历开关。开启后 sidecar 会在 `crawlWaitLoginSec` 之后接管窗口，
+   * 从入口地址同源广度遍历（只导航，不点危险按钮），每页顺带采集 DOM 元信息。
+   * 默认关闭：录制的主路径仍然是「用户自己点，技能只旁观」。
+   */
+  autoCrawl?: boolean
+  /** 额外入口地址（用户从聊天里直接给的页面 URL），与 targetUrl 一起作为遍历起点。 */
+  extraUrls?: string[]
+  /** 遍历页数上限，默认 60（防止把整站几千页拖一遍）。 */
+  crawlMaxPages?: number
+  /** 启动前等待秒数：留给用户登录，最小 10 秒。 */
+  crawlWaitLoginSec?: number
+  /** 只读按钮白名单（如 ["查询","搜索","刷新"]）；危险文字始终被黑名单拦住。 */
+  crawlActions?: string[]
+  /**
+   * 自动登录凭据（**只在内存中**传递）：填表 +（可选）点登录。
+   * 值不写进语料、不进日志、不进会话返回值；`stopRecording` 之后随进程消失。
+   */
+  login?: { username: string; password: string; autoSubmit?: boolean; source?: string }
   exec?: ForgeToolExec
-}): Promise<{ ok: boolean; session?: RecordSession; mode?: string; browser?: string; note?: string; warning?: string; error?: string }> {
+}): Promise<{
+  ok: boolean
+  session?: RecordSession
+  mode?: string
+  browser?: string
+  note?: string
+  warning?: string
+  /** 自动遍历的启动说明（未开启时为空）。 */
+  crawl?: string
+  /** 自动登录结果（未开启时为空；只回状态与掩码用户名，不回密码）。 */
+  login?: { attempted: boolean; ok: boolean; source: string; usernameMasked: string; message?: string }
+  error?: string
+}> {
   if (current !== null) {
     return { ok: false, error: `已有活跃录制会话 ${current.id}，请先调用 openapi_record_stop` }
   }
 
-  const python = resolvePython()
-  if (!python) {
-    return {
-      ok: false,
-      error: '找不到可用的 python 解释器：可设置 DASEP_OPENAPI_FORGE_PYTHON，或在 recorder 目录建 .venv',
-    }
+  const py = pythonRuntime()
+  if (!py.executable) {
+    return { ok: false, error: py.error ?? 'python 运行时未就绪' }
   }
+  const python = py.executable
 
   const mainPy = join(recorderDir(), 'main.py')
   if (!existsSync(mainPy)) {
@@ -312,13 +373,13 @@ export async function startRecording(input: {
   if (!h.playwright) {
     await dispose(s)
     const browsers = h.nativeBrowser
-      ? `已检测到系统浏览器 ${h.nativeBrowser}，只需装 Python 包，无需下载 118MB 的 chromium`
-      : '系统里也没有 Chrome/Edge，装完包还需 `python -m playwright install chromium`'
+      ? `已检测到系统浏览器 ${h.nativeBrowser}（真源声明复用系统浏览器，无需下载 chromium）`
+      : '系统里也没有 Chrome/Edge，浏览器能力同样未就绪'
     return {
       ok: false,
       error:
-        `python 环境缺少 playwright：请在所用解释器执行 \`pip install playwright\`（${browsers}）。` +
-        `也可用 ${'DASEP_OPENAPI_FORGE_PYTHON'} 指向已装好依赖的 venv 解释器。`,
+        `${capabilityHint()}（当前解释器 ${python}；${browsers}；` +
+        `能力 id=${CAPABILITY_ID}，覆盖解释器可用 ${overrideEnvName('python')} 或旧别名 ${LEGACY_PYTHON_ENV}）`,
     }
   }
 
@@ -332,20 +393,51 @@ export async function startRecording(input: {
       targetUrl: input.targetUrl,
       headless: input.headless === true,
       maxBodyBytes: 32 * 1024,
-      ...(profileDir ? { profileDir } : {}),
+      ...(input.autoCrawl === true
+        ? {
+            autoCrawl: true,
+            extraUrls: (input.extraUrls ?? []).filter((u) => typeof u === 'string' && u.startsWith('http')),
+            crawlMaxPages: input.crawlMaxPages ?? 60,
+            crawlWaitLoginSec: input.crawlWaitLoginSec ?? 20,
+            crawlActions: input.crawlActions ?? ['查询', '搜索', '刷新'],
+          }
+        : {}),
+      ...(profileDir ? { profileDir, keepProfile: keepLogin } : {}),
+      ...(input.login
+        ? {
+            autoLogin: {
+              username: input.login.username,
+              password: input.login.password,
+              autoSubmit: input.login.autoSubmit !== false,
+              source: input.login.source ?? '',
+            },
+          }
+        : {}),
     },
     90_000,
   )
 
   if (!started.ok) {
     await dispose(s)
-    cleanupTempProfile()
+    const profileLeftBehind = await cleanupTempProfile()
     const msg = started.error?.message ?? '未知原因'
-    return { ok: false, error: `录制未能开始：${msg}` }
+    return {
+      ok: false,
+      error: `录制未能开始：${msg}`,
+      ...(profileLeftBehind ? { profileLeftBehind } : {}),
+    }
   }
 
   const value = started.value as
-    | { sessionId?: string; warn?: string; mode?: string; browser?: string; note?: string }
+    | {
+        sessionId?: string
+        warn?: string
+        mode?: string
+        browser?: string
+        note?: string
+        crawl?: string
+        login?: { attempted?: boolean; ok?: boolean; source?: string; usernameMasked?: string; message?: string }
+      }
     | undefined
   current = {
     id: value?.sessionId ?? sessionId,
@@ -364,22 +456,42 @@ export async function startRecording(input: {
     browser: value?.browser,
     note: value?.note,
     warning: value?.warn,
+    ...(value?.crawl ? { crawl: value.crawl } : {}),
+    ...(value?.login
+      ? {
+          login: {
+            attempted: value.login.attempted === true,
+            ok: value.login.ok === true,
+            source: value.login.source ?? '',
+            usernameMasked: value.login.usernameMasked ?? '',
+            ...(value.login.message ? { message: value.login.message } : {}),
+          },
+        }
+      : {}),
   }
 }
 
 /**
  * 清掉本次录制的临时 profile（含 cookie 的浏览器数据目录）。
- * 失败只忽略：目录可能被浏览器进程短暂占用，最坏是留一份临时目录，不影响交付。
+ *
+ * Windows 上浏览器退出后文件句柄不会立刻释放，第一次 `rmSync` 常常 EPERM/EBUSY。
+ * 旧实现只试一次并吞掉异常 → 临时 profile（带 cookie）**静默留在用户机器上**，
+ * 与「不保存登录态」的承诺相反。现在重试几次；仍失败就把路径返回给调用方，
+ * 让它写进工具输出，而不是当没发生。
  */
-function cleanupTempProfile(): void {
+async function cleanupTempProfile(): Promise<string | null> {
   const dir = tempProfileDir
   tempProfileDir = null
-  if (dir === null) return
-  try {
-    rmSync(dir, { recursive: true, force: true })
-  } catch {
-    // 留给系统清理（临时目录名带时间戳，不会覆盖下一次）
+  if (dir === null) return null
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+      return null
+    } catch {
+      await new Promise((r) => setTimeout(r, 250))
+    }
   }
+  return dir
 }
 
 /**
@@ -390,15 +502,26 @@ function cleanupTempProfile(): void {
  */
 export async function stopRecording(_input: {
   exec?: ForgeToolExec
-}): Promise<{ ok: boolean; session?: RecordSession; counts?: { exchanges: number; pages: number; bypassed: number }; error?: string }> {
+}): Promise<{
+  ok: boolean
+  session?: RecordSession
+  counts?: { exchanges: number; pages: number; bypassed: number }
+  /** 临时 profile 没能删掉时的绝对路径（含 cookie，必须让用户看到）。 */
+  profileLeftBehind?: string
+  error?: string
+}> {
   const session = current
   if (session === null) return { ok: false, error: '当前没有活跃录制会话' }
 
   const s = sidecar
   if (s === null) {
     current = null
-    cleanupTempProfile()
-    return { ok: false, error: `录制组件已退出（${lastError || '浏览器被关闭'}），语料已按已采集部分保留` }
+    const left = await cleanupTempProfile()
+    return {
+      ok: false,
+      error: `录制组件已退出（${lastError || '浏览器被关闭'}），语料已按已采集部分保留`,
+      ...(left ? { profileLeftBehind: left } : {}),
+    }
   }
 
   const stopped = await send(s, 'record_stop', {}, 60_000)
@@ -411,15 +534,16 @@ export async function stopRecording(_input: {
 
   await dispose(s)
   current = null
-  cleanupTempProfile()
+  const left = await cleanupTempProfile()
 
   if (!stopped.ok) {
     return {
       ok: false,
       session,
       counts,
+      ...(left ? { profileLeftBehind: left } : {}),
       error: `停止时出错：${stopped.error?.message ?? '未知原因'}（已采集部分已保留）`,
     }
   }
-  return { ok: true, session, counts }
+  return { ok: true, session, counts, ...(left ? { profileLeftBehind: left } : {}) }
 }

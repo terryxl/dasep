@@ -203,6 +203,15 @@ export interface CoverageReport {
   gaps: Array<{ page: string; hint: string }>
   /** 覆盖率 = visitedPages / reachablePages。 */
   ratio: number
+  /**
+   * 报告口径：
+   * - `corpus`：有录制语料，三个数字都来自真实抓包（默认）；
+   * - `native`：证据是系统自带规范、**没有语料** → 页面可达/访问不可测，ratio 无意义，
+   *   缺口统一记为「实现可用性未验证」。
+   */
+  mode?: 'corpus' | 'native'
+  /** 交付时需要照抄的补充说明（native 口径必带）。 */
+  notes?: string[]
   error?: string
 }
 
@@ -220,5 +229,6 @@ export interface ContractManifest {
   corpusHash: string
   /** 人工确认的风险分布。 */
   risk: Record<RiskLevel, number>
-  coverage: { ratio: number; gaps: number }
+  /** 覆盖摘要；`mode` 区分口径（native 的 ratio=0 表示不可测，不是零覆盖）。 */
+  coverage: { ratio: number; gaps: number; mode?: 'corpus' | 'native' }
 }

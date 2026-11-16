@@ -245,6 +245,12 @@ const DASEP_HOST_PLUGINS = [
   // skillAutoInvoke（默认 false），前端切开关经 dasep-config 桥写回、本插件按 mtime 热读。
   // 两个监听器均 prepend，强制跑在 vendor tool-skill 之前。见 dasep-desktop/host/dasep-skill-auto-invoke.ts。
   { id: 'dasep-skill-auto-invoke', file: 'dasep-skill-auto-invoke.ts' },
+  // 运行时依赖首启自举（P2）：真源是仓库根 runtime-dependencies.yml（不是 config/），
+  // dev-all 启动时同步跑 prepare-runtime.mjs --emit 生成 ~/.dasep/runtime/runtime.json
+  // （毫秒级、不联网），本插件非阻塞地检查能力状态、必要时后台装 core 包，
+  // 并挂 /api/dasep-runtime/{status,install,verify}。release 注入 DASEP_RESOURCE_DIR 后
+  // 自动把只读 payload 复制到用户可写根。见 docs/dasep/runtime-dependencies.zh.md §6 阶段 C。
+  { id: 'dasep-runtime-bootstrap', file: 'dasep-runtime-bootstrap.ts' },
 ]
 
 /** 默认「首页设置模型」行 —— 仅当既有 profile 尚无该行时使用；已有则原样保留用户选择。 */
@@ -1093,6 +1099,15 @@ async function main() {
   //       见 scripts/build-module-backends.mjs（跳过无 backend 块 / 非 nodejs 的模块）。
   log('构建各模块后端产物（build-module-backends）…')
   runSync('node', [join(ROOT, 'scripts', 'build-module-backends.mjs')], { cwd: ROOT })
+
+  // 0.26) 运行时依赖清单编译（P2）：读仓库根 runtime-dependencies.yml → 校验 → 写
+  //       ~/.dasep/runtime/runtime.json + runtime-status.json。**只编译、不联网、不安装**
+  //       （毫秒级），保证 P1 起所有 sidecar 的 resolveRuntime() 都有清单可读；
+  //       真正的 venv/pip 由 dasep-runtime-bootstrap 后台非阻塞执行，不拖慢启动。
+  //       ★ 顺序必须在 build-module-backends 之后（prepare-runtime 依赖刚编译的
+  //         dasep-common/dist/runtime），在 ensureRuntimeConfig() 之前。
+  log('编译运行时依赖清单（prepare-runtime --emit）…')
+  runSync('node', [join(ROOT, 'scripts', 'prepare-runtime.mjs'), '--emit'], { cwd: ROOT })
 
   // 日志：~/.dasep/logs/<日期>/app.log（scope=dev-all.*），控制台同步
   store = createFileLogStore({ logRoot: getLogRoot() })

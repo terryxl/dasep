@@ -34,6 +34,10 @@ interface ForgeUiConfig {
   mergeCorpus: boolean;
   /** 是否允许 LLM 改写描述（关掉就只用规则生成的工具名与描述）。 */
   llmEnhance: boolean;
+  /** 录制时用「设置 · 业务系统」里保存的账号密码自动登录。 */
+  autoLogin: boolean;
+  /** 录制时自动遍历页面（登录完成后接管窗口）。 */
+  autoCrawl: boolean;
 }
 
 const DEFAULTS: ForgeUiConfig = {
@@ -42,6 +46,8 @@ const DEFAULTS: ForgeUiConfig = {
   keepLogin: false,
   mergeCorpus: true,
   llmEnhance: true,
+  autoLogin: false,
+  autoCrawl: false,
 };
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -58,6 +64,8 @@ function parseConfig(raw: unknown): ForgeUiConfig {
     keepLogin: typeof src.keepLogin === "boolean" ? src.keepLogin : DEFAULTS.keepLogin,
     mergeCorpus: typeof src.mergeCorpus === "boolean" ? src.mergeCorpus : DEFAULTS.mergeCorpus,
     llmEnhance: typeof src.llmEnhance === "boolean" ? src.llmEnhance : DEFAULTS.llmEnhance,
+    autoLogin: typeof src.autoLogin === "boolean" ? src.autoLogin : DEFAULTS.autoLogin,
+    autoCrawl: typeof src.autoCrawl === "boolean" ? src.autoCrawl : DEFAULTS.autoCrawl,
   };
 }
 
@@ -205,6 +213,33 @@ export default function OpenapiForgeSettings() {
             </div>
             <div className={styles.val}>
               <Toggle on={cfg.keepLogin} onChange={(on) => save({ ...cfg, keepLogin: on })} />
+            </div>
+          </div>
+
+          <div className={styles.row}>
+            <div className={styles.rowMain} style={{ flex: 1 }}>
+              <div className={styles.lb}>录制时自动登录</div>
+              <div className={styles.ds}>
+                开启后录制会从「设置 · 业务系统」里该系统的加密凭据取账号密码，自动填表并点登录（凭据只经内存，
+                不落语料、不进日志）。系统匹配按 systemId → 系统编码 → 同域名地址，找不到就报错，不会拿别的系统的凭据去试。
+                遇到验证码 / 二次验证会停下来交给人。
+              </div>
+            </div>
+            <div className={styles.val}>
+              <Toggle on={cfg.autoLogin} onChange={(on) => save({ ...cfg, autoLogin: on })} />
+            </div>
+          </div>
+
+          <div className={styles.row}>
+            <div className={styles.rowMain} style={{ flex: 1 }}>
+              <div className={styles.lb}>录制时自动遍历</div>
+              <div className={styles.ds}>
+                开启后登录完成即由技能接管窗口，从入口同源逐页打开（默认最多 60 页），并顺带采集每页的表头、表单标签、
+                按钮文字，用于给接口字段补中文名。只点「查询 / 搜索 / 刷新」这类只读按钮，删除 / 保存 / 停用等一律拦截。
+              </div>
+            </div>
+            <div className={styles.val}>
+              <Toggle on={cfg.autoCrawl} onChange={(on) => save({ ...cfg, autoCrawl: on })} />
             </div>
           </div>
         </div>

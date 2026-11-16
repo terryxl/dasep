@@ -6,6 +6,7 @@
 pub mod activate;
 pub mod open;
 pub mod reveal;
+pub mod runtime;
 pub mod tray;
 
 use tauri::{Window, WindowEvent};

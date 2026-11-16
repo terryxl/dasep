@@ -1,0 +1,135 @@
+# dasep 运行时依赖真源（构建期输入，运行期不读本文件）
+#
+# ★ 位置约定（2026-11-15 用户明确要求）：放仓库根目录，与 dasep.modules.yml 同层。
+#   config/ 是「运行时用户配置」的唯一真源，会被 ensureRuntimeConfig() 全量播种 / 深合并到
+#   ~/.dasep/config/；只有需要出现在用户数据目录且允许用户改的文件才放 config/。
+#   本清单由 scripts/prepare-runtime.mjs 读取并产出 runtime.json / payload，
+#   放进 config/ 会导致「仓库版 vs 用户副本」真源分裂，且非 JSON 会被 seed() 静默跳过。
+#   详见 docs/dasep/runtime-dependencies.zh.md §3。
+#
+# ★ 版本真源（2026-11-15 用户纠正）：node / pnpm 的版本**必须来自 vendor 声明**，
+#   不是本机 `node -v` / `pnpm -v` 的结果。source 字段指向 vendor 里的具体键，
+#   tests/runtime-dependencies.test.mjs 会逐项比对，vendor 升级不改这里会直接红。
+#   dev-all.js#ensureNodeEngine() 的 REQUIRED_NODE 也与同一份 engines 对齐。
+#
+# ★ 模块侧只按 capabilities 的 id 引用，不在这里重复写版本；
+#   技能 SKILL.md 里禁止写死 pip install。
+
+version: 1
+
+policy:
+  # dev 允许回落到系统解释器（且必须通过 probe）；release 一律禁止
+  allowSystemFallback: dev-only
+  # 平台矩阵：先只做 Windows x64，runtime.json 的 platform/arch 不匹配直接拒绝
+  targetPlatforms: [win32-x64]
+  runtimeRootEnv: DASEP_RUNTIME_ROOT
+  bundleRootEnv: DASEP_BUNDLED_RUNTIME
+  resourceDirEnv: DASEP_RESOURCE_DIR
+
+# ---------- 运行时本体（DSH 是 Node 程序，安装包必须自带 Node / pnpm） ----------
+# version 语义：范围约束或精确 pin；构建期具体下载哪个发行版由 prepare-runtime.mjs
+# 的 --node-pin / --python-pin 决定（默认取满足约束的 LTS），不在本文件写死本机版本。
+runtimes:
+  node:
+    version: ">=24.9.0"
+    source: "vendor/deepseek-harness/package.json#engines.node"
+    required: true
+    bundle: core
+    probe: [node, --version]
+    note: |
+      vendor engines 要求 >=24.9.0。低于此版本时 DSH 不报错但带异步 Service.init 的服务
+      会永久停在 LOADING（WorkspaceRegistry → SessionController 全 PENDING），前端表现为
+      会话/模型/工作空间全空。dev-all.js#ensureNodeEngine() 已按此闸门自动 re-exec 到合规 Node。
+      注意：本机 managed node 22.22.2 **不合规**，不要把它写进这里。
+  pnpm:
+    version: "11.28.5"
+    source: "vendor/deepseek-harness/package.json#packageManager"
+    required: true
+    bundle: core
+    needsRuntime: node
+    note: |
+      vendor packageManager = pnpm@11.28.5（pnpm-workspace.yaml 也 pin 了同一版本）。
+      DSH profile 的 packageManager 由 scripts/dsh-profile-pnpm.mjs#readDshPnpmVersion()
+      跟随 vendor 写入，保证 profile 里的 `pnpm add` 与 DSH 同版本、布局不分裂。
+      本机全局 pnpm 11.7.0 与 vendor 不一致，靠 packageManager 自动切版本，不是真源。
+  python:
+    version: "3.12.x"
+    required: true
+    bundle: core
+    probe: [python, --version]
+    note: |
+      3.12 而非 3.13 —— paddle / onnxruntime 等 wheel 对 3.13 常滞后；main.py 只用 3.9+ 语法。
+      这是 dasep 自有的 wheel 兼容性选择，不是 vendor 约束，故无 source 字段。
+
+# ---------- 能力组：模块按 id 引用 ----------
+capabilities:
+  browser-capture:
+    owners: [dasep-business/openapi-forge, video-hub]
+    bundle: core                      # 进主包
+    runtime: python
+    pythonPackages:
+      - { name: playwright, version: "1.55.0", postInstall: none }  # 复用系统 Chrome/Edge，不 install chromium
+    # playwright 的 Python 包**没有** __version__ 属性（实测 AttributeError）；
+    # 用 importlib.metadata.version 才能拿到与 pip 一致的版本号。
+    probe: { command: [python, -c, "from importlib.metadata import version;print(version('playwright'))"], expect: "1.55.0" }
+    note: 录制 sidecar 与 video-hub 下载共用
+
+  vision-ocr:
+    owners: [video-hub/helper]
+    bundle: on-demand                 # 首次用到时下载，不进主包
+    runtime: python
+    pythonPackages:
+      - opencv-python
+      - numpy
+      - Pillow
+      - av
+      - rapidocr_onnxruntime
+      - paddleocr
+    probe: { command: [python, -c, "import cv2,numpy,PIL;print('ok')"] }
+
+  asr:
+    owners: [video-hub/helper]
+    bundle: on-demand
+    runtime: python
+    pythonPackages:
+      - faster-whisper
+    probe: { command: [python, -c, "import faster_whisper;print('ok')"] }
+    models:
+      - { id: whisper-small, sha256: "<pin>", url: "<internal-or-official-mirror>" }
+
+  browser:
+    owners: [dasep-business/openapi-forge, video-hub/helper]
+    bundle: never                     # 复用系统 Chrome / Edge，既有决策不改
+    note: 运行时探测本机浏览器，不随包分发
+
+# ---------- 静态资源：技能 / sidecar 脚本 / 模块产物 / 配置模板 ----------
+# from 相对仓库根，to 相对安装包 resources/；<module> 为占位符，由收集器展开。
+resources:
+  - id: modules
+    from: "dasep-modules/"
+    to: "dasep-modules/"
+    seed: build-only
+    note: 整棵模块树（skills / backend/dist / frontend/dist / plugin.manifest.yml / command.yml）
+  - id: skills
+    from: "dasep-modules/<module>/skills/"
+    to: "skills/"
+    seed: preserve-user-edits
+    note: 播种到 ~/.dasep/skills/，用户改过不覆盖
+  - id: config
+    from: "config/"
+    to: "config/"
+    seed: merge-defaults
+    note: 配置模板照旧全量拷贝（与本清单文件的位置无关）
+  - id: host
+    from: "dasep-desktop/host/"
+    to: "host/"
+    seed: build-only
+  - id: recorder
+    from: "dasep-modules/dasep-business/backend/src/openapi-forge/recorder/"
+    to: "dasep-modules/dasep-business/backend/dist/openapi-forge/recorder/"
+    seed: build-only
+    note: .py 静态资源同步进 dist，兼容「只分发产物」的安装形态
+  - id: skill-pack
+    from: "dasep-desktop/assets/skill-pack.json"
+    to: "assets/"
+    seed: build-only

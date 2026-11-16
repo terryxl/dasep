@@ -7,6 +7,12 @@ use std::fs;
 use std::path::Path;
 use tauri::Manager;
 
+/// 壳拉起的内置 DSH 子进程句柄（P3）。放进 Tauri state 保活：
+/// Child 直接 drop 不会 kill，但会被忘记；显式持有便于退出时统一回收。
+/// Mutex<Option<Child>>：Tauri state 要求 Send + Sync + 'static。
+/// 由 Tauri state 持有以保活；`RunEvent::Exit` 时取出 kill，避免安装形态下留孤儿 DSH 进程。
+struct BackendChild(std::sync::Mutex<Option<std::process::Child>>);
+
 /// 示例命令：前端 `invoke("greet", { name })` 调用后返回问候语。
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -266,6 +272,17 @@ fn build_app() -> tauri::Builder<tauri::Wry> {
         ])
         .setup(|app| {
             desktop::setup(app)?;
+            // P3：随包运行时。dev 形态（resourceDir 下没有 runtime.json）直接跳过，
+            // 不改 env、不 spawn；release 注入 DASEP_RESOURCE_DIR 等路径，并在 payload
+            // 真的带了内置 node + DSH 入口时拉起 DSH（条件不满足就保持外部启动器负责）。
+            // 见 desktop/runtime.rs 与 docs/dasep/runtime-dependencies.zh.md §6 阶段 B。
+            if desktop::runtime::inject_bundled_env(app) {
+                if let Ok(dir) = app.path().resource_dir() {
+                    if let Some(child) = desktop::runtime::try_start_backend(&dir) {
+                        app.manage(BackendChild(std::sync::Mutex::new(Some(child))));
+                    }
+                }
+            }
             // 排障：把本进程的完整性级别打进日志。打开外链 / 托盘图标能否工作，
             // 只取决于「本进程 vs 桌面 Shell(explorer)」的完整性是否同级
             // （UIPI 只放行同级或从高到低的消息，低→高会被静默丢弃）。
@@ -328,11 +345,24 @@ pub fn run() {
         // 诊断：程序「静默退出（exit 0）」时**没有**任何日志，用户只能看到窗口消失、
         // dev-all 跟着把 host/DSH 全停。这里把窗口销毁 / 退出请求 / 事件循环结束都落一行日志，
         // 下次再闪退就能直接从 stderr 看出是哪一路触发的（托盘「退出」= ExitRequested code=Some(0)）。
-        app.run(|_app, event| match &event {
+        app.run(|app, event| match &event {
             tauri::RunEvent::ExitRequested { code, .. } => {
                 eprintln!("[boot] ExitRequested code={code:?}（有人请求退出）");
             }
-            tauri::RunEvent::Exit => eprintln!("[boot] 事件循环结束 → 进程退出"),
+            tauri::RunEvent::Exit => {
+                eprintln!("[boot] 事件循环结束 → 进程退出");
+                // P3：回收壳自己拉起的内置 DSH；dev 下没有这个 state，静默跳过。
+                if let Some(state) = app.try_state::<BackendChild>() {
+                    if let Ok(mut guard) = state.0.lock() {
+                        if let Some(child) = guard.as_mut() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            eprintln!("[boot] 内置 DSH 子进程已回收");
+                        }
+                        *guard = None;
+                    }
+                }
+            }
             tauri::RunEvent::WindowEvent { label, event, .. } => {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     eprintln!("[boot] 窗口 {label} Destroyed（被销毁；最后一个窗口销毁会导致事件循环退出）");

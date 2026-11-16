@@ -158,7 +158,7 @@ export interface WriteDraftInput {
   evidence: EvidenceKind
   /** 语料文本（native 来源时传规范原文），用于 corpusHash。 */
   corpusText: string
-  coverage?: { ratio: number; gaps: number }
+  coverage?: { ratio: number; gaps: number; mode?: 'corpus' | 'native' }
   exec?: ForgeToolExec
 }
 

@@ -15,12 +15,14 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getDefaultLogger, getSessionSkillRefs, logCatch } from '@dasep-ai/common'
 import { readForgeConfig } from '@dasep-ai/storage'
-import { forgeTools } from './index.ts'
-import { forgeConnectorTools, restoreForgeOpTools, setForgeToolRegistry, setOpToolGate, type ToolRegistry } from './connector.ts'
+import { forgeAllTools } from './index.ts'
+import { restoreForgeOpTools, setForgeToolRegistry, setOpToolGate, type ToolRegistry } from './connector.ts'
 import { applyForgeConfig } from './config.ts'
 import { type ForgeToolDefinition } from './types.ts'
 
 const WHERE = { file: 'dasep-business/backend/src/openapi-forge/register.ts', fn: 'registerForgeModuleTools' }
+/** 技能对外承诺的工具数：契约生产 6 + 连接器管理 4。改工具集必须同步改这里。 */
+const EXPECTED_TOOL_COUNT = 10
 const log = () => getDefaultLogger('dasep-business-forge-tools')
 
 /** 审计日志路径：~/.dasep/logs/openapi-forge-audit.log（append-only，随目录自动建）。 */
@@ -113,15 +115,56 @@ function withConfig(tool: ForgeToolDefinition): ForgeToolDefinition {
 }
 
 /**
- * 注册全部 openapi-forge 工具：
- *  - 契约生产 6 工具 + 连接器管理 4 工具（绑 openapi-forge 技能 when 准入）
- *  - 启动时恢复已部署系统的 op 工具（同上，绑同一份 when；不绑则部署过一次就永久常驻 wire）
- * registry 缺失（非 DSH 进程）→ 安全 no-op。
+ * 装配前校验：不合格的工具集**一个都不注册**。
+ * 返回问题清单（空 = 可装配）。抽成纯函数是为了能单测这条「十件或零件」的口径。
+ */
+export function validateForgeToolSet(tools: ForgeToolDefinition[]): string[] {
+  const problems: string[] = []
+  if (tools.length !== EXPECTED_TOOL_COUNT) problems.push(`工具数 ${tools.length} ≠ ${EXPECTED_TOOL_COUNT}`)
+  const seen = new Set<string>()
+  for (const tool of tools) {
+    if (!tool?.name) problems.push('存在无名工具')
+    else if (seen.has(tool.name)) problems.push(`工具重名 ${tool.name}`)
+    else seen.add(tool.name)
+    if (typeof tool?.execute !== 'function') problems.push(`工具 ${tool?.name ?? '?'} 缺 execute`)
+    if (tool?.parameters === undefined) problems.push(`工具 ${tool?.name ?? '?'} 缺 parameters（模型无法调用）`)
+  }
+  return problems
+}
+
+/**
+ * 注册全部 openapi-forge 工具 —— **十件一起上，或一个都不上**。
+ *
+ * 为什么要求原子装配：`openapi_build_spec` 产出的契约要靠连接器四件套
+ * （deploy / credential / list / remove）才能真正变成可用的 DSH 工具。
+ * 只挂 6 个的话，模型走到「部署」这一步会发现工具不存在，前面五步全白做；
+ * 而这批工具都绑同一个 `when`（技能准入），少挂几个用户根本察觉不到。
+ * 所以先做一次定义级校验（数量 / 重名 / 缺 execute），任何一条不过就直接不注册。
+ *
+ * 启动时另恢复已部署系统的 op 工具（同 when；不绑则部署过一次就永久常驻 wire）。
  */
 export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
   const registry = ctx.tools
   if (registry === undefined || typeof registry.register !== 'function') {
     log().warn('openapi-forge tools: ctx.tools 不可用（非 DSH 进程），跳过工具注册', { where: `${WHERE.file}#registerForgeModuleTools` })
+    return
+  }
+
+  // ① 先组装 + 校验，任何一项不合格都不动 registry
+  let tools: ForgeToolDefinition[]
+  try {
+    tools = forgeAllTools()
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'forgeAllTools' }, error)
+    log().error('openapi-forge tools: 工具装配抛错，本次一个都不注册', { where: `${WHERE.file}#registerForgeModuleTools` })
+    return
+  }
+
+  const problems = validateForgeToolSet(tools)
+  if (problems.length > 0) {
+    log().error(`openapi-forge tools: 装配校验未通过，一个都不注册 —— ${problems.join('；')}`, {
+      where: `${WHERE.file}#registerForgeModuleTools`,
+    })
     return
   }
 
@@ -131,23 +174,18 @@ export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
   // ★ 恢复出来的 op 工具必须与上面这批工具共用同一个准入闸门：部署过连接器后
   //   「没手动使用技能却常驻 wire」是用户口径明令禁止的（2026-11-14）。
   setOpToolGate(when)
+
   let registered = 0
-
-  for (const tool of forgeTools()) {
+  for (const tool of tools) {
     try {
       registry.register(withAudit(withConfig(tool)), { when })
       registered += 1
     } catch (error) {
+      // registry 无撤销接口：中途失败无法回滚，只能把「装配不完整」喊出来，别让用户以为齐了
       logCatch(log(), { ...WHERE, fn: 'register' }, error, { tool: tool.name })
-    }
-  }
-
-  for (const tool of forgeConnectorTools()) {
-    try {
-      registry.register(withAudit(withConfig(tool)), { when })
-      registered += 1
-    } catch (error) {
-      logCatch(log(), { ...WHERE, fn: 'register' }, error, { tool: tool.name })
+      log().error(`openapi-forge tools: ${tool.name} 注册失败，装配不完整（已成功 ${registered}/${tools.length}）`, {
+        where: `${WHERE.file}#registerForgeModuleTools`,
+      })
     }
   }
 
@@ -158,7 +196,7 @@ export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
     logCatch(log(), { ...WHERE, fn: 'restoreForgeOpTools' }, error)
   }
 
-  log().info(`openapi-forge tools: 已注册 ${registered} 个工具（契约生产 6 + 连接器管理 4，另含已部署 op 工具恢复）`, {
+  log().info(`openapi-forge tools: 已注册 ${registered}/${tools.length} 个工具（契约生产 6 + 连接器管理 4，另含已部署 op 工具恢复）`, {
     where: `${WHERE.file}#registerForgeModuleTools`,
   })
 }

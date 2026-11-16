@@ -420,20 +420,115 @@ interface Exchange {
 
 const STATIC_RE = /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map)(\?|$)/i
 
-function readNdjson(file: string): Exchange[] {
+function readNdjson<T = Exchange>(file: string): T[] {
   if (!existsSync(file)) return []
   const lines = readFileSync(file, 'utf8').split(/\r?\n/)
-  const out: Exchange[] = []
+  const out: T[] = []
   for (const line of lines) {
     const t = line.trim()
     if (!t) continue
     try {
-      out.push(JSON.parse(t) as Exchange)
+      out.push(JSON.parse(t) as T)
     } catch {
       // 半截行（录制中断）忽略：语料是流式写的，末行残缺是常态
     }
   }
   return out
+}
+
+/** 页面 DOM 元信息（`page-meta.ndjson` 一行）。 */
+export interface PageMeta {
+  url?: string
+  title?: string
+  documentTitle?: string
+  breadcrumb?: string[]
+  /** 表头：`label` 是用户看到的文字，`key` 是组件库里写的列 key（可能为空）。 */
+  columns?: Array<{ key?: string; label?: string } | string>
+  fields?: Array<{ name?: string; label?: string; source?: string }>
+  buttons?: string[]
+  /** 输入框原始属性，字段对不上时用来判断"没渲染完"还是"页面本来就没写 name"。 */
+  inputs?: Array<{ name?: string; id?: string; placeholder?: string; ariaLabel?: string; type?: string }>
+}
+
+/** 表头统一成 `{key, label}`：老语料里可能还是纯字符串。 */
+function normColumns(columns: PageMeta['columns']): Array<{ key: string; label: string }> {
+  if (!Array.isArray(columns)) return []
+  return columns
+    .map((c) => (typeof c === 'string' ? { key: '', label: c } : { key: String(c?.key ?? ''), label: String(c?.label ?? '') }))
+    .filter((c) => c.label.trim().length > 0)
+}
+
+/**
+ * 字段名归一：`plant_id` / `plantId` / `plant-id` 视作同一个键。
+ * 页面里的 `name` 属性与接口里的参数名很少完全一致（camel vs snake 是最常见的分歧），
+ * 不做归一等于白采。
+ */
+export function labelKey(name: string): string {
+  return String(name ?? '')
+    .replace(/[_\-\s.]/g, '')
+    .toLowerCase()
+}
+
+/**
+ * 由页面采集结果构建「字段名 → 中文标签」字典。
+ *
+ * ★ 只收 `label` / `placeholder` 里真实存在的文字：这是 DOM 证据，不是模型推的。
+ *   同名冲突时保留第一次出现的（表格列名往往与表单标签同义，先到先得足够）。
+ */
+export function buildFieldLabels(metas: readonly PageMeta[]): Map<string, string> {
+  const map = new Map<string, string>()
+  const put = (name: string, label: string) => {
+    const n = String(name ?? '').trim()
+    const l = String(label ?? '').trim()
+    if (!n || !l) return
+    const key = labelKey(n)
+    if (!key || map.has(key)) return
+    map.set(key, l)
+  }
+  for (const meta of metas) {
+    // 表单控件：name / id / label[for]
+    for (const f of meta?.fields ?? []) put(f?.name ?? '', f?.label ?? '')
+    // 表头：组件库写在 data-col 一类的属性上，这是把「账号」对回 userid 的唯一可靠线索
+    for (const c of normColumns(meta?.columns)) {
+      if (c.key) put(c.key, c.label)
+    }
+  }
+  return map
+}
+
+/** 在给定候选字段名里，能对上 DOM 标签的那些。 */
+export function matchFieldLabels(
+  names: readonly string[],
+  globalMap: Map<string, string>,
+  scoped?: Map<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const name of names) {
+    if (!name) continue
+    const key = labelKey(name)
+    const hit = scoped?.get(key) ?? globalMap.get(key)
+    if (hit) out[name] = hit
+  }
+  return out
+}
+
+function schemaPropertyNames(schema: unknown, depth = 6, acc: string[] = []): string[] {
+  if (depth <= 0) return acc
+  const node = schema as
+    | { properties?: Record<string, unknown>; items?: unknown }
+    | undefined
+  if (node && typeof node === 'object') {
+    const props = node.properties
+    if (props && typeof props === 'object') {
+      for (const [k, v] of Object.entries(props)) {
+        acc.push(k)
+        schemaPropertyNames(v, depth - 1, acc)
+      }
+    }
+    // 列表响应：字段藏在 items 里（`data.data[]`），不往下走就永远只看得到 `data`
+    if (node.items) schemaPropertyNames(node.items, depth - 1, acc)
+  }
+  return acc
 }
 
 function opId(method: string, template: string): string {
@@ -519,6 +614,26 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
   if (exchanges.length === 0) {
     return { ok: false, warnings, error: `语料为空或不存在：${corpusDirs.join(', ')}` }
   }
+
+  // 页面 DOM 元信息：给字段补中文标签（没有采集到就是空表，不影响编译）
+  const metas: PageMeta[] = []
+  for (const dir of corpusDirs) metas.push(...readNdjson<PageMeta>(join(dir, 'page-meta.ndjson')))
+  const globalLabels = buildFieldLabels(metas)
+  const labelsByPage = new Map<string, Map<string, string>>()
+  const titleByPage = new Map<string, string>()
+  const columnsByPage = new Map<string, string[]>()
+  for (const meta of metas) {
+    const key = splitPath(meta.url ?? '').path
+    if (!key) continue
+    labelsByPage.set(key, buildFieldLabels([meta]))
+    const title = (meta.title || meta.documentTitle || '').trim()
+    if (title) titleByPage.set(key, title)
+    if (Array.isArray(meta.columns) && meta.columns.length > 0) {
+      const labels = normColumns(meta.columns).map((c) => c.label)
+      if (labels.length > 0) columnsByPage.set(key, labels)
+    }
+  }
+  if (metas.length > 0) warnings.push(`已采集 ${metas.length} 个页面的 DOM 元信息，字段标签可对齐 ${globalLabels.size} 个`)
 
   let dropped = 0
   const records: Array<{ method: string; path: string; query: Record<string, string[]>; ex: Exchange }> = []
@@ -606,6 +721,30 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
           content: { 'application/json': { schema: mergeJsonSamples(bodies) } },
         }
       }
+
+      // 页面上下文：标题与表头（DOM 证据），与字段标签无关，能对上就挂
+      const pages = ops.map((o) => splitPath(o.ex?.page ?? '').path).filter((p) => p.length > 0)
+      const pagePath = pages[0]
+      if (pagePath) {
+        const pageTitle = titleByPage.get(pagePath)
+        if (pageTitle) op['x-page-title'] = pageTitle
+        const cols = columnsByPage.get(pagePath)
+        if (cols && cols.length > 0) op['x-page-columns'] = cols.slice(0, 12)
+      }
+
+      // 字段中文标签：只挂「页面上真的有这个词」的字段，对不上就不挂
+      if (globalLabels.size > 0) {
+        const scoped = pagePath ? labelsByPage.get(pagePath) : undefined
+        const names = [
+          ...paramNames,
+          ...[...queryNames.keys()],
+          ...schemaPropertyNames((op.responses as Record<string, { content?: { 'application/json'?: { schema?: unknown } } }>)['200']?.content?.['application/json']?.schema),
+          ...schemaPropertyNames((op.requestBody as { content?: { 'application/json'?: { schema?: unknown } } } | undefined)?.content?.['application/json']?.schema),
+        ]
+        const labels = matchFieldLabels(names, globalLabels, scoped)
+        if (Object.keys(labels).length > 0) op['x-field-labels'] = labels
+      }
+
       item[method] = op
       operations++
     }

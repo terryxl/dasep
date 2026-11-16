@@ -16,9 +16,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 from typing import Any, Callable
 
@@ -175,8 +177,24 @@ class State:
         self.corpus_dir = ""
         self.max_body = 32 * 1024
         self.session_id = ""
-        self.counts = {"exchanges": 0, "pages": 0, "bypassed": 0, "errors": 0}
+        self.counts = {
+            "exchanges": 0,
+            "pages": 0,
+            "bypassed": 0,
+            "errors": 0,
+            # 自动遍历：visited = 真正打开过的页面，skipped = 因安全策略跳过（登录页/登出页/文件下载）
+            "crawlPages": 0,
+            "crawlSkipped": 0,
+            "crawlErrors": 0,
+            # DOM 元信息采集：用于给字段补中文标签
+            "pageMeta": 0,
+        }
         self.page_seen: set[str] = set()
+        # DOM 元信息按归一化 URL 去重（同一页被反复打开只取一次）
+        self.meta_seen: set[str] = set()
+        self.crawl_running = False
+        # 是否保留登录态（决定 note 里怎么写 profile 的去留）
+        self.keep_profile = False
         # 浏览器会话状态
         self.mode = "bundled"  # native | bundled
         self.exe = ""
@@ -230,8 +248,383 @@ def _truncate(text: str) -> str:
     return text
 
 
+# ─────────────────────────────────────────────────────────────
+# DOM 元信息采集 + 自动遍历
+# ─────────────────────────────────────────────────────────────
+#
+# 为什么抓 DOM：抓包只能给出「字段叫什么、什么类型」，给不出「这个字段是干嘛的」。
+# 而页面上这些信息是现成的 —— 表头 `th`、表单 `label`、`placeholder`、按钮文字。
+# 把它们和请求参数名对齐，契约里的字段就能带上中文标签，且**有据可查**（不是模型编的）。
+#
+# 为什么默认不点页面内的按钮：UI 上一个「删除」就真会删数据，录制只应旁观。
+# 需要点「查询 / 搜索」这类只读按钮时，通过白名单显式开启，且黑名单永远生效。
+
+# 永远不允许点击的文字（哪怕调用方把它写进白名单）
+DANGEROUS_ACTION_RE = re.compile(
+    r"(删除|清空|清除|停用|启用|禁用|保存|提交|重置密码|修改密码|导入|注销|退出|sign\s*out|delete|clear|submit|save|remove)",
+    re.IGNORECASE,
+)
+# 登录 / 登出页不遍历（登录页没有业务接口，登出链接点一下会话就没了）
+LOGIN_LIKE_RE = re.compile(r"(login|signin|sign-in|logout|signout|sign-out|注销|退出登录)", re.IGNORECASE)
+# 文件下载链接不遍历（会变成下载而不是页面）
+FILE_LIKE_RE = re.compile(r"\.(pdf|xls|xlsx|doc|docx|ppt|pptx|zip|rar|7z|png|jpe?g|gif|mp4|mp3|csv)(\?|$)", re.IGNORECASE)
+
+# 页面信息抽取：标题、面包屑、表头、表单字段、按钮文字。
+# 只用可访问性/语义标签，不猜 class 名（各家 UI 框架 class 各异，猜了就会漏）。
+DOM_META_JS = """
+() => {
+  const txt = (el) => ((el && (el.innerText || el.textContent)) || '').replace(/\\s+/g, ' ').trim();
+  const uniq = (arr) => Array.from(new Set((arr || []).filter(Boolean)));
+  const cleanupLabel = (s) => (s || '').replace(/[：:＊*\\s]/g, '').trim();
+  const breadcrumb = uniq(Array.from(document.querySelectorAll(
+    '.el-breadcrumb__item, .el-breadcrumb__inner, [aria-label="breadcrumb"] li, .ant-breadcrumb li'
+  )).map(txt)).filter(t => t && t.length <= 24).slice(0, 6);
+  // 表头带上列 key（组件库常把列 key 写在 data-col / data-key / data-field 上）：
+  // 这是把「账号」对回 `userid` 的唯一可靠线索，比猜列顺序强得多
+  const columns = Array.from(document.querySelectorAll(
+    'table thead th, .el-table__header-wrapper th, .el-table__header th, .ant-table-thead th'
+  )).map((el) => ({
+    key: el.getAttribute('data-col') || el.getAttribute('data-key') || el.getAttribute('data-field') || '',
+    label: txt(el),
+  })).filter((c) => c.label && c.label.length <= 30).slice(0, 60);
+  const fields = [];
+  for (const lab of Array.from(document.querySelectorAll('label'))) {
+    const forId = lab.getAttribute('for') || '';
+    const label = cleanupLabel(txt(lab));
+    if (!label || label.length > 24) continue;
+    if (forId) fields.push({ name: forId, label, source: 'label-for' });
+    // 无 for（常见于组件库）：取同一容器内最近的输入框
+    else {
+      const box = lab.closest('.form-item, .el-form-item, .ant-form-item') || lab.parentElement;
+      const input = box ? box.querySelector('input, textarea, select') : null;
+      if (input) {
+        const name = input.getAttribute('name') || input.getAttribute('id') || '';
+        if (name) fields.push({ name, label, source: 'label-sibling' });
+      }
+    }
+  }
+  for (const el of Array.from(document.querySelectorAll('input, textarea, select'))) {
+    const name = el.getAttribute('name') || el.getAttribute('id') || '';
+    const label = cleanupLabel(el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
+    if (name && label) fields.push({ name, label, source: 'placeholder' });
+  }
+  const buttons = uniq(Array.from(document.querySelectorAll('button, [role="button"], .el-button, a.el-button'))
+    .map(txt)).filter(t => t && t.length <= 16).slice(0, 40);
+  const heading = txt(document.querySelector('h1, .page-title, .el-page-header__content, .title'));
+  // 输入框原始属性：字段对不上时靠它判断"是页面没渲染完，还是页面本来就没写 name"
+  const inputs = Array.from(document.querySelectorAll('input, textarea, select')).slice(0, 20).map((el) => ({
+    name: el.getAttribute('name') || '', id: el.getAttribute('id') || '',
+    type: el.getAttribute('type') || el.tagName.toLowerCase(),
+    placeholder: el.getAttribute('placeholder') || '', ariaLabel: el.getAttribute('aria-label') || '',
+  }));
+  return {
+    title: heading || document.title || '',
+    documentTitle: document.title || '',
+    breadcrumb,
+    columns,
+    fields: fields.slice(0, 160),
+    buttons,
+    inputs,
+  };
+}
+"""
+
+
+def _mask_secret(value: str) -> str:
+    """账号只回掩码（a***n），绝不回原文。"""
+    s = str(value or "")
+    if len(s) <= 2:
+        return "*" * len(s)
+    return s[0] + "*" * (len(s) - 2) + s[-1]
+
+
+def _norm_url(url: str) -> str:
+    """归一化：去 hash、去末尾斜杠。用于遍历去重。"""
+    if not url:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return url
+    path = parts.path.rstrip("/")
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{parts.scheme}://{parts.netloc}{path}{query}".lower()
+
+
+def _origin(url: str) -> str:
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except Exception:
+        return ""
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+async def _harvest(page: Any, attempts: int = 3) -> None:
+    """抓当前页的 DOM 元信息 → page-meta.ndjson（按归一化 URL 去重）。
+
+    ★ 只抓一次经常抓到空壳：SPA（Next/React）在 `domcontentloaded` 之后才挂表单，
+      要等框架渲染完才有 label / placeholder。所以空结果会重试，而不是把空结果当成"这页没有字段"。
+    """
+    try:
+        url = page.url
+    except Exception:
+        return
+    key = _norm_url(url)
+    # 只收 http(s) 业务页：复用系统浏览器时首页是 chrome://new-tab-page 之类的浏览器页，
+    # 抓它只会得到一行垃圾（而且此时 evaluate 还会落到后面才加载的业务页上，内容张冠李戴）
+    if not key.startswith("http") or key in S.meta_seen:
+        return
+
+    meta: Any = None
+    # 先占位再去重：导航监听和首屏采集可能同时抓到同一页，否则会写出两条重复行
+    S.meta_seen.add(key)
+    for i in range(max(1, attempts)):
+        try:
+            meta = await page.evaluate(DOM_META_JS)
+        except Exception:
+            meta = None
+        if isinstance(meta, dict) and (meta.get("fields") or meta.get("columns") or meta.get("buttons")):
+            break
+        if i < attempts - 1:
+            await asyncio.sleep(1.2)
+    if not isinstance(meta, dict):
+        S.counts["errors"] += 1
+        return
+
+    # 同一字段名可能被 label 和 placeholder 各报一次：按 name 去重，优先 label
+    seen: set[str] = set()
+    fields: list[dict[str, Any]] = []
+    for f in meta.get("fields") or []:
+        name = str((f or {}).get("name") or "").strip()
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        fields.append({"name": name, "label": str(f.get("label") or ""), "source": str(f.get("source") or "")})
+
+    row = {
+        "url": url,
+        "ts": int(time.time() * 1000),
+        "title": str(meta.get("title") or ""),
+        "documentTitle": str(meta.get("documentTitle") or ""),
+        "breadcrumb": meta.get("breadcrumb") or [],
+        "columns": meta.get("columns") or [],        "fields": fields,
+        "buttons": meta.get("buttons") or [],
+        "inputs": meta.get("inputs") or [],
+    }
+    S.append("page-meta.ndjson", row)
+    S.counts["pageMeta"] += 1
+
+
+async def _auto_login(page: Any, login: dict[str, Any]) -> dict[str, Any]:
+    """用「设置 · 业务系统」里的凭据填表并（默认）点登录。
+
+    ★ 凭据只在内存里：不写语料、不进日志、返回值只给掩码用户名。
+    ★ 不猜字段：先 autocomplete，再 name/id，再中文 placeholder；命中不了就如实报"没找到输入框"。
+    """
+    username = str(login.get("username") or "")
+    password = str(login.get("password") or "")
+    submit = bool(login.get("autoSubmit", True))
+    out: dict[str, Any] = {
+        "attempted": True,
+        "ok": False,
+        "source": str(login.get("source") or ""),
+        "usernameMasked": _mask_secret(username),
+    }
+    if not username or not password:
+        out["message"] = "凭据不完整：缺用户名或密码"
+        return out
+
+    user_selectors = [
+        'input[autocomplete="username"]',
+        'input[name*="user" i]',
+        'input[id*="user" i]',
+        'input[placeholder*="账号"]',
+        'input[placeholder*="用户名"]',
+        'input[placeholder*="user" i]',
+    ]
+    pwd_selectors = ['input[autocomplete="current-password"]', 'input[type="password"]']
+
+    # SPA 的表单在 domcontentloaded 之后才挂：先等密码框出现，否则会两手空空地报"没找到"
+    try:
+        await page.wait_for_selector('input[type="password"], input[autocomplete="username"]', timeout=15_000)
+    except Exception:
+        # 等不到也继续走下面的定位逻辑，交回更具体的原因
+        pass
+    try:
+        await page.wait_for_load_state("networkidle", timeout=3_000)
+    except Exception:
+        pass
+
+    async def first_visible(selectors: list[str]) -> Any:
+        for sel in selectors:
+            try:
+                loc = page.locator(sel).first
+                if await loc.count() == 0:
+                    continue
+                if await loc.is_visible():
+                    return loc
+            except Exception:
+                continue
+        return None
+
+    user_loc = await first_visible(user_selectors)
+    pwd_loc = await first_visible(pwd_selectors)
+    if user_loc is None or pwd_loc is None:
+        out["message"] = "没找到登录输入框（页面可能不是登录页，或表单还没渲染完）"
+        return out
+
+    # fill 不产生 keydown：避免触发前端「输入即校验 / 输入即提交」那条链
+    try:
+        await user_loc.fill(username)
+        await pwd_loc.fill(password)
+    except Exception as exc:
+        out["message"] = f"填充失败（{type(exc).__name__}）"
+        return out
+    S.counts["loginFilled"] = S.counts.get("loginFilled", 0) + 1
+
+    if not submit:
+        out["message"] = "已填充账号密码，按你的设置未自动点登录"
+        return out
+
+    submitted = False
+    for sel in (
+        'button:has-text("登录")',
+        'button:has-text("登陆")',
+        'button:has-text("Login")',
+        '[role="button"]:has-text("登录")',
+        'input[type="submit"]',
+    ):
+        try:
+            loc = page.locator(sel).first
+            if await loc.count() == 0 or not await loc.is_visible():
+                continue
+            text = ((await loc.inner_text()) or "").strip()
+            if text and DANGEROUS_ACTION_RE.search(text) and "登录" not in text:
+                continue
+            await loc.click(timeout=5_000)
+            submitted = True
+            break
+        except Exception:
+            continue
+    if not submitted:
+        try:
+            await pwd_loc.press("Enter")
+            submitted = True
+        except Exception:
+            out["message"] = "已填充账号密码，但没找到登录按钮"
+            return out
+
+    # 判成功：离开登录页（或页面上不再有密码框）
+    ok = False
+    for _ in range(30):
+        await asyncio.sleep(0.5)
+        try:
+            url = page.url or ""
+            if not LOGIN_LIKE_RE.search(url):
+                ok = True
+                break
+            if await page.locator('input[type="password"]').count() == 0:
+                ok = True
+                break
+        except Exception:
+            pass
+
+    out["ok"] = ok
+    out["submitted"] = submitted
+    if ok:
+        S.counts["loginOk"] = S.counts.get("loginOk", 0) + 1
+        out["message"] = "自动登录成功"
+        await _harvest(page)
+    else:
+        S.counts["loginFailed"] = S.counts.get("loginFailed", 0) + 1
+        out["message"] = "仍停留在登录页：账号或密码不对，或需要验证码 / 二次验证，请人工处理"
+    S.emit("login")
+    return out
+
+
+async def _crawl(page: Any, seeds: list[str], max_pages: int, wait_login_sec: float, actions: list[str]) -> None:
+    """同源广度遍历：只做导航（+ 白名单里的只读按钮），绝不点危险按钮。
+
+    ★ 这个函数会接管同一个浏览器窗口 —— 用户还在手工登录时启动会打断他，
+      所以由 `crawlWaitLoginSec` 先等一会儿，并且默认至少要等 10 秒。
+    """
+    S.crawl_running = True
+    try:
+        if wait_login_sec > 0:
+            S.emit("crawl-waiting")
+            await asyncio.sleep(wait_login_sec)
+
+        origin = _origin(seeds[0]) if seeds else ""
+        queue = [u for u in seeds if u.startswith("http")]
+        seen = {_norm_url(u) for u in queue}
+        visited = 0
+
+        while queue and visited < max_pages:
+            url = queue.pop(0)
+            if not url or _origin(url) != origin or LOGIN_LIKE_RE.search(url) or FILE_LIKE_RE.search(url):
+                S.counts["crawlSkipped"] += 1
+                continue
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=4_000)
+                except Exception:
+                    pass  # 有的系统一直在轮询，networkidle 永远等不到
+            except Exception:
+                S.counts["crawlErrors"] += 1
+                continue
+
+            visited += 1
+            S.counts["crawlPages"] = visited
+            await _harvest(page)
+            S.emit("crawl")
+
+            # 只读按钮：白名单开启时才点，黑名单永远拦
+            for text in actions if isinstance(actions, list) else []:
+                if not text or DANGEROUS_ACTION_RE.search(str(text)):
+                    continue
+                try:
+                    locator = page.locator(
+                        f'button:has-text("{text}"), [role="button"]:has-text("{text}"), .el-button:has-text("{text}")'
+                    ).first
+                    if await locator.count() == 0:
+                        continue
+                    label_text = (await locator.inner_text() or "").strip()
+                    if DANGEROUS_ACTION_RE.search(label_text):
+                        S.counts["crawlSkipped"] += 1
+                        continue
+                    await locator.click(timeout=5_000)
+                    try:
+                        await page.wait_for_load_state("networkidle", timeout=4_000)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.4)
+                    await _harvest(page)
+                except Exception:
+                    S.counts["crawlErrors"] += 1
+
+            try:
+                links = await page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")
+            except Exception:
+                links = []
+            for link in links:
+                n = _norm_url(link)
+                if not n or n in seen:
+                    continue
+                if _origin(link) != origin or LOGIN_LIKE_RE.search(link) or FILE_LIKE_RE.search(link):
+                    continue
+                seen.add(n)
+                queue.append(link)
+
+        S.emit("crawl-done")
+    except Exception:
+        S.counts["crawlErrors"] += 1
+    finally:
+        S.crawl_running = False
+
+
 def _attach(page: Any) -> None:
-    """挂载单页的监听：请求响应 → exchanges.ndjson，导航 → pages.ndjson。"""
+    """挂载单页的监听：请求响应 → exchanges.ndjson，导航 → pages.ndjson + page-meta.ndjson。"""
 
     async def on_response(response: Any) -> None:
         try:
@@ -268,7 +661,9 @@ def _attach(page: Any) -> None:
             S.counts["errors"] += 1
 
     async def on_navigate(url: str) -> None:
-        if not url or url.startswith("about:"):
+        # 只记 http(s) 业务页：浏览器的 new-tab / devtools 页不是"访问过的页面"，
+        # 记进去会让覆盖报告的分母凭空变大
+        if not url or not url.startswith("http"):
             return
         key = f"{url}|{S.counts['pages']}"
         if url in S.page_seen:
@@ -282,6 +677,8 @@ def _attach(page: Any) -> None:
         S.append("pages.ndjson", {"url": url, "ts": int(time.time() * 1000), "links": links[:200]})
         S.counts["pages"] += 1
         S.emit("page")
+        # 顺带抓这一页的 DOM 元信息（表头/表单标签/按钮），给字段补中文名
+        asyncio.create_task(_harvest(page))
 
     def handle_navigate(frame: Any) -> None:
         try:
@@ -311,6 +708,8 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
         S.mode = "native"
         S.exe = native
         S.profile = str(args.get("profileDir") or _DEFAULT_PROFILE)
+        # 调用方说了 keepProfile 才保留登录态；否则临时 profile，停止即删
+        S.keep_profile = bool(args.get("keepProfile"))
         S.port = _pick_port()
         S.proc = _launch_native(native, S.port, S.profile, bool(args.get("headless")))
         if not _wait_cdp(S.port, 45.0):
@@ -320,7 +719,11 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
                 "已被一个不带 --remote-debugging-port 的实例占用。请关闭该窗口后重试。"
             )
         S.browser = await S.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{S.port}")
-        note = "已复用系统浏览器（登录态会持久化到 profile 目录，下次无需重登）"
+        note = (
+            f"已复用系统浏览器（profile: {S.profile}；"
+            + ("保留登录态，下次无需重登" if S.keep_profile else "临时 profile，record_stop 后删除")
+            + "）"
+        )
     else:
         # ── 兜底：playwright 自带 chromium（需要事先 install chromium）──
         S.mode = "bundled"
@@ -351,6 +754,50 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
             S.counts["errors"] += 1
             warn = f"首屏加载未完成（{type(exc).__name__}），浏览器已打开，请手动继续"
 
+    # 首屏也抓一次 DOM（用户可能停在首页，遍历前先把首页信息拿到）
+    try:
+        await _harvest(page)
+    except Exception:
+        pass
+
+    # ── 自动登录（可选）：凭据只来自调用方的 vault 读取结果，不在本进程落任何副本 ──
+    login_result: dict[str, Any] = {}
+    login_cfg = args.get("autoLogin")
+    if isinstance(login_cfg, dict):
+        try:
+            login_result = await _auto_login(page, login_cfg)
+        except Exception as exc:
+            login_result = {
+                "attempted": True,
+                "ok": False,
+                "source": str(login_cfg.get("source") or ""),
+                "usernameMasked": _mask_secret(str(login_cfg.get("username") or "")),
+                "message": f"自动登录异常（{type(exc).__name__}）",
+            }
+
+    # ── 自动遍历（可选）：只有显式 autoCrawl 才接管窗口 ──
+    crawl_note = ""
+    if args.get("autoCrawl"):
+        extra = [str(u) for u in (args.get("extraUrls") or []) if str(u).startswith("http")]
+        seeds = ([page.url] if page.url and page.url.startswith("http") else []) + extra
+        if not seeds:
+            crawl_note = "autoCrawl 已开启但没有任何可遍历的入口地址（targetUrl 非同源 http 地址）"
+        else:
+            actions = args.get("crawlActions") or []
+            if not isinstance(actions, list):
+                actions = []
+            # 自动登录成功就不用再等用户；否则至少等 10 秒留登录时间
+            if login_result.get("ok"):
+                wait_login = 3.0
+            else:
+                wait_login = max(10.0, float(args.get("crawlWaitLoginSec") or 20))
+            max_pages = max(1, int(args.get("crawlMaxPages") or 60))
+            crawl_note = (
+                f"已启动自动遍历：入口 {len(seeds)} 个、上限 {max_pages} 页、"
+                f"先等 {int(wait_login)}s，只读按钮 {actions or '未开启'}"
+            )
+            asyncio.create_task(_crawl(page, seeds, max_pages, wait_login, actions))
+
     return _ok(
         {
             "sessionId": S.session_id,
@@ -361,6 +808,8 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
             "headless": bool(args.get("headless")),
             "note": note,
             "warn": warn,
+            "crawl": crawl_note,
+            **({"login": login_result} if login_result else {}),
         }
     )
 

@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS dasep_business_system (
     instance_name   TEXT    NOT NULL DEFAULT '',                           -- 实例名
     modules         TEXT    NOT NULL DEFAULT '[]',                         -- JSON 数组：模块作用域列表
     note            TEXT    NOT NULL DEFAULT '',                           -- 备注（UI 自由文本）
+    base_url        TEXT    NOT NULL DEFAULT '',                           -- 系统入口地址（录制时按 origin 认系统、取凭据）
     credential_ref  TEXT    NOT NULL DEFAULT '',                           -- 凭据引用（vault ref = 连接器 server_name；未部署连接器时 = business-system/<id>）
     source          TEXT    NOT NULL DEFAULT 'user',                       -- user / cloud
     state           TEXT    NOT NULL DEFAULT 'configured',                 -- configured / enabled / disabled
@@ -53,6 +54,9 @@ const CONNECTOR_ADD_SYSTEM_ID = `ALTER TABLE dasep_connector_instance ADD COLUMN
 /** 给旧版业务系统表补 note 列（防御式：列已存在则忽略）。 */
 const SYSTEM_ADD_NOTE = `ALTER TABLE dasep_business_system ADD COLUMN note TEXT NOT NULL DEFAULT ''`
 
+/** 给旧版业务系统表补入口地址列（防御式：列已存在则忽略）。 */
+const SYSTEM_ADD_BASE_URL = `ALTER TABLE dasep_business_system ADD COLUMN base_url TEXT NOT NULL DEFAULT ''`
+
 /** 旧版契约关联表补统计列（防御式：列已存在则忽略）。 */
 const OPENAPI_ADD_ENDPOINTS = `ALTER TABLE dasep_business_system_openapi ADD COLUMN endpoints INTEGER NOT NULL DEFAULT 0`
 const OPENAPI_ADD_COVERAGE_RATIO = `ALTER TABLE dasep_business_system_openapi ADD COLUMN coverage_ratio REAL NOT NULL DEFAULT 0`
@@ -85,6 +89,12 @@ export async function ensureBusinessSystemSchema(db: IAppDb): Promise<boolean> {
   } catch {
     // 列已存在 → 忽略
   }
+  // 旧库升级：补系统入口地址列
+  try {
+    await db.exec(SYSTEM_ADD_BASE_URL)
+  } catch {
+    // 列已存在 → 忽略
+  }
   // 旧库升级：契约关联表补统计列（endpoints / coverage_*）
   for (const sql of [OPENAPI_ADD_ENDPOINTS, OPENAPI_ADD_COVERAGE_RATIO, OPENAPI_ADD_COVERAGE_GAPS]) {
     try {
@@ -105,6 +115,8 @@ export interface BusinessSystemRow {
   instance_name: string
   modules: string
   note: string
+  /** 系统入口地址（如 http://localhost:3000）。录制时按 origin 认系统、取凭据。 */
+  base_url: string
   credential_ref: string
   source: string
   state: string
@@ -130,13 +142,25 @@ export interface BusinessSystemOpenApiRow {
 
 // ───────────────────────────────────────────────────────────── DAO
 export class BusinessSystemStore {
-  constructor(private readonly db: IAppDb) {}
+  /**
+   * ⚠️ 不用 TypeScript 的构造器参数属性（`constructor(private readonly db: …)`）：
+   * 本仓测试与工具脚本用 `node --experimental-strip-types` 直接跑 TS 源码，
+   * 参数属性属于「需要真正转译」的语法，strip-only 模式下会 `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`
+   * （同 `src/table-query.ts:133` 的处理）。改成显式字段赋值后 6 个 forge 工具即可被直接执行。
+   */
+  private readonly db: IAppDb
+
+  constructor(db: IAppDb) {
+    this.db = db
+  }
 
   /** 插入或更新业务系统。 */
-  async upsertSystem(s: { id: string; name: string; systemCode?: string; instanceName?: string; modules?: string[]; note?: string; credentialRef?: string; source?: string; state?: string }): Promise<void> {
+  async upsertSystem(s: { id: string; name: string; systemCode?: string; instanceName?: string; modules?: string[]; note?: string; baseUrl?: string; credentialRef?: string; source?: string; state?: string }): Promise<void> {
+    // ★ base_url 只在 INSERT 里写、不进 ON CONFLICT：部署连接器 / 改状态这类调用不带 baseUrl，
+    //   若参与 UPDATE 会把用户填的地址清空。
     await this.db.exec(
-      `INSERT INTO dasep_business_system (id, name, system_code, instance_name, modules, note, credential_ref, source, state, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now') * 1000)
+      `INSERT INTO dasep_business_system (id, name, system_code, instance_name, modules, note, base_url, credential_ref, source, state, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now') * 1000)
        ON CONFLICT(id) DO UPDATE SET
          name=excluded.name, system_code=excluded.system_code, instance_name=excluded.instance_name,
          modules=excluded.modules, note=excluded.note, credential_ref=excluded.credential_ref, source=excluded.source,
@@ -148,11 +172,21 @@ export class BusinessSystemStore {
         s.instanceName ?? '',
         JSON.stringify(s.modules ?? []),
         s.note ?? '',
+        s.baseUrl ?? '',
         s.credentialRef ?? '',
         s.source ?? 'user',
         s.state ?? 'configured',
       ],
     )
+  }
+
+  /** 只改系统入口地址（部署连接器时回填，或用户在设置页编辑）。 */
+  async setBaseUrl(id: string, url: string): Promise<void> {
+    await this.db.exec('UPDATE dasep_business_system SET base_url = ?, updated_at = ? WHERE id = ?', [
+      url,
+      Date.now(),
+      id,
+    ])
   }
 
   /** 只改启停状态（不触碰其余列；不更新 updated_at —— 状态切换不算内容变更）。 */

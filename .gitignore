@@ -10,6 +10,10 @@ dasep-plugins/*/*/dist/
 dasep-common/dist/
 dasep-storage/dist/
 
+# 运行时 payload 构建产物（prepare-runtime.mjs --payload / package-desktop.mjs 生成，不入 git）
+.build/
+.runtime-build/
+
 # src 内的编译产物（防御性忽略：产物应只落在 dist/，src 只放 .ts 源码）
 **/src/**/*.js
 **/src/**/*.js.map

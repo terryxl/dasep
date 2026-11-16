@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "platform": "win32-x64",
+  "note": "构建期物料锁（放仓库根目录，不进 config/ —— 那会被全量播种到 ~/.dasep/config/）。每项 sha256 为强校验，镜像只加速下载、不降低校验强度。由 scripts/fetch-runtime-artifacts.mjs 消费。",
+  "cacheDirEnv": "DASEP_ARTIFACTS_CACHE",
+  "offlineDirEnv": "DASEP_ARTIFACTS_OFFLINE_DIR",
+  "artifacts": [
+    {
+      "id": "node",
+      "role": "node",
+      "file": "node-v24.22.3-win-x64.zip",
+      "version": "24.22.3",
+      "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
+      "sha256Source": "https://nodejs.org/dist/v24.22.3/SHASUMS256.txt",
+      "size": 37762649,
+      "urls": [
+        "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
+        "https://cdn.npmmirror.com/binaries/node/v24.22.3/node-v24.22.3-win-x64.zip"
+      ],
+      "strip": 1,
+      "extractTo": "dependencies/node",
+      "include": ["node.exe", "LICENSE"],
+      "license": "MIT (Node.js)",
+      "note": "满足 vendor engines.node >=24.9.0 的最新 LTS；只取 node.exe + LICENSE 控制体积（npm/corepack 不随包，DSH 由内置 node 直接拉起）"
+    },
+    {
+      "id": "python",
+      "role": "python",
+      "file": "python-3.12.10-embed-amd64.zip",
+      "version": "3.12.10",
+      "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
+      "size": 11133606,
+      "urls": [
+        "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
+      ],
+      "strip": 0,
+      "extractTo": "dependencies/python",
+      "postExtract": "enable-site-packages",
+      "license": "PSF License",
+      "note": "钉 3.12.x（真源 runtimes.python.version），3.12.16 无 embed 发行包故取 3.12.10；wheel ABI 为 cp312"
+    },
+    {
+      "id": "pnpm",
+      "role": "pnpm",
+      "file": "pnpm-11.28.5.tgz",
+      "version": "11.28.5",
+      "sha256": "1ef4e447a68713656064f3f174c0f44719960a043a3fe2299169d08cf1dbf8ee",
+      "size": 5736887,
+      "urls": [
+        "https://registry.npmjs.org/pnpm/-/pnpm-11.28.5.tgz"
+      ],
+      "strip": 1,
+      "extractTo": "dependencies/pnpm",
+      "license": "MIT",
+      "note": "与 vendor packageManager pnpm@11.28.5 对齐；bin/pnpm.cjs 由内置 node 执行"
+    },
+    {
+      "id": "wheel-playwright",
+      "role": "wheel",
+      "file": "playwright-1.55.0-py3-none-win_amd64.whl",
+      "version": "1.55.0",
+      "sha256": "7eb5956473ca1951abb51537e6a0da55257bb2e25fc37c2b75af094a5c93736c",
+      "sha256Source": "https://pypi.org/pypi/playwright/1.55.0/json",
+      "size": 35476048,
+      "urls": [
+        "https://files.pythonhosted.org/packages/46/4f/9ba607fa94bb9cee3d4beb1c7b32c16efbfc9d69d5037fa85d10cafc618b/playwright-1.55.0-py3-none-win_amd64.whl"
+      ],
+      "extractTo": "dependencies/python/Lib/site-packages",
+      "license": "Apache-2.0",
+      "note": "postInstall=none：不跑 playwright install chromium，复用系统 Chrome/Edge；wheel 内含 driver/node"
+    },
+    {
+      "id": "wheel-greenlet",
+      "role": "wheel",
+      "file": "greenlet-3.5.6-cp312-cp312-win_amd64.whl",
+      "version": "3.5.6",
+      "sha256": "7ac4abb3877c43af320392c664774eef6fa2cc063c79a55fc02d844a3cbe7395",
+      "sha256Source": "https://pypi.org/pypi/greenlet/3.5.6/json",
+      "size": 324203,
+      "urls": [
+        "https://files.pythonhosted.org/packages/c3/71/d79f1791f824f8ff15c2978746640467ae932a2365e0201069f7f272395f/greenlet-3.5.6-cp312-cp312-win_amd64.whl"
+      ],
+      "extractTo": "dependencies/python/Lib/site-packages",
+      "license": "MIT",
+      "note": "ABI 必须与内置 Python 3.12 的 cp312 一致"
+    },
+    {
+      "id": "wheel-pyee",
+      "role": "wheel",
+      "file": "pyee-13.0.1-py3-none-any.whl",
+      "version": "13.0.1",
+      "sha256": "af2f8fede4171ef667dfded53f96e2ed0d6e6bd7ee3bb46437f77e3b57689228",
+      "sha256Source": "https://pypi.org/pypi/pyee/13.0.1/json",
+      "size": 15659,
+      "urls": [
+        "https://files.pythonhosted.org/packages/a0/c4/b4d4827c93ef43c01f599ef31453ccc1c132b353284fc6c87d535c233129/pyee-13.0.1-py3-none-any.whl"
+      ],
+      "extractTo": "dependencies/python/Lib/site-packages",
+      "license": "MIT"
+    },
+    {
+      "id": "wheel-typing-extensions",
+      "role": "wheel",
+      "file": "typing_extensions-4.16.0-py3-none-any.whl",
+      "version": "4.16.0",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "sha256Source": "https://pypi.org/pypi/typing_extensions/4.16.0/json",
+      "size": 45571,
+      "urls": [
+        "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl"
+      ],
+      "extractTo": "dependencies/python/Lib/site-packages",
+      "license": "PSF-2.0"
+    }
+  ]
+}

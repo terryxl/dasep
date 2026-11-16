@@ -15,6 +15,8 @@ export const DIR_NAMES = {
     temp: 'temp',
     /** 【日志目录】运行日志、异常日志 */
     logs: 'logs',
+    /** 【运行时依赖】非 Node 运行时 / Python venv / 按需下载的模型，按 <platform>-<arch>/<digest> 分目录 */
+    runtime: 'runtime',
 } as const;
 
 /**

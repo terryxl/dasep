@@ -24,6 +24,14 @@ export interface ForgeConfig {
   mergeCorpus: boolean
   /** 是否允许 LLM 改写描述（false = 只用规则生成；模型不可用时本来就回退规则）。 */
   llmEnhance: boolean
+  /**
+   * 录制时是否自动登录（默认 false：由用户自己登录）。
+   * 开启后录制会从「设置 · 业务系统」的加密凭据取账号密码填表并点登录；
+   * 匹配依据仍是 systemId → system_code → 同 origin，绝不跨系统试密码。
+   */
+  autoLogin: boolean
+  /** 录制时是否自动遍历页面（默认 false：由用户自己点）。 */
+  autoCrawl: boolean
 }
 
 export const DEFAULT_CONFIG: ForgeConfig = {
@@ -33,6 +41,8 @@ export const DEFAULT_CONFIG: ForgeConfig = {
   keepLogin: false,
   mergeCorpus: true,
   llmEnhance: true,
+  autoLogin: false,
+  autoCrawl: false,
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -60,6 +70,8 @@ export function applyForgeConfig(patch: unknown): ForgeConfig {
     keepLogin: asBool(src.keepLogin, DEFAULT_CONFIG.keepLogin),
     mergeCorpus: asBool(src.mergeCorpus, DEFAULT_CONFIG.mergeCorpus),
     llmEnhance: asBool(src.llmEnhance, DEFAULT_CONFIG.llmEnhance),
+    autoLogin: asBool(src.autoLogin, DEFAULT_CONFIG.autoLogin),
+    autoCrawl: asBool(src.autoCrawl, DEFAULT_CONFIG.autoCrawl),
   }
   return cfg
 }

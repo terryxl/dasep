@@ -14,6 +14,12 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDefaultLogger } from '@dasep-ai/common'
+import {
+  createNodeRuntimeIO,
+  loadRuntimeManifest,
+  overrideEnvName,
+  resolveRuntime,
+} from '@dasep-ai/common/runtime'
 
 // backend/dist → video-hub/；入口 backend/main.py
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -22,14 +28,36 @@ const ENTRY = join(MODULE_ROOT, 'backend', 'main.py')
 
 const log = () => getDefaultLogger('dasep-video-hub')
 
-/** python 解释器：优先 video-hub/backend/.venv，缺省回退 env 或系统 python。 */
-function pythonExecutable(): string {
+/**
+ * P1（2026-11-15）：解释器解析统一走 `@dasep-ai/common/runtime`。
+ * 旧 VIDEO_HUB_PYTHON 与模块内 backend/.venv 作为过渡 override 保留；
+ * 新的统一名是 overrideEnvName('python') = DASEP_PYTHON_EXECUTABLE。
+ */
+const LEGACY_PYTHON_ENV = 'VIDEO_HUB_PYTHON'
+
+function legacyPythonOverride(): string | undefined {
+  const legacy = process.env[LEGACY_PYTHON_ENV]
+  if (legacy) return legacy
   const win = process.platform === 'win32'
   const venv = win
     ? join(MODULE_ROOT, 'backend', '.venv', 'Scripts', 'python.exe')
     : join(MODULE_ROOT, 'backend', '.venv', 'bin', 'python')
-  if (existsSync(venv)) return venv
-  return process.env.VIDEO_HUB_PYTHON ?? 'python'
+  return existsSync(venv) ? venv : undefined
+}
+
+/** 返回统一解析出的 python；失败时给 ok:false 信封而不是裸抛。 */
+function pythonRuntime(): { executable?: string; error?: string } {
+  const loaded = loadRuntimeManifest()
+  if (!loaded.manifest) {
+    return { error: `运行时清单未就绪：${loaded.errors.join('；')}` }
+  }
+  const r = resolveRuntime('python', {
+    manifest: loaded.manifest,
+    io: createNodeRuntimeIO(),
+    overrideExecutable: legacyPythonOverride(),
+  })
+  if (!r.ready) return { error: r.hint ?? r.missing.join('；') }
+  return { executable: r.executable }
 }
 
 /** sidecar 统一结果（与 DSH 信封 result 同构）。 */
@@ -41,8 +69,16 @@ export interface SidecarResult {
 
 /** 调用一次 python sidecar 能力；失败兜底为 ok:false 信封，不裸抛。 */
 export function callSidecar(method: string, args: Record<string, unknown>): Promise<SidecarResult> {
+  const py = pythonRuntime()
+  const python = py.executable
+  if (!python) {
+    return Promise.resolve({
+      ok: false,
+      error: { code: '[runtime]', message: py.error ?? 'python 运行时未就绪' },
+    })
+  }
   return new Promise((resolve) => {
-    const proc = spawn(pythonExecutable(), [ENTRY], {
+    const proc = spawn(python, [ENTRY], {
       cwd: dirname(ENTRY),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
