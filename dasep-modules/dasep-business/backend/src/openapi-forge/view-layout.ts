@@ -42,6 +42,8 @@ export interface ViewLayoutDto {
   available: ViewColumn[]
   /** 出处的证据：dom-table（页面表头）/ api-response（接口字段）/ manual（人改的） */
   evidence: string
+  /** 是否在左树 / 全域数映里隐藏（隐藏后只留在「显示设置」里还能找回来） */
+  hidden: boolean
   /** 契约版本号 */
   version: string
   contractPath: string
@@ -86,6 +88,17 @@ function specOf(raw: Record<string, unknown>): Record<string, unknown> | undefin
 function viewTail(id: string): string {
   const hit = /^openapi:\S+?_(api_[\s\S]*)$/.exec(id)
   return hit === null ? id : hit[1]
+}
+
+/**
+ * 文档级的「隐藏视图」清单（`x-dasep-view-hidden`，存与系统无关的尾部）。
+ *
+ * 为什么是文档级而不是 per-op：隐藏是**视图**的属性，一张视图可能合了好几个 op；
+ * 而尾部与系统无关，跟 `x-dasep-view-order` 一个存法，左树按同一套尾部匹配。
+ */
+export function viewHiddenList(doc: Record<string, unknown>): string[] {
+  const raw = doc['x-dasep-view-hidden']
+  return Array.isArray(raw) ? raw.filter((n): n is string => typeof n === 'string' && n !== '') : []
 }
 
 /** 按 viewId 找回契约里对应的 list op（`viewId` 就是目录里那份 ResourceSpec 的 id）。 */
@@ -219,13 +232,66 @@ export async function readViewLayout(
     columns,
     available,
     evidence: typeof evidence === 'string' && evidence !== '' ? evidence : 'none',
+    hidden: viewHiddenList(target.doc).includes(viewTail(target.specId)),
     version: target.version,
     contractPath: target.contractPath,
   }
 }
 
-/** 新版本号：`v` + 时间戳 base36（与导入侧同风格，短且不撞）。 */
-function nextVersion(prev: string): string {
+/** 一条「设置页菜单项」：设置页要列出**全部**表单，包括被隐藏的（否则隐藏后再也捞不回来）。 */
+export interface ViewEntry {
+  viewId: string
+  title: string
+  hidden: boolean
+}
+
+/**
+ * 列出该系统的全部表单（含隐藏项），顺序与左树一致（按 `x-dasep-view-order`）。
+ *
+ * ★ 为什么要单独一个方法：`reflectCatalog` 会把隐藏项剔掉（左树不该显示），
+ *   但「显示设置」左菜单必须仍然能看到它们，才有「恢复显示」的入口。
+ */
+export async function listViewLayouts(
+  store: BusinessSystemStore,
+  args: { systemId: string },
+): Promise<{ views: ViewEntry[] }> {
+  const rows = await store.listOpenApi(args.systemId)
+  const row =
+    rows.find((r) => r.status === 'committed' && r.committed_path !== '' && existsSync(r.committed_path)) ??
+    rows.find((r) => r.committed_path !== '' && existsSync(r.committed_path))
+  if (row === undefined) throw new Error(`系统 ${args.systemId} 还没有已提交的契约文件，先去导入契约`)
+
+  const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
+  const doc = specOf(raw)
+  if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${row.committed_path}`)
+
+  const specs = mergeDerivedSpecs(
+    attachSpecTitles(
+      doc,
+      attachOpOrigins(doc, deriveFromOpenApiDocument(doc as never, { serverId: args.systemId })),
+    ),
+  )
+  const hidden = new Set(viewHiddenList(doc))
+  const orderRaw = doc['x-dasep-view-order']
+  const rank = new Map<string, number>()
+  if (Array.isArray(orderRaw)) {
+    orderRaw.forEach((tail, i) => {
+      if (typeof tail === 'string' && tail !== '') rank.set(tail, i)
+    })
+  }
+
+  const views = specs
+    .filter((s) => (s.ops as Record<string, unknown>).list !== undefined)
+    .map((s) => ({ viewId: s.id, title: s.title, hidden: hidden.has(viewTail(s.id)) }))
+    .sort((a, b) => {
+      const ra = rank.get(viewTail(a.viewId))
+      const rb = rank.get(viewTail(b.viewId))
+      return (ra ?? Number.MAX_SAFE_INTEGER) - (rb ?? Number.MAX_SAFE_INTEGER)
+    })
+  return { views }
+}
+
+/** 新版本号：`v` + 时间戳 base36（与导入侧同风格，短且不撞）。 */function nextVersion(prev: string): string {
   const candidate = `v${Date.now().toString(36)}`
   return candidate === prev ? `${candidate}${Math.floor(Math.random() * 36).toString(36)}` : candidate
 }
@@ -252,14 +318,18 @@ export async function saveViewLayout(
     title?: string
     /** 该系统左菜单顺序（viewId 列表，按用户拖好的顺序） */
     order?: readonly string[]
+    /** 是否在左树 / 全域数映里隐藏这张视图（true 隐藏、false 显示；不传 = 不改） */
+    hidden?: boolean
   },
-): Promise<{ ok: true; version: string; specHash: string; columns: ViewColumn[]; title: string }> {
+): Promise<{ ok: true; version: string; specHash: string; columns: ViewColumn[]; title: string; hidden: boolean }> {
   const target = await resolveTarget(store, args.systemId, args.viewId)
   const wanted = args.columns
     .map((c) => ({ field: String(c.field ?? '').trim(), label: String(c.label ?? '').trim() }))
     .filter((c) => c.field !== '')
-  // 只改菜单名 / 只调左菜单顺序时不必带列（前端「改完立刻保存」就是这么调的）
-  const nameOnly = wanted.length === 0 && (String(args.title ?? '').trim() !== '' || (args.order?.length ?? 0) > 0)
+  // 只改名 / 只排序 / 只隐藏时不必带列（前端「改完立刻保存」就是这么调的）
+  const nameOnly =
+    wanted.length === 0 &&
+    (String(args.title ?? '').trim() !== '' || (args.order?.length ?? 0) > 0 || args.hidden !== undefined)
   if (wanted.length === 0 && !nameOnly) throw new Error('至少要保留一列')
   const unknown = wanted.filter((c) => !target.fieldNames.includes(c.field))
   if (unknown.length > 0) {
@@ -314,6 +384,19 @@ export async function saveViewLayout(
     if (tails.length > 0) doc['x-dasep-view-order'] = tails
   }
 
+  // 隐藏 / 显示（存文档级清单，尾部与系统无关；左树与全域数映读同一份）
+  const nowHidden = viewHiddenList(doc)
+  if (args.hidden !== undefined) {
+    const tail = viewTail(target.specId)
+    const nextList = args.hidden
+      ? nowHidden.includes(tail)
+        ? nowHidden
+        : [...nowHidden, tail]
+      : nowHidden.filter((t) => t !== tail)
+    doc['x-dasep-view-hidden'] = nextList
+  }
+  const hiddenAfter = viewHiddenList(doc).includes(viewTail(target.specId))
+
   // 留档 + 换版本 + 写回
   const historyDir = join(dirname(target.contractPath), 'history')
   mkdirSync(historyDir, { recursive: true })
@@ -349,7 +432,14 @@ export async function saveViewLayout(
   log().info('显示口径已写回契约', {
     ...WHERE,
     fn: 'saveViewLayout',
-    fields: { systemId: args.systemId, viewId: target.specId, columns: wanted.length, version },
+    fields: { systemId: args.systemId, viewId: target.specId, columns: wanted.length, hidden: hiddenAfter, version },
   })
-  return { ok: true as const, version, specHash, columns: wanted, title: newTitle !== '' ? newTitle : target.title }
+  return {
+    ok: true as const,
+    version,
+    specHash,
+    columns: wanted,
+    title: newTitle !== '' ? newTitle : target.title,
+    hidden: hiddenAfter,
+  }
 }

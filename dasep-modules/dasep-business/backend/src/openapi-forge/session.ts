@@ -404,7 +404,8 @@ export async function startRecording(input: {
             extraUrls: (input.extraUrls ?? []).filter((u) => typeof u === 'string' && u.startsWith('http')),
             crawlMaxPages: input.crawlMaxPages ?? 60,
             crawlWaitLoginSec: input.crawlWaitLoginSec ?? 20,
-            crawlActions: input.crawlActions ?? ['查询', '搜索', '刷新'],
+            // 自动遍历不点任何按钮（用户 2026-11-17 定规则）；字段留着只为兼容旧调用方
+            crawlActions: [],
             ...(typeof input.crawlNavSelector === 'string' && input.crawlNavSelector.trim()
               ? { crawlNavSelector: input.crawlNavSelector.trim() }
               : {}),

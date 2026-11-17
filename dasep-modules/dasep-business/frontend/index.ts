@@ -18,7 +18,7 @@ export default defineBundle({
       id: 'biz.overview',
       caption: '全域数映',
       module: 'business',
-      icon: 'layers',
+      // icon: 'layers',
       load: () => import('./workspaces/overview'),
     })
     // `#` 弹窗候选源：由本模块注入（壳合并多源）。searchViews 检索左树（=授权投影），

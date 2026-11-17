@@ -691,29 +691,12 @@ async def _crawl(page: Any, seeds: list[str], max_pages: int, wait_login_sec: fl
             await _harvest(page)
             S.emit("crawl")
 
-            # 只读按钮：白名单开启时才点，黑名单永远拦
-            for text in actions if isinstance(actions, list) else []:
-                if not text or DANGEROUS_ACTION_RE.search(str(text)):
-                    continue
-                try:
-                    locator = page.locator(
-                        f'button:has-text("{text}"), [role="button"]:has-text("{text}"), .el-button:has-text("{text}")'
-                    ).first
-                    if await locator.count() == 0:
-                        continue
-                    label_text = (await locator.inner_text() or "").strip()
-                    if DANGEROUS_ACTION_RE.search(label_text):
-                        S.counts["crawlSkipped"] += 1
-                        continue
-                    await locator.click(timeout=5_000)
-                    try:
-                        await page.wait_for_load_state("networkidle", timeout=4_000)
-                    except Exception:
-                        pass
-                    await asyncio.sleep(0.4)
-                    await _harvest(page)
-                except Exception:
-                    S.counts["crawlErrors"] += 1
+            # ★ 自动遍历**绝不点任何按钮**（用户 2026-11-17 定规则：自动就只翻页面，
+            #   按钮一律不碰）。以前这里还会按 crawlActions 白名单点「只读按钮」，
+            #   那条路径已移除 —— 想要按钮背后的接口（含修改/删除），只能手动录制：
+            #   你点，录制器照单收。见 _attach#on_response（不按 method 过滤）。
+            if actions:
+                S.counts["crawlSkipped"] += 1
 
             try:
                 links = await page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)")

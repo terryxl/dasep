@@ -76,6 +76,54 @@ function mergeParameterList(base: unknown, incoming: unknown): unknown[] | undef
   })
 }
 
+/**
+ * 保住**人工标记过的**显示口径（`manual`），其余听新编译的。
+ *
+ * 问题（2026-11-17 用户实报「同一个系统再录一遍，我改过的名字/列序还在吗」）：
+ * 合并是 `{...base, ...incoming}`，新编译一定带 `x-i18n`，于是把用户在设置页改过的
+ * 表单名（`titleSource:'manual'`）、列序/列名（`displayEvidence.list:'manual'`）整体顶掉 ——
+ * 实测「公司A / 5 列 / 修改人1」重编后变回「公司 / 4 列 / 修改人」。
+ *
+ * 规则（按**证据来源**，不按内容猜）：
+ * - 旧值标了 `manual` → 人工结论赢，保留 display.list / fields / title；
+ * - 旧值是机器证据（`dom-table` / `api-response`）→ 新语料重算的结果赢（这才是「重录一次
+ *   让列更全」的意义）；
+ * - `fields` 在人工状态下按「新值打底、旧值覆盖」合并：用户改过的名字留住，新字段照样有中文。
+ */
+function preserveManualI18n(base: Doc, incoming: Doc, out: Doc): void {
+  const bi = base['x-i18n']
+  if (!isObj(bi)) return
+  const baseI = bi as Doc
+  const manualList = isObj(baseI.displayEvidence) && (baseI.displayEvidence as Doc).list === 'manual'
+  const manualTitle = baseI.titleSource === 'manual'
+  if (!manualList && !manualTitle) return
+
+  const outI = isObj(out['x-i18n']) ? (clone(out['x-i18n']) as Doc) : isObj(incoming['x-i18n']) ? clone(incoming['x-i18n'] as Doc) : {}
+
+  if (manualList) {
+    if (isObj(baseI.display)) {
+      const list = (baseI.display as Doc).list
+      if (Array.isArray(list) && list.length > 0) {
+        outI.display = { ...(isObj(outI.display) ? (outI.display as Doc) : {}), list: clone(list) }
+        outI.displayEvidence = {
+          ...(isObj(outI.displayEvidence) ? (outI.displayEvidence as Doc) : {}),
+          list: 'manual',
+        }
+      }
+    }
+    if (isObj(baseI.fields)) {
+      outI.fields = { ...(isObj(outI.fields) ? (outI.fields as Doc) : {}), ...(clone(baseI.fields) as Doc) }
+    }
+  }
+
+  if (manualTitle && typeof baseI.title === 'string' && baseI.title.trim() !== '') {
+    outI.title = baseI.title
+    outI.titleSource = 'manual'
+  }
+
+  if (Object.keys(outI).length > 0) out['x-i18n'] = outI
+}
+
 function mergeOperation(base: Doc, incoming: Doc): Doc {
   const out: Doc = { ...clone(base), ...clone(incoming) }
   const params = mergeParameterList(base.parameters, incoming.parameters)
@@ -89,6 +137,7 @@ function mergeOperation(base: Doc, incoming: Doc): Doc {
     (t) => String(t),
   )
   if (tags.length > 0) out.tags = tags
+  preserveManualI18n(base, incoming, out)
   return out
 }
 

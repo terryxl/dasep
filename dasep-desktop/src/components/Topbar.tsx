@@ -182,7 +182,7 @@ function TopbarStatus({
  *  「工作空间」单独一个按钮：动作与左侧栏「工作空间」箭头完全一致（onOpenExplorer）。 */
 const MENU_ITEMS: { id: string; label: string; settingsPage?: string }[] = [
   { id: "settings", label: "设置" },
-  { id: "about", label: "关于", settingsPage: "about" },
+  // { id: "about", label: "关于", settingsPage: "about" },
 ];
 
 /** 顶栏：系统菜单（左）+ 菜单按钮 + 主导航 + 右侧状态 + 窗口控制。

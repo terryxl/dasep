@@ -4,10 +4,12 @@
  * 做什么：挑一张表单，调它的**列表列顺序与列名**、**表单显示名**，调左菜单顺序，
  * 保存后直接写回正式契约（`x-i18n.display.list` / `x-i18n.fields` / `x-i18n.title` /
  * 文档级 `x-dasep-view-order`），版本号 / spec_hash 前移，旧版本进 `history/`。
- * 于是工具调用、导出、别的消费者看到的是同一份口径 —— 不另存一套 UI 私有配置。
  *
- * ★ 排序一律**拖动**（用户 2026-11-17 拍板）：左菜单拖动调顺序、右侧列拖动调顺序，
- *   不再用上下箭头按钮（一行里挤三个小箭头既难点又难读）。
+ * ★ 改名与排序**改完立刻保存**（用户 2026-11-17 实报「菜单名改了没保存，回来就变回去」）：
+ *   表单名在 Enter / 失焦那一刻就写契约；左菜单在拖完松手那一刻就写契约。
+ *   只有列顺序 / 列名还留「保存」按钮 —— 那是一组需要一起确认的改动。
+ *
+ * ★ 排序一律**拖动**：左菜单拖动调顺序、右侧列拖动调顺序，不用上下箭头按钮。
  *
  * 左侧数据源与全域数映左树**同一条链**（`reflectCatalog` → `buildReflectTree`），
  * 所以这里能调的表单就是页面上能打开的表单，且标题一致。
@@ -27,6 +29,8 @@ interface MenuItem {
   title: string
   /** 分组标题：系统 / 系统 · 模块 */
   group: string
+  /** 是否在全域数映里隐藏了（隐藏的仍列在这里，才有「恢复显示」的入口） */
+  hidden: boolean
 }
 
 /** 把目录树摊平成「分组 + 表单」两级菜单（只收该系统下的表单）。 */
@@ -36,14 +40,53 @@ function menuOf(systemId: string): MenuItem[] {
     if (systemId !== '' && system.connectorId !== systemId) continue
     const systemName = system.instanceName !== '' ? system.instanceName : system.systemName
     const loose = system.views ?? []
-    for (const view of loose) out.push({ viewId: view.viewId, title: view.title, group: systemName })
+    for (const view of loose) out.push({ viewId: view.viewId, title: view.title, group: systemName, hidden: false })
     for (const module of system.modules) {
       for (const view of module.views) {
-        out.push({ viewId: view.viewId, title: view.title, group: `${systemName} · ${module.name}` })
+        out.push({
+          viewId: view.viewId,
+          title: view.title,
+          group: `${systemName} · ${module.name}`,
+          hidden: false,
+        })
       }
     }
   }
   return out
+}
+
+/** 视图 id 的「与系统无关尾部」：`openapi:<任意前缀>_api_…` → `api_…`（前端只用来配对分组）。 */
+function tailOfView(id: string): string {
+  const hit = /^openapi:\S+?_?(api_[\s\S]*)$/.exec(id)
+  return hit === null ? id : hit[1]
+}
+
+/**
+ * 菜单来源：**优先**走 `viewLayoutList`（它连隐藏项一起给，且顺序就是契约里存的顺序）。
+ *
+ * 为什么要单列：`reflectSystems()` 是左树的目录，隐藏项已被剔掉；只靠它的话，
+ * 用户在设置里一隐藏，这项就从菜单里消失，再也点不回来。目录拿不到时再回落。
+ *
+ * ★ 两边的 id 前缀不一样（目录用连接器 / 实例名 `oas-…`，契约用系统 id `sys-…`），
+ *   所以分组要按**尾部**配对，否则分组标题会显示成系统 id。
+ */
+async function loadMenu(systemId: string): Promise<MenuItem[]> {
+  try {
+    const res = await client.viewLayoutList(systemId)
+    const titles = menuOf(systemId)
+    return res.views.map((v) => {
+      const tail = tailOfView(v.viewId)
+      const known = titles.find((m) => m.viewId === v.viewId || tailOfView(m.viewId) === tail)
+      return {
+        viewId: v.viewId,
+        title: v.title !== '' ? v.title : (known?.title ?? ''),
+        group: known?.group ?? '',
+        hidden: v.hidden,
+      }
+    })
+  } catch {
+    return menuOf(systemId)
+  }
 }
 
 /** 拖动排序：把 `from` 挪到 `to`（返回新数组，不改原数组）。 */
@@ -79,8 +122,6 @@ export default function ViewLayoutSettings({
   const [menuError, setMenuError] = useState('')
   const [keyword, setKeyword] = useState('')
   const [selected, setSelected] = useState('')
-  /** 左菜单被拖动过（保存时一起写回契约） */
-  const [orderDirty, setOrderDirty] = useState(false)
   const dragFrom = useRef<number | null>(null)
   const dragOver = useRef<number | null>(null)
 
@@ -90,7 +131,8 @@ export default function ViewLayoutSettings({
       try {
         await loadRealCatalog()
         if (!alive) return
-        const items = menuOf(systemId)
+        const items = await loadMenu(systemId)
+        if (!alive) return
         setMenu(items)
         if (items.length > 0) setSelected((prev) => (prev !== '' ? prev : items[0].viewId))
       } catch (e) {
@@ -110,7 +152,20 @@ export default function ViewLayoutSettings({
   }, [menu, keyword])
 
   const selectedItem = menu.find((m) => m.viewId === selected)
-  const order = useMemo(() => menu.map((m) => m.viewId), [menu])
+
+  /** 拖完立刻把新顺序写回契约（不用再点保存）。 */
+  const persistOrder = async (next: readonly MenuItem[]) => {
+    const anchor = selected !== '' ? selected : (next[0]?.viewId ?? '')
+    if (anchor === '' || next.length === 0) return
+    try {
+      await client.viewLayoutSave(anchor, [], { order: next.map((m) => m.viewId) })
+      toast('左侧菜单顺序已保存', { kind: 'success' })
+      void loadRealCatalog()
+      setMenu(await loadMenu(systemId))
+    } catch (e) {
+      toast(String((e as Error)?.message ?? e), { kind: 'error' })
+    }
+  }
 
   /** 拖动只在「没过滤」时可用 —— 过滤后看到的不是全序，挪了会算错位置。 */
   const onDrop = (toIndex: number) => {
@@ -120,7 +175,7 @@ export default function ViewLayoutSettings({
     if (from === null || filtering) return
     const next = moveItem(menu, from, toIndex)
     setMenu(next)
-    setOrderDirty(true)
+    void persistOrder(next)
   }
 
   return (
@@ -156,7 +211,10 @@ export default function ViewLayoutSettings({
             </div>
           )}
           {shown.map((item, index) => {
-            const newGroup = index === 0 || shown[index - 1].group !== item.group
+            const groupOf = item.group !== '' ? item.group : (systemName ?? '')
+            const prev = index === 0 ? undefined : shown[index - 1]
+            const prevGroup = prev === undefined ? '' : prev.group !== '' ? prev.group : (systemName ?? '')
+            const newGroup = prev === undefined || prevGroup !== groupOf
             return (
               <div
                 key={item.viewId}
@@ -171,12 +229,12 @@ export default function ViewLayoutSettings({
                   onDrop(index)
                 }}
               >
-                {newGroup && <div className={styles.group}>{item.group}</div>}
+                {newGroup && groupOf !== '' && <div className={styles.group}>{groupOf}</div>}
                 <div className={`${styles.itemWrap} ${item.viewId === selected ? styles.itemWrapOn : ''}`}>
                   {!filtering && (
                     <span
                       className={styles.grip}
-                      title="按住拖动调整菜单顺序"
+                      title="按住拖动调整菜单顺序（松手即保存）"
                       draggable
                       onDragStart={(event) => {
                         dragFrom.current = index
@@ -192,11 +250,14 @@ export default function ViewLayoutSettings({
                   )}
                   <button
                     type="button"
-                    className={item.viewId === selected ? styles.itemOn : styles.item}
-                    title={item.viewId}
+                    className={`${item.viewId === selected ? styles.itemOn : styles.item} ${
+                      item.hidden ? styles.itemHidden : ''
+                    }`}
+                    title={`${item.viewId}${item.hidden ? '（已隐藏）' : ''}`}
                     onClick={() => setSelected(item.viewId)}
                   >
                     {item.title}
+                    {item.hidden && <span className={styles.hiddenTag}>已隐藏</span>}
                   </button>
                 </div>
               </div>
@@ -205,11 +266,7 @@ export default function ViewLayoutSettings({
         </div>
         {menu.length > 0 && (
           <div className={styles.menuHint}>
-            {orderDirty
-              ? '菜单顺序已改动 —— 点右侧「保存」一起写回契约'
-              : filtering
-                ? '过滤状态下不能拖动排序，清空搜索后再拖'
-                : '按住 ⋮⋮ 拖动即可调整左侧菜单顺序'}
+            {filtering ? '过滤状态下不能拖动排序，清空搜索后再拖' : '按住 ⋮⋮ 拖动即可调整左侧菜单顺序，松手就保存'}
           </div>
         )}
       </div>
@@ -222,12 +279,13 @@ export default function ViewLayoutSettings({
             key={selectedItem.viewId}
             viewId={selectedItem.viewId}
             title={selectedItem.title}
-            order={order}
-            orderDirty={orderDirty}
+            hidden={selectedItem.hidden}
             onSavedTitle={(next) => {
               setMenu((prev) => prev.map((m) => (m.viewId === selectedItem.viewId ? { ...m, title: next } : m)))
             }}
-            onSaved={() => setOrderDirty(false)}
+            onSavedHidden={(next) => {
+              setMenu((prev) => prev.map((m) => (m.viewId === selectedItem.viewId ? { ...m, hidden: next } : m)))
+            }}
           />
         )}
       </div>
@@ -239,25 +297,24 @@ export default function ViewLayoutSettings({
 function LayoutEditor({
   viewId,
   title,
-  order,
-  orderDirty,
+  hidden,
   onSavedTitle,
-  onSaved,
+  onSavedHidden,
 }: {
   viewId: string
   title: string
-  /** 左菜单顺序（整系统，保存时一起写回） */
-  order: readonly string[]
-  /** 左菜单是否刚被拖动过 */
-  orderDirty: boolean
+  /** 当前是否已隐藏（隐藏后左树 / 全域数映不显示，设置页仍可点回来） */
+  hidden: boolean
   onSavedTitle: (title: string) => void
-  onSaved: () => void
+  onSavedHidden: (hidden: boolean) => void
 }) {
   const [layout, setLayout] = useState<ViewLayoutResult | null>(null)
   const [columns, setColumns] = useState<ViewColumnDto[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  /** 表单显示名（可直接改，点保存生效） */
+  /** 隐藏态（由父级传入；切换后立刻保存） */
+  const [isHidden, setIsHidden] = useState(hidden)
+  /** 表单显示名（改完立刻保存，不等「保存」按钮） */
   const [name, setName] = useState(title)
   const [editingName, setEditingName] = useState(false)
   const dragFrom = useRef<number | null>(null)
@@ -271,6 +328,7 @@ function LayoutEditor({
         if (!alive) return
         setLayout(res)
         setColumns(res.columns)
+        setIsHidden(res.hidden)
         if (res.title !== '') setName(res.title)
       } catch (e) {
         if (alive) setError(String((e as Error)?.message ?? e))
@@ -286,19 +344,62 @@ function LayoutEditor({
     return (layout?.available ?? []).filter((a) => !taken.has(a.field))
   }, [layout, columns])
 
+  /** 表单名：Enter / 失焦即写回契约（用户明确要求不用再点保存）。 */
+  const commitName = async () => {
+    setEditingName(false)
+    const clean = name.trim()
+    if (clean === '' || clean === title) {
+      setName(title)
+      return
+    }
+    try {
+      setBusy(true)
+      const res = await client.viewLayoutSave(viewId, [], { title: clean })
+      onSavedTitle(clean)
+      if (res.version !== '') setLayout((prev) => (prev === null ? prev : { ...prev, version: res.version }))
+      toast(`表单名已改为「${clean}」并写回契约`, { kind: 'success' })
+      void loadRealCatalog()
+    } catch (e) {
+      const message = String((e as Error)?.message ?? e)
+      setError(message)
+      setName(title)
+      toast(message, { kind: 'error' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 隐藏 / 显示：切换后**立刻**写回契约（`x-dasep-view-hidden`），左树与全域数映同步。 */
+  const toggleHidden = async () => {
+    if (busy) return
+    const next = !isHidden
+    setBusy(true)
+    setError('')
+    try {
+      const res = await client.viewLayoutSave(viewId, [], { hidden: next })
+      setIsHidden(res.hidden)
+      if (res.version !== '') setLayout((prev) => (prev === null ? prev : { ...prev, version: res.version }))
+      onSavedHidden(res.hidden)
+      toast(next ? '已隐藏：全域数映里不再显示这张表单' : '已恢复显示：全域数映里重新出现这张表单', {
+        kind: 'success',
+      })
+      void loadRealCatalog()
+    } catch (e) {
+      const message = String((e as Error)?.message ?? e)
+      setError(message)
+      toast(message, { kind: 'error' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const save = async () => {
     if (busy) return
     setBusy(true)
     setError('')
     try {
-      const cleanName = name.trim()
-      const res = await client.viewLayoutSave(viewId, columns, {
-        ...(cleanName !== '' && cleanName !== title ? { title: cleanName } : {}),
-        ...(orderDirty ? { order } : {}),
-      })
+      const res = await client.viewLayoutSave(viewId, columns)
       toast('显示设置已写回契约（旧版本已留档）', { kind: 'success' })
-      onSavedTitle(cleanName !== '' ? cleanName : title)
-      onSaved()
       if (res.version !== '') setLayout((prev) => (prev === null ? prev : { ...prev, version: res.version }))
       // 让下一页全域数映拿到新口径（目录是模块级缓存，这里主动刷一次）
       void loadRealCatalog()
@@ -324,9 +425,9 @@ function LayoutEditor({
               maxLength={20}
               placeholder="表单显示名"
               onChange={(event) => setName(event.target.value)}
-              onBlur={() => setEditingName(false)}
+              onBlur={() => void commitName()}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') setEditingName(false)
+                if (event.key === 'Enter') void commitName()
                 if (event.key === 'Escape') {
                   setName(title)
                   setEditingName(false)
@@ -339,15 +440,26 @@ function LayoutEditor({
           <button
             type="button"
             className={styles.titleEdit}
-            title="改这个名字（保存后写回契约，左树与全域数映同步生效）"
+            title="改这个名字（确认后立刻写回契约，左树与全域数映同步生效）"
             onClick={() => setEditingName(true)}
           >
             {ICONS['pencil'] ?? '✎'}
           </button>
         </div>
-        <button type="button" className={styles.saveBtn} onClick={() => void save()} disabled={busy || layout === null}>
-          {busy ? '保存中…' : '保存'}
-        </button>
+        <div className={styles.headActions}>
+          <button
+            type="button"
+            className={isHidden ? styles.hiddenBtnOn : styles.hiddenBtn}
+            disabled={busy}
+            title={isHidden ? '恢复显示：让这张表单重新出现在全域数映左树' : '隐藏：这张表单不再出现在全域数映左树（随时可恢复）'}
+            onClick={() => void toggleHidden()}
+          >
+            {isHidden ? '显示' : '隐藏'}
+          </button>
+          <button type="button" className={styles.saveBtn} onClick={() => void save()} disabled={busy || layout === null}>
+            {busy ? '保存中…' : '保存'}
+          </button>
+        </div>
       </div>
       <div className={styles.workSub}>
         {EVIDENCE_TEXT[layout?.evidence ?? 'none'] ?? '列来源未知'}。列表按下面的顺序取列；显示名留空就用原来的（不改名、不编造）。

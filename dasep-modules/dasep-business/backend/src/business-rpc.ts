@@ -50,7 +50,7 @@ import {
   removeLocalConnector,
 } from './openapi-forge/connector.ts'
 import { buildReflectCatalog, queryReflectView } from './openapi-forge/reflect-catalog.ts'
-import { readViewLayout, saveViewLayout, systemIdOfView } from './openapi-forge/view-layout.ts'
+import { listViewLayouts, readViewLayout, saveViewLayout, systemIdOfView } from './openapi-forge/view-layout.ts'
 import { hashContent } from './openapi-forge/contract.ts'
 import { mergeOpenApiSpec } from './openapi-forge/merge-spec.ts'
 import {
@@ -94,6 +94,7 @@ export const BUSINESS_METHODS = {
   reflectCatalog: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectCatalog`,
   reflectQuery: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectQuery`,
   viewLayoutGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutGet`,
+  viewLayoutList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutList`,
   viewLayoutSave: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutSave`,
   forgeConfigGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigGet`,
   forgeConfigSet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigSet`,
@@ -824,6 +825,7 @@ export function businessChannelMethods(): ModuleRpcMethods {
       const order = Array.isArray(a.order)
         ? (a.order as unknown[]).filter((v): v is string => typeof v === 'string' && v !== '')
         : undefined
+      const hidden = typeof a.hidden === 'boolean' ? a.hidden : undefined
       const store = requireStore()
       const system = systemId !== '' ? systemId : (await systemIdOfView(store, viewId))
       return saveViewLayout(store, {
@@ -832,7 +834,17 @@ export function businessChannelMethods(): ModuleRpcMethods {
         columns,
         ...(title !== '' ? { title } : {}),
         ...(order !== undefined && order.length > 0 ? { order } : {}),
+        ...(hidden !== undefined ? { hidden } : {}),
       })
+    },
+
+    // 显示设置左侧菜单：该系统的**全部**表单（含已隐藏的）。
+    // 与左树不同——左树不列隐藏项，但设置页必须还能把它们捞回来。
+    'business/viewLayoutList': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      if (systemId === '') throw new Error('缺少系统 id')
+      return listViewLayouts(requireStore(), { systemId })
     },
 
     // 契约生成配置（openapi-forge）：真源 ~/.dasep/openapi-forge/config.json（dasep-storage）。

@@ -40,6 +40,8 @@ export interface ViewLayoutResult {
   available: ViewColumnDto[]
   /** `dom-table`（页面表头）/ `api-response`（接口字段）/ `manual`（人改的）/ `none` */
   evidence: string
+  /** 是否已在左树 / 全域数映里隐藏（契约 `x-dasep-view-hidden`） */
+  hidden: boolean
   version: string
   contractPath: string
 }
@@ -51,19 +53,30 @@ export interface BusinessClient {
   reflectQuery(viewId: string, opts?: { limit?: number; page?: number; search?: string }): Promise<ReflectQueryResult>
   /** 读某张表单的显示设置（列顺序 / 列名）。 */
   viewLayoutGet(viewId: string): Promise<ViewLayoutResult>
+  /** 列出该系统的全部表单（**含已隐藏的**）：左树不列隐藏项，设置页必须还能捞回来。 */
+  viewLayoutList(systemId: string): Promise<{ views: ViewLayoutEntryDto[] }>
   /** 保存显示设置：写回契约（`x-i18n.display.list` / `fields`），旧版本进 history/。
-   *  `opts.title` = 改这张表单的显示名；`opts.order` = 左菜单顺序（viewId 列表，按拖好的顺序）。 */
+   *  `opts.title` = 改这张表单的显示名；`opts.order` = 左菜单顺序（viewId 列表，按拖好的顺序）；
+   *  `opts.hidden` = 在左树 / 全域数映里隐藏或恢复这张表单（写 `x-dasep-view-hidden`）。 */
   viewLayoutSave(
     viewId: string,
     columns: readonly ViewColumnDto[],
-    opts?: { title?: string; order?: readonly string[] },
-  ): Promise<{ ok: boolean; version: string; title: string }>
+    opts?: { title?: string; order?: readonly string[]; hidden?: boolean },
+  ): Promise<{ ok: boolean; version: string; title: string; hidden: boolean }>
+}
+
+/** 设置页左菜单一项。 */
+export interface ViewLayoutEntryDto {
+  viewId: string
+  title: string
+  hidden: boolean
 }
 
 const RPC = {
   tableQuery: 'dasep-business/business/tableQuery',
   reflectQuery: 'dasep-business/business/reflectQuery',
   viewLayoutGet: 'dasep-business/business/viewLayoutGet',
+  viewLayoutList: 'dasep-business/business/viewLayoutList',
   viewLayoutSave: 'dasep-business/business/viewLayoutSave',
 } as const
 
@@ -111,20 +124,42 @@ export function createRpcClient(): BusinessClient {
         columns,
         available,
         evidence: String(res?.evidence ?? 'none'),
+        hidden: res?.hidden === true,
         version: String(res?.version ?? ''),
         contractPath: String(res?.contractPath ?? ''),
       }
     },
     viewLayoutSave: async (viewId, columns, opts) => {
-      const res = await createDshRpc().call<{ ok?: boolean; version?: string; title?: string }>(RPC.viewLayoutSave, {
-        args: {
-          viewId,
-          columns,
-          ...(opts?.title !== undefined && opts.title !== '' ? { title: opts.title } : {}),
-          ...(opts?.order !== undefined && opts.order.length > 0 ? { order: [...opts.order] } : {}),
+      const res = await createDshRpc().call<{ ok?: boolean; version?: string; title?: string; hidden?: boolean }>(
+        RPC.viewLayoutSave,
+        {
+          args: {
+            viewId,
+            columns,
+            ...(opts?.title !== undefined && opts.title !== '' ? { title: opts.title } : {}),
+            ...(opts?.order !== undefined && opts.order.length > 0 ? { order: [...opts.order] } : {}),
+            ...(opts?.hidden !== undefined ? { hidden: opts.hidden } : {}),
+          },
         },
+      )
+      return {
+        ok: res?.ok === true,
+        version: String(res?.version ?? ''),
+        title: String(res?.title ?? ''),
+        hidden: res?.hidden === true,
+      }
+    },
+    viewLayoutList: async (systemId) => {
+      const res = await createDshRpc().call<{ views?: unknown[] }>(RPC.viewLayoutList, { args: { systemId } })
+      const views = (Array.isArray(res?.views) ? res.views : []).map((v) => {
+        const item = v as Record<string, unknown>
+        return {
+          viewId: String(item?.viewId ?? ''),
+          title: String(item?.title ?? ''),
+          hidden: item?.hidden === true,
+        }
       })
-      return { ok: res?.ok === true, version: String(res?.version ?? ''), title: String(res?.title ?? '') }
+      return { views: views.filter((v) => v.viewId !== '') }
     },
   }
 }

@@ -1,14 +1,15 @@
 /**
  * 设置 · 业务系统 · 显示设置（左菜单 + 右工作区）。
  *
- * 尺寸约束：设置页容器本身可滚动，这里给一个固定视高（`clamp`），
- * 让左菜单独立滚动、右工作区独立滚动，不把整页撑长。
+ * 尺寸：占满设置页给的高度（`height: 100%`）；左菜单、右工作区各自独立滚动，
+ * 不把整页撑长。右侧工作区不画外边框（用户 2026-11-17 要求），只留分栏感。
  */
 
 .wrap {
   display: flex;
   gap: 16px;
-  height: clamp(420px, calc(100vh - 320px), 720px);
+  height: 100%;
+  min-height: clamp(420px, calc(100vh - 320px), 720px);
 }
 
 /* ── 左侧：表单菜单 ── */
@@ -138,6 +139,27 @@
   font-weight: 600;
 }
 
+/* 已隐藏的表单：仍在设置菜单里（要能点回来），但视觉上退一档 */
+.itemHidden {
+  color: var(--text-3, #9aa1ad);
+  font-style: italic;
+}
+
+.itemHidden.itemOn {
+  color: #e6eeff;
+}
+
+.hiddenTag {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-3, #9aa1ad);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 400;
+}
+
 /* ── 拖动排序 ── */
 /* 菜单一行：抓手 + 名称；整行高亮表示「拖动经过这里」 */
 .menuRow {
@@ -189,15 +211,13 @@
   color: var(--text-3, #9aa1ad);
 }
 
-/* ── 右侧：设置工作区 ── */
+/* ── 右侧：设置工作区（无外边框） ── */
 .work {
   flex: 1 1 0;
   min-width: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
-  border-radius: 10px;
-  // background: var(--surface-1, #1c1f26);
   overflow: hidden;
 }
 
@@ -215,6 +235,7 @@
 .editor {
   flex: 1;
   min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   padding: 12px 14px 14px;
@@ -225,6 +246,51 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+/* 标题右侧的两个动作：隐藏/显示（无边框线型，弱于「保存」）+ 保存 */
+.headActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hiddenBtn,
+.hiddenBtnOn {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+/* 「隐藏」：中性线型按钮 —— 不是破坏性操作，别用红色吓人 */
+.hiddenBtn {
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.16));
+  background: transparent;
+  color: var(--text-2, #c3c8d1);
+
+  &:hover {
+    border-color: rgba(255, 255, 255, 0.3);
+    background: rgba(255, 255, 255, 0.06);
+  }
+}
+
+/* 已隐藏时按钮变成「显示」，用绿色把「能恢复」说清楚 */
+.hiddenBtnOn {
+  border: 1px solid rgba(64, 190, 130, 0.55);
+  background: rgba(64, 190, 130, 0.16);
+  color: #b6f0d2;
+
+  &:hover {
+    background: rgba(64, 190, 130, 0.26);
+  }
 }
 
 .workTitle {
@@ -350,13 +416,14 @@
   margin-top: 10px;
 }
 
+/* 右侧两块面板：方角、无圆角（用户 2026-11-17 要求「右侧的不要圆角」） */
 .pane {
   flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
-  border-radius: 8px;
+  border-radius: 0;
   overflow: hidden;
 }
 

@@ -260,20 +260,41 @@ function promoteQueryCreate(rs: ResourceSpec): ResourceSpec {
  * 存的是**与系统无关的尾部**（`api_archive_plant_getlist`）：左树 id 前缀是连接器 / 实例名，
  * 契约里的 id 前缀是系统 id，存整串会错位。没登记的 spec 保持原顺序、排在后面。
  */
+function tailOfView(id: string): string {
+  const hit = /^openapi:\S+?_?(api_[\s\S]*)$/.exec(id)
+  return hit === null ? id : hit[1]
+}
+
+/**
+ * 用户在「显示设置」里隐藏掉的视图（`x-dasep-view-hidden`，存与系统无关的尾部）。
+ *
+ * 隐藏只影响**展示**：spec 与契约都原样留着，设置页里还能再点出来恢复；
+ * 但左树 / 全域数映不再列它，读取时也不必再解析一遍它的字段。
+ */
+function applyViewHidden(doc: Record<string, unknown>, list: ResourceSpec[]): ResourceSpec[] {
+  const raw = doc['x-dasep-view-hidden']
+  if (!Array.isArray(raw)) return list
+  const hidden = new Set(raw.filter((t): t is string => typeof t === 'string' && t !== ''))
+  if (hidden.size === 0) return list
+  return list.filter((rs) => !hidden.has(tailOfView(rs.id)))
+}
+
+/**
+ * 按用户拖好的左菜单顺序排 spec（顺序存在契约文档级 `x-dasep-view-order`）。
+ *
+ * 存的是**与系统无关的尾部**（`api_archive_plant_getlist`）：左树 id 前缀是连接器 / 实例名，
+ * 契约里的 id 前缀是系统 id，存整串会错位。没登记的 spec 保持原顺序、排在后面。
+ */
 function applyViewOrder(doc: Record<string, unknown>, list: ResourceSpec[]): ResourceSpec[] {
   const raw = doc['x-dasep-view-order']
   if (!Array.isArray(raw)) return list
-  const tailOf = (id: string): string => {
-    const hit = /^openapi:\S+?_?(api_[\s\S]*)$/.exec(id)
-    return hit === null ? id : hit[1]
-  }
   const index = new Map<string, number>()
   raw.forEach((tail, i) => {
     if (typeof tail === 'string' && tail !== '') index.set(tail, i)
   })
   if (index.size === 0) return list
   const rank = (rs: ResourceSpec): number => {
-    const hit = index.get(tailOf(rs.id))
+    const hit = index.get(tailOfView(rs.id))
     return hit === undefined ? Number.MAX_SAFE_INTEGER : hit
   }
   return [...list].sort((a, b) => rank(a) - rank(b))
@@ -335,6 +356,8 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
         derived = mergeDerivedSpecs(derived)
         // 用户拖过的左菜单顺序（契约里的 x-dasep-view-order）
         derived = applyViewOrder(doc, derived)
+        // 用户在显示设置里隐藏掉的表单（契约里的 x-dasep-view-hidden）
+        derived = applyViewHidden(doc, derived)
       } catch (error) {
         logCatch(log(), { ...WHERE, fn: 'collect#derive' }, error, { contractId: c.id, systemId: row.id })
         continue

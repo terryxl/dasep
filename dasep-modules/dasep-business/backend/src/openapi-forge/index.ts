@@ -84,7 +84,8 @@ const recordStartTool: ForgeToolDefinition = {
       crawlActions: {
         type: 'array',
         items: { type: 'string' },
-        description: 'allow clicking read-only buttons by text; default ["查询","搜索","刷新"]. Delete/clear/save/disable are always blocked',
+        description:
+          '已停用（仅为兼容旧调用保留）：自动遍历**不点任何按钮**。若需要按钮背后的接口（含修改/删除），请用手动录制，由用户自己点、录制器照单全收',
       },
       crawlNavSelector: str(
         '可选：导航容器 CSS 选择器。不传则由录制器按「语义标签 nav/aside/[role=navigation] → 结构特征（左侧竖排短文字列表、顶部横排短文字列表）」自动识别；系统结构特殊时用它指定',
