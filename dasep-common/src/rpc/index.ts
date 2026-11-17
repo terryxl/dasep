@@ -194,9 +194,10 @@ export function createDshRpc(
       throw new Error(`dsh: rpcId mismatch for ${endpoint}: sent ${rpcId}, got ${full.rpcId}`)
     }
     if (!full.result.ok) {
-      const error: DshRpcError = new Error(
-        `dsh rpc ${endpoint}: ${full.result.error.message}`,
-      ) as DshRpcError
+      // 只暴露后端业务 message：技术前缀（dsh rpc <endpoint>:）对最终用户是噪音，
+      // 且会污染「权限校验未通过」这类提示的可读性。endpoint 仍可从调用栈/日志追溯。
+      // 注意：等待重放判定（SERVICE_UNAVAILABLE_RE）匹配的是 message 正文，不依赖前缀。
+      const error: DshRpcError = new Error(full.result.error.message) as DshRpcError
       error.code = full.result.error.code
       error.details = full.result.error.details
       throw error

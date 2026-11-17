@@ -37,3 +37,19 @@ export function forgeCommittedDir(systemId: string, moduleScope: string): string
 export function forgeCommittedFile(systemId: string, moduleScope: string, version: string): string {
   return join(forgeCommittedDir(systemId, moduleScope), `${version}.json`)
 }
+
+/**
+ * 系统的**唯一**正式契约文件：contracts/<systemId>/contract.json。
+ *
+ * 口径（用户明确要求）：一个系统可以多次导入、多次跑技能，落盘**自动合并**，
+ * contracts/<systemId>/ 下正式文件只保留这一份最全的；每次导入的原始版本
+ * 归档到 history/<version>.json，不在顶层堆版本文件。
+ */
+export function forgeSystemContractFile(systemId: string): string {
+  return join(forgeRoot(), 'contracts', systemId, 'contract.json')
+}
+
+/** 合并留档目录：contracts/<systemId>/history/（每次导入/提交的原始版本各一份）。 */
+export function forgeSystemContractHistoryDir(systemId: string): string {
+  return join(forgeRoot(), 'contracts', systemId, 'history')
+}

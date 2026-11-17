@@ -6,7 +6,7 @@ allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, o
 permission: workspace-write
 risk: high
 write_ops: true
-output_format: draft.yaml + contract-manifest.json + coverage-report.md
+output_format: contract/draft.json + contract-manifest.json + coverage-report.md
 disable-model-invocation: true
 ---
 
@@ -57,7 +57,7 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 5. **`openapi_coverage_report`** — **always run; no report means no delivery.** Two modes:
    - `har`: numbers come from real traffic. Gaps = pages visited with zero requests in the attribution window; read them back to the user page by page.
    - `native`: no corpus. **Never fabricate a coverage percentage** (`mode:"native"`, `ratio:0` means "unmeasurable"). Report one gap: the endpoints prove the spec *declares* them, not that the implementation *serves* them.
-6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `<workspace>/openapi-forge/<systemId>/contract/` (`draft.yaml`, `draft.json`, `contract-manifest.json`, version history). `<workspace>` is **the working space the user selected for this conversation** (e.g. `dasepWorkSpace`), not the code repository and not Settings' `workspaceDir`. Everything this skill writes (corpus, build, coverage, draft, temp profiles) stays under it. Only when the user imports the contract in **Settings · Business systems** is a copy placed in `~/.dasep/openapi-forge/contracts/` and made live.
+6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `<workspace>/openapi-forge/<systemId>/contract/` (`draft.json` — the **single** contract file shared by the local connector, the settings-page import and commit; plus `contract-manifest.json` and version history). Never write a second `draft.yaml` copy: one contract, one file. `<workspace>` is **the working space the user selected for this conversation** (e.g. `dasepWorkSpace`), not the code repository and not Settings' `workspaceDir`. Everything this skill writes (corpus, build, coverage, draft, temp profiles) stays under it. Only when the user imports the contract in **Settings · Business systems** is a copy placed in `~/.dasep/openapi-forge/contracts/` and made live.
 
 ## Three sentences the delivery must state
 
@@ -75,7 +75,7 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 
 ## Done when
 
-- `draft.yaml` loads in a parser (OpenAPI 3.x)
+- `contract/draft.json` loads in a parser (OpenAPI 3.x)
 - every endpoint has a globally unique `x-mcp-tool-name`; `x-desc-source` separates rule output from model rewrites
 - `contract-manifest.json` carries `specHash` / `corpusHash` / risk distribution / coverage summary (with `coverage.mode`)
 - `coverage-report.md` is non-empty and lists gaps one by one (write "none" when there are none)

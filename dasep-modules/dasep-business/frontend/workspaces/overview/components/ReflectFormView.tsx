@@ -18,13 +18,13 @@
  * 由 `ReflectMain` 以 `key={businessId}` 挂载，切换业务时本地状态自然重建。
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { buildDetailView, buildFormView, buildListView, compose, type ResolvedColumn, type SortSpec, type UiActionModel, type UiIntent, getDefaultLogger, type ILogger } from '@dasep-ai/common'
 import { fixtureToViewConfig, type RfFormFixture } from '../data/reflect-forms/index.ts'
 import { businessAccess, findView, scopeLabel, specOfViewId } from '../data/reflect.ts'
 import { connectorDisplayNameOf, viewOfBusiness } from '../data/permission-catalog.ts'
-import { DataListView, SchemaDetail, SchemaForm, ViewActions, type QueryPatch, type ViewActionContext, type QuoteAskPayload, type QuoteAskRefData, resolveActionIntent, useTableDataVersion, ICONS } from '@dasep-ai/component'
+import { DataListView, SchemaDetail, SchemaForm, ViewActions, type QueryPatch, type ViewActionContext, type QuoteAskPayload, type QuoteAskRefData, resolveActionIntent, useTableDataVersion, ICONS, toast } from '@dasep-ai/component'
 // 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
 import { createRpcClient } from '../services/client.ts'
 import lb from '../styles/library.module.scss'
@@ -241,6 +241,15 @@ export default function ReflectFormView({
      * `bumpTableData()`）。取不到就保留当前行 —— 取数失败不该让页面白屏。
      */
     const dataVersion = useTableDataVersion()
+    /** 取数失败弹 toast：同一表单同一句话 6 秒内只弹一次（切表单 / 数据版本变化会重复触发取数）。 */
+    const noteToastRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
+    const notifyFailure = (message: string): void => {
+        const key = `${viewId}|${message}`
+        const now = Date.now()
+        if (noteToastRef.current.key === key && now - noteToastRef.current.at < 6000) return
+        noteToastRef.current = { key, at: now }
+        toast(message, { kind: 'error' })
+    }
     useEffect(() => {
         let alive = true
         const fail = (error: unknown): void => {
@@ -260,10 +269,16 @@ export default function ReflectFormView({
                         setRows(result.rows)
                         setLoadNote("")
                     } else if (!result.deployed || result.error !== undefined) {
-                        setLoadNote(result.error ?? "该系统还没生成工具")
+                        const note = result.error ?? "该系统还没生成工具"
+                        setLoadNote(note)
+                        notifyFailure(note)
                     }
                 } catch (error) {
-                    if (alive) setLoadNote(error instanceof Error ? error.message : String(error))
+                    const note = error instanceof Error ? error.message : String(error)
+                    if (alive) {
+                        setLoadNote(note)
+                        notifyFailure(note)
+                    }
                     fail(error)
                 }
             })()

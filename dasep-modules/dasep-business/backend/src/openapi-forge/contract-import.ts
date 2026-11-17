@@ -2,7 +2,7 @@
  * 契约「上传 / 验证」后端支撑（设置 → 业务系统 → 系统接入 → 契约弹出框）。
  *
  * 与 openapi_write_contract 的区别：
- * - write_contract 是会话里 /openapi 技能六步流程的终点，产物在工作目录 draft.yaml；
+ * - write_contract 是会话里 /openapi 技能六步流程的终点，产物在工作目录 contract/draft.json；
  * - 这里是**用户从工作空间里挑一份已经生成的 OpenAPI**（或本地选文件）直接登记成契约，
  *   一次一份、可反复上传多份，每份单独占一个 draft 目录和一行关联记录。
  *
@@ -17,8 +17,8 @@
  *   且只认 .json/.yaml/.yml、单文件 ≤ 2MB —— 设置页是本地功能，不做任意文件读取。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { forgeRoot } from '@dasep-ai/storage'
 import { countOperations } from './compile.ts'
 import { forgeWorkspace } from './paths.ts'
@@ -30,10 +30,43 @@ const SPEC_EXT = /\.(json|ya?ml)$/i
 const SKIP_DIRS = new Set([
   'node_modules', '.git', '.svn', 'vendor', 'dist', 'build', 'target', 'out',
   'corpus', 'coverage', '.workbuddy', '.cache', 'test-results', 'artifacts', 'deployments',
+  // history = 旧版本留档、upload-* = 导入目录的副本：都不是「用户要选的契约主文件」
+  'history',
 ])
 /** 单文件上限（2MB）；扫描条数上限。 */
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_FILES = 200
+/**
+ * 只收「能当契约用」的文件：`draft.*`（技能产出的契约初稿）与用户自带规范文档。
+ * 编译中间物（`build.*`）和统计结果（`coverage*`）不进下拉 —— 它们不是契约，
+ * 选了只会被合法性检查挡下，纯属噪音（用户实报：下拉里全是没用的文件）。
+ */
+const NOT_CONTRACT = /^(build|coverage|pages|page-meta|corpus-summary|contract-manifest)\./i
+
+/**
+ * 跟着主文件一起导入的**关联文件**（用户只选 `contract/draft.json` 一处，
+ * 这些自动从源目录复制进导入目录，不需要他在下拉里再选一次）：
+ * - `contract-manifest.json`：风险分布 / 覆盖摘要（契约详情页直接读它）
+ * - `coverage.json` / `coverage-report.md`：覆盖报告（详情页展示）
+ * 源 manifest 由导入流程重写（version / origin / specHash 归导入口径），只继承内容字段。
+ */
+const COPY_ALONGS: readonly string[] = ['coverage.json', 'coverage-report.md']
+
+/** 读源目录的 contract-manifest.json（没有 / 坏了 → undefined，不编数据）。 */
+function readSourceManifest(sourceDir: string | undefined): Record<string, unknown> | undefined {
+  if (sourceDir === undefined || sourceDir === '') return undefined
+  for (const dir of [sourceDir, join(sourceDir, '..')]) {
+    const p = join(dir, 'contract-manifest.json')
+    if (!existsSync(p)) continue
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8')) as unknown
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+    } catch {
+      /* 坏 manifest 当没有 */
+    }
+  }
+  return undefined
+}
 /** 工作空间根目录（`/openapi` 技能的 draft 相对工作目录写，导入也落这里）。 */
 export function workspaceRoot(): string {
   return forgeWorkspace()
@@ -41,7 +74,7 @@ export function workspaceRoot(): string {
 
 /**
  * 允许读入的根目录（缺一不可）：
- * - 当前工作空间（**对话里用户选的那个**）：`openapi-forge/<systemId>/contract/draft.yaml` 等技能产物；
+ * - 当前工作空间（**对话里用户选的那个**）：`openapi-forge/<systemId>/contract/draft.json` 等技能产物；
  * - `~/.dasep/openapi-forge`：`contracts/<系统>/<模块>/<版本>.json` 已提交契约、配置等。
  * 工作空间由调用方显式给出（RPC 传会话 cwd），没有则退回配置 / 进程 cwd。
  */
@@ -58,8 +91,10 @@ export interface SpecFileDto {
   name: string
   size: number
   updatedAt: number
-  /** draft=契约草稿 / build=编译产物 / spec=其它命名含规范关键字的文件。 */
-  kind: 'draft' | 'build' | 'spec'
+  /** draft=契约草稿（技能产出，可直接导入）/ spec=其它命名含规范关键字的文件。 */
+  kind: 'draft' | 'spec'
+  /** 就是技能给的那份（`contract/draft.json`，唯一契约文件）：前端置顶并标「推荐导入」。 */
+  recommended: boolean
 }
 
 /** 校验结果（前端「验证」按钮直接渲染）。 */
@@ -118,18 +153,19 @@ function walk(dir: string, root: string, depth: number, out: SpecFileDto[]): voi
       continue
     }
     if (st.isDirectory()) {
-      if (!SKIP_DIRS.has(name) && !name.startsWith('.')) walk(full, root, depth + 1, out)
+      // `upload-*` 是导入时落下的副本目录（里面那份 draft.json 只是同一份契约的拷贝），
+      // 让它在下拉里再出现一次等于让用户选「选哪一份」，所以整目录跳过。
+      if (!SKIP_DIRS.has(name) && !name.startsWith('.') && !/^upload-/i.test(name)) walk(full, root, depth + 1, out)
       continue
     }
     if (!st.isFile() || !SPEC_EXT.test(name)) continue
     // ndjson / lock / 保险库 / 配置 / manifest 之类不是规范文档（secrets.json 尤其不能进下拉）
-    if (/ndjson|package-lock|tsconfig|manifest|secrets|config\.json/i.test(name)) continue
+    if (/ndjson|package-lock|tsconfig|manifest|secrets|config\.json|^source\./i.test(name)) continue
     if (st.size > MAX_BYTES || st.size === 0) continue
+    // 编译产物 / 统计文件不是契约，不进下拉（见 NOT_CONTRACT）
+    if (NOT_CONTRACT.test(name)) continue
     const lower = name.toLowerCase()
-    const kind: SpecFileDto['kind'] =
-      lower.startsWith('draft.') ? 'draft'
-        : lower.startsWith('build.') ? 'build'
-          : 'spec'
+    const kind: SpecFileDto['kind'] = lower.startsWith('draft.') ? 'draft' : 'spec'
     out.push({
       path: full,
       relPath: relative(root, full).split('\\').join('/'),
@@ -137,6 +173,8 @@ function walk(dir: string, root: string, depth: number, out: SpecFileDto[]): voi
       size: st.size,
       updatedAt: st.mtimeMs,
       kind,
+      /** `draft.json` 是技能给用户的「就是这份」（唯一契约文件），前端据此打推荐标记并置顶。 */
+      recommended: /^draft\.json$/i.test(name),
     })
   }
 }
@@ -178,7 +216,23 @@ export function listWorkspaceSpecs(workspace?: string): SpecFileDto[] {
     }
     return false
   })
-  return filtered.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_FILES)
+  // 推荐的那份（draft.json）永远在最前，其余按新到旧
+  const sorted = filtered.sort(
+    (a, b) => (b.recommended ? 1 : 0) - (a.recommended ? 1 : 0) || b.updatedAt - a.updatedAt,
+  )
+  // 同一目录里的 draft 只留一份（历史遗留的 draft.yaml 与新的 draft.json 并存时，
+  // 先排序再剔 → 保留 recommended 的 json，把老 yaml 挡在下拉之外）。
+  const kept: SpecFileDto[] = []
+  const draftDirs = new Set<string>()
+  for (const f of sorted) {
+    if (f.kind === 'draft') {
+      const dir = dirname(f.path)
+      if (draftDirs.has(dir)) continue
+      draftDirs.add(dir)
+    }
+    kept.push(f)
+  }
+  return kept.slice(0, MAX_FILES)
 }
 
 /** JSON 优先、失败再 YAML；两者都不成立返回 null。 */
@@ -306,11 +360,13 @@ export function validateOpenApiDoc(doc: unknown, format: 'json' | 'yaml' | 'unkn
 }
 
 /** 从「原文」或「工作空间文件路径」取一份文档并校验。 */
-export function validateSpecSource(input: { text?: string; path?: string }): SpecValidation & { spec: Record<string, unknown> | null } {
+export function validateSpecSource(input: { text?: string; path?: string; workspace?: string }): SpecValidation & { spec: Record<string, unknown> | null } {
   let text = input.text ?? ''
   let format: 'json' | 'yaml' | 'unknown' = 'unknown'
   if (text === '' && typeof input.path === 'string' && input.path !== '') {
-    const p = resolveWorkspaceSpecPath(input.path)
+    // 必须把会话工作空间透传下去，否则 allowedRoots() 退回配置/cwd，
+    // 导致工作空间内真实存在的文件被判「不在允许目录内」（contractImport 链路已带 ws，这里曾漏）。
+    const p = resolveWorkspaceSpecPath(input.path, input.workspace)
     text = readFileSync(p, 'utf8')
     format = /\.json$/i.test(p) ? 'json' : 'yaml'
   }
@@ -345,7 +401,12 @@ export function persistImportedSpec(args: {
   validation: SpecValidation
   sourceText?: string
   sourceName?: string
-}, root = workspaceRoot()): { draftPath: string; dir: string; specHash: string; endpoints: number } {
+  /**
+   * 源契约所在目录（用户在下拉里只选了主文件 `draft.json`，这里按目录把**关联文件**
+   * 一起带进来：contract-manifest.json / coverage.json / coverage-report.md）。
+   */
+  sourceDir?: string
+}, root = workspaceRoot()): { draftPath: string; dir: string; specHash: string; endpoints: number; bundled: string[] } {
   const segment = (args.moduleScope === '' ? 'default' : args.moduleScope)
     .replace(/[^A-Za-z0-9_-]/g, '_')
     .slice(0, 40)
@@ -361,6 +422,30 @@ export function persistImportedSpec(args: {
   if (typeof args.sourceText === 'string' && args.sourceText.trim() !== '') {
     writeFileSync(join(dir, `source.${ext}`), args.sourceText, 'utf8')
   }
+
+  // 关联文件一起导入：用户只选主文件，风险分布 / 覆盖报告不让他再选一次
+  const bundled: string[] = []
+  const sourceManifest = readSourceManifest(args.sourceDir)
+  const sourceDirs: string[] =
+    args.sourceDir !== undefined && args.sourceDir !== ''
+      ? [args.sourceDir, join(args.sourceDir, '..')]
+      : []
+  for (const name of COPY_ALONGS) {
+    let copied = false
+    for (const from of sourceDirs) {
+      const src = join(from, name)
+      if (!existsSync(src)) continue
+      try {
+        copyFileSync(src, join(dir, name))
+        bundled.push(name)
+        copied = true
+      } catch {
+        /* 复制失败不影响导入主文件 */
+      }
+      if (copied) break
+    }
+  }
+
   writeFileSync(
     join(dir, 'contract-manifest.json'),
     `${JSON.stringify({
@@ -371,6 +456,17 @@ export function persistImportedSpec(args: {
       sourceName: args.sourceName ?? '',
       specVersion: args.validation.specVersion,
       title: args.validation.title,
+      /** 源目录 manifest 里带来的风险分布 / 覆盖摘要（没有就空着，不编） */
+      ...(sourceManifest !== undefined
+        ? {
+            evidence: sourceManifest.evidence,
+            risk: sourceManifest.risk,
+            coverage: sourceManifest.coverage,
+            corpusHash: sourceManifest.corpusHash,
+            generatedAtSource: sourceManifest.generatedAt,
+          }
+        : {}),
+      bundledFiles: bundled,
     }, null, 2)}\n`,
     'utf8',
   )
@@ -379,5 +475,6 @@ export function persistImportedSpec(args: {
     dir,
     specHash: args.validation.specHash,
     endpoints: args.validation.endpoints,
+    bundled,
   }
 }

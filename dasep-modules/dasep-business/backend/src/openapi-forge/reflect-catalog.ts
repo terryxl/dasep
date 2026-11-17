@@ -133,9 +133,12 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
     for (const code of modulesOf(row)) modNames.set(code, code)
 
     const ownViews: ViewDescriptor[] = []
+    /** 已读过的正式契约文件：一个系统只有一份（合并后的最全），多行会指向同一路径 —— 只解析一次。 */
+    const seenFiles = new Set<string>()
     for (const c of contracts) {
       maxStamp = Math.max(maxStamp, c.updated_at)
       if (c.status !== 'committed') continue
+      if (c.committed_path !== '' && seenFiles.has(c.committed_path)) continue
       const doc = readCommittedSpec(c)
       if (doc === undefined) {
         log().warn('已提交契约读不到 spec 文件，跳过（重新提交一次即可修复）', {
@@ -146,6 +149,7 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
         })
         continue
       }
+      if (c.committed_path !== '') seenFiles.add(c.committed_path)
       let derived: ResourceSpec[]
       try {
         derived = deriveFromOpenApiDocument(doc as never, { serverId })

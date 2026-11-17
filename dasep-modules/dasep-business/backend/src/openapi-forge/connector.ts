@@ -150,30 +150,61 @@ function compileOps(spec: Record<string, unknown>, serverName: string): StoredOp
   return ops
 }
 
-// ── 读取契约原文（优先 build.json 的 spec，回退 contract/draft.json）─────────
-function readSpec(workspaceDir: string, systemId: string): { spec: Record<string, unknown>; baseUrl: string } | { error: string } {
+// ── 读取契约原文 ──────────────────────────────────────────────────────────────
+/**
+ * 读一份契约文件并取出裸 OpenAPI 文档。两种落盘形状都支持：
+ *   1. 已合并提交的正式文件：`{ systemId, version, specHash, committedAt, mergedVersions, spec }` 外壳；
+ *   2. 技能生成的草稿：裸 OpenAPI（`{ openapi, info, paths, ... }`）。
+ * 取不出 OpenAPI 文档一律返回 undefined（调用方按「找不到契约」处理，不猜）。
+ */
+function loadSpecFile(path: string): Record<string, unknown> | undefined {
+  if (!existsSync(path)) return undefined
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    const inner = parsed.spec
+    if (inner !== undefined && inner !== null && typeof inner === 'object' && 'openapi' in (inner as Record<string, unknown>)) {
+      return inner as Record<string, unknown>
+    }
+    if ('openapi' in parsed || 'swagger' in parsed) return parsed
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 定位契约原文：**显式 specPath 优先**（设置页导入后真正生效的那份
+ * `~/.dasep/openapi-forge/contracts/<系统>/contract.json` 或导入目录里的主文件），
+ * 其次才是工作空间里的 `build.json` / `contract/draft.json`。
+ */
+function readSpec(
+  workspaceDir: string,
+  systemId: string,
+  specPath?: string,
+): { spec: Record<string, unknown>; baseUrl: string } | { error: string } {
   const base = join(workspaceDir, 'openapi-forge', systemId)
   const buildPath = join(base, 'build.json')
   const draftJson = join(base, 'contract', 'draft.json')
+
+  const tried: string[] = []
   let spec: Record<string, unknown> | undefined
-  if (existsSync(buildPath)) {
-    try {
-      const b = JSON.parse(readFileSync(buildPath, 'utf8')) as { spec?: Record<string, unknown> }
-      spec = b.spec
-    } catch {
-      /* 损坏则尝试 draft.json */
-    }
+  if (specPath !== undefined && specPath !== '') {
+    tried.push(specPath)
+    spec = loadSpecFile(specPath)
   }
-  if (!spec && existsSync(draftJson)) {
-    try {
-      spec = JSON.parse(readFileSync(draftJson, 'utf8')) as Record<string, unknown>
-    } catch {
-      /* ignore */
-    }
+  if (!spec) {
+    tried.push(buildPath)
+    const fromBuild = loadSpecFile(buildPath)
+    // build.json 的外壳是 `{ spec: {...} }`，loadSpecFile 已按外壳/裸文档两种形状兼容
+    spec = fromBuild
+  }
+  if (!spec) {
+    tried.push(draftJson)
+    spec = loadSpecFile(draftJson)
   }
   if (!spec) {
     return {
-      error: `找不到契约：请先运行 openapi_build_spec（或 openapi_write_contract）。期望路径 ${buildPath} 或 ${draftJson}`,
+      error: `找不到可用契约：请先在设置·业务系统里导入契约（导入后落在 ~/.dasep/openapi-forge/contracts/<系统>/contract.json），或先运行 openapi_build_spec / openapi_write_contract。已尝试：${tried.join('、')}`,
     }
   }
   const servers = (spec.servers as Array<{ url?: string }> | undefined) ?? []
@@ -236,11 +267,13 @@ export interface DeployLocalArgs {
   baseUrlOverride?: string
   credential?: Record<string, unknown>
   workspaceDir?: string
+  /** 显式契约文件（设置页导入/提交后真正生效的那份）；给了就优先读它。 */
+  specPath?: string
 }
 
 /** 部署一个本地连接器：契约 → ops → 落部署清单 + 注册 op 工具 + 落业务系统行。 */
 export async function deployLocalConnector(args: DeployLocalArgs): Promise<{ ok: boolean; serverName?: string; toolCount?: number; baseUrl?: string; error?: string }> {
-  const read = readSpec(args.workspaceDir ?? forgeWorkspace(), args.systemId)
+  const read = readSpec(args.workspaceDir ?? forgeWorkspace(), args.systemId, args.specPath)
   if ('error' in read) return { ok: false, error: read.error }
 
   const serverName = toServerName(args.systemId)

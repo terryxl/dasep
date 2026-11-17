@@ -12,7 +12,7 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  max-width: min(92vw, 520px);
+  max-width: min(92vw, 600px);
   pointer-events: none; // 空白区不挡交互；提示条本身再单独开启
 }
 

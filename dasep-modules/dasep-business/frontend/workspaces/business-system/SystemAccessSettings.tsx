@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { createDshRpc, getWorkspaceHost } from "@dasep-ai/common";
-import { ConfirmDialog, ICONS, Overlay, settingsStyles } from "@dasep-ai/component";
+import { ConfirmDialog, ICONS, Overlay, settingsStyles, toast } from "@dasep-ai/component";
 import styles from "./business-system.module.scss";
 
 /**
@@ -80,7 +80,10 @@ interface SpecFileDto {
   name: string;
   size: number;
   updatedAt: number;
-  kind: "draft" | "build" | "spec";
+  /** draft=契约草稿（技能产出）/ spec=其它命名含规范关键字的文件。 */
+  kind: "draft" | "spec";
+  /** 就是技能产出的那份（`contract/draft.yaml`）：置顶 + 标「推荐导入」。 */
+  recommended?: boolean;
 }
 
 /** OpenAPI 合法性校验结果（与 backend SpecValidation 同形状）。 */
@@ -284,9 +287,27 @@ export default function SystemAccessSettings() {
   /** 一键生成工具：契约 → op 工具注册 + 凭据复制到连接器 ref + 系统行绑定实例。 */
   const deployTools = async (systemId: string) => {
     setDeployingId(systemId);
-    const ok = await call(RPC.connDeploy, { systemId });
-    setDeployingId(null);
-    if (ok) load();
+    try {
+      // 注意：后端「生成失败」是**正常返回** `{ ok:false, error }`，不是抛异常 ——
+      // 早前这里只看 RPC 是否 throws，于是失败时静默刷新、按钮像点了没反应。
+      const res = await createDshRpc().call<{
+        ok?: boolean;
+        serverName?: string;
+        toolCount?: number;
+        baseUrl?: string;
+        error?: string;
+      }>(RPC.connDeploy, { args: { systemId } });
+      if (res !== undefined && res !== null && res.ok === false) {
+        toast(res.error !== undefined && res.error !== "" ? res.error : "生成工具失败（后端未给出原因）", { kind: "error" });
+        return;
+      }
+      setError("");
+      load();
+    } catch (e: unknown) {
+      toast(String((e as Error)?.message ?? e), { kind: "error" });
+    } finally {
+      setDeployingId(null);
+    }
   };
 
   const removeTools = async (serverName: string) => {
@@ -748,8 +769,8 @@ export default function SystemAccessSettings() {
           <div className={`${styles.modal} ${styles.modalContracts}`}>
             <ModalHead title={`契约 · ${ctView.system.name}`} onClose={() => setCtView(null)} />
             <div className={styles.modalDesc}>
-              一个系统可挂多份契约（不同模块 / 版本）。上传后点「验证」检查 OpenAPI 合法性，通过再导入；
-              「提交」把契约固化到 ~/.dasep/openapi-forge/contracts/&lt;系统&gt;/&lt;模块&gt;/&lt;版本&gt;.json。
+              一个系统可多次导入（可执行多次技能）。上传后点「验证」检查 OpenAPI 合法性，通过再导入；
+              「提交」把契约合并进 ~/.dasep/openapi-forge/contracts/&lt;系统&gt;/contract.json —— 全系统只有这一份最全的，旧版本归档在 history/。
             </div>
             <div className={styles.modalBody}>
               {ctView.loading && <div className={styles.emptyBox}>正在读取契约清单…</div>}
@@ -821,7 +842,12 @@ export default function SystemAccessSettings() {
               <div className={styles.upBox}>
                 <div className={styles.upTitle}>
                   <span className={styles.upTitleText}>上传契约</span>
-                  <span className={styles.upHint}>选工作空间里生成的 openapi，或本地文件；可连续上传多份</span>
+                  <span className={styles.upHint}>
+                    契约按整份导入：只选技能生成的主文件
+                    <code> openapi-forge/&lt;系统&gt;/contract/draft.json</code>
+                    （下拉里标「推荐导入」的那一份），风险清单与覆盖报告会自动一起带进来，不用再选；
+                    也可选本地文件，可连续上传多份
+                  </span>
                 </div>
                 <div className={styles.upRow}>
                   <select
@@ -831,10 +857,17 @@ export default function SystemAccessSettings() {
                     onChange={(e) => pickWorkspaceFile(e.target.value)}
                     aria-label="工作空间 OpenAPI 文件"
                   >
-                    <option value="">— 选择工作空间里的 openapi 文件 —</option>
+                    <option value="">— 选择工作空间里的 OpenAPI 契约文件 —</option>
                     {specFiles.map((f) => (
                       <option key={f.path} value={f.path}>
-                        {f.relPath}（{f.kind === "draft" ? "草稿" : f.kind === "build" ? "编译产物" : "规范"} · {Math.ceil(f.size / 1024)} KB）
+                        {f.recommended === true ? "★ " : ""}
+                        {f.relPath}（
+                        {f.recommended === true
+                          ? "契约草稿 · 推荐导入"
+                          : f.kind === "draft"
+                            ? "契约草稿"
+                            : "规范文件"}
+                        · {Math.ceil(f.size / 1024)} KB）
                       </option>
                     ))}
                   </select>

@@ -7,10 +7,9 @@
  * 产物目录（工作区内，不出工作区）：
  *   openapi-forge/<systemId>/
  *     build.json                     编译+清洗后的 spec（工具之间传递用，不对外）
- *     contract/draft.yaml            当前草稿
- *     contract/draft.json            草稿的 JSON 版（裸 spec，供本地连接器 readSpec 回退读取）
+ *     contract/draft.json            ★ 唯一契约文件（裸 spec 对象）：连接器 / 设置页导入 / commit 共用
  *     contract/contract-manifest.json 指纹 + 风险分布 + 覆盖摘要
- *     contract/history/<ts>.yaml     每一版留档（重录 diff 的基准）
+ *     contract/history/<ts>.json     每一版留档（重录 diff 的基准）
  *     corpus/                        录制语料（evidence=har 时）
  *     coverage.json / coverage-report.md
  *
@@ -175,7 +174,8 @@ export async function writeDraft(input: WriteDraftInput): Promise<{
   ok: boolean
   manifest?: ContractManifest
   dir?: string
-  yaml?: string
+  /** 写出去的 draft 原文（JSON 文本），调用方展示/回传用。 */
+  draftText?: string
   error?: string
 }> {
   try {
@@ -188,24 +188,23 @@ export async function writeDraft(input: WriteDraftInput): Promise<{
     const dir = contractDir(input.systemId, input.exec)
     mkdirSync(join(dir, 'history'), { recursive: true })
 
-    const yaml = toYaml(input.spec)
-    const draftPath = join(dir, 'draft.yaml')
+    // ★ 单一真源：只写 `contract/draft.json`（裸 spec 对象）。
+    //   技能交付、本地连接器 readSpec、设置页导入、commit 全读这一份 —— 用户口径
+    //   「全域数映连接器应该全部共用一份」，不再并存 draft.yaml / draft.json 双胞胎。
+    const draftPath = join(dir, 'draft.json')
 
     // 归档上一版（存在才归档，避免写空文件）
     if (existsSync(draftPath)) {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      copyFileSync(draftPath, join(dir, 'history', `${stamp}.yaml`))
+      copyFileSync(draftPath, join(dir, 'history', `${stamp}.json`))
     }
 
-    writeFileSync(draftPath, yaml, 'utf8')
+    const draftText = `${JSON.stringify(input.spec, null, 2)}\n`
+    writeFileSync(draftPath, draftText, 'utf8')
 
-    // 额外写一份 draft.json（裸 spec，parse 友好），供本地连接器 readSpec 稳健回退读取
-    // —— build.json 用 {spec:...} 包裹，draft.json 直接是 spec 对象，与 readSpec 期望一致
-    try {
-      writeFileSync(join(dir, 'draft.json'), JSON.stringify(input.spec, null, 2), 'utf8')
-    } catch {
-      // draft.json 失败不致命：MCP server 子进程仍可优先读 build.json
-    }
+    // specHash 仍对「块状 YAML 序列化」求：toYaml 会排 key + 统一换行，比 JSON 的
+    // 键序更稳，历史指纹不会因为这次改格式而漂移（toYaml 只用于求指纹，不落盘）。
+    const yaml = toYaml(input.spec)
 
     const manifest: ContractManifest = {
       systemId: input.systemId,
@@ -229,7 +228,7 @@ export async function writeDraft(input: WriteDraftInput): Promise<{
       // 版本记录失败不影响契约本身
     }
 
-    return { ok: true, manifest, dir, yaml }
+    return { ok: true, manifest, dir, draftText }
   } catch (err) {
     return { ok: false, error: `落盘失败：${err instanceof Error ? err.message : String(err)}` }
   }

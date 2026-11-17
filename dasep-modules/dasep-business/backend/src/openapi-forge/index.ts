@@ -420,7 +420,7 @@ const coverageTool: ForgeToolDefinition = {
 const writeContractTool: ForgeToolDefinition = {
   name: 'openapi_write_contract',
   description:
-    '把编译后的契约写成 draft.yaml 与 contract-manifest.json（含 specHash、corpusHash、风险分布、覆盖摘要）。只写 draft，approve 必须由人工完成。写盘成功后自动把这份 draft 登记到业务系统表（dasep_business_system_openapi，status=draft），系统接入页即可看到「所属系统 + 模块 + 状态」。',
+    '把编译后的契约写成 contract/draft.json 与 contract-manifest.json（含 specHash、corpusHash、风险分布、覆盖摘要）。只写 draft，approve 必须由人工完成。draft.json 是**唯一**契约文件：连接器、设置页导入、commit 都读它，不再另写 YAML。写盘成功后自动把这份 draft 登记到业务系统表（dasep_business_system_openapi，status=draft），系统接入页即可看到「所属系统 + 模块 + 状态」。',
   parameters: {
     type: 'object',
     properties: {
@@ -512,7 +512,7 @@ const writeContractTool: ForgeToolDefinition = {
             systemId,
             moduleScope,
             version: result.manifest.version,
-            draftPath: result.dir !== undefined ? join(result.dir, 'draft.yaml') : '',
+            draftPath: result.dir !== undefined ? join(result.dir, 'draft.json') : '',
             specHash: result.manifest.specHash,
             endpoints: countOperations(build.spec),
             coverageRatio: coverage?.ratio ?? 0,

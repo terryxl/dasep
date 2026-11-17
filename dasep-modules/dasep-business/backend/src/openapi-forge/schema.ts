@@ -330,6 +330,33 @@ export class BusinessSystemStore {
     )
   }
 
+  /**
+   * 把一个系统所有**已提交**契约行统一指向「系统的唯一正式契约文件」
+   * （contracts/<system>/contract.json，多次导入合并后的最全一份）。
+   *
+   * 只动 status='committed'：approved 是人工认可过的某个具体版本，路径保持不动
+   * （它的版本文件也不会被合并流程清掉）。
+   * @returns 被改指向的行数
+   */
+  async repointCommittedOpenApi(systemId: string, committedPath: string): Promise<number> {
+    const rows = await this.db.query<BusinessSystemOpenApiRow>(
+      "SELECT * FROM dasep_business_system_openapi WHERE system_id = ? AND status = 'committed'",
+      [systemId],
+    )
+    let changed = 0
+    for (const row of rows) {
+      if (row.committed_path === committedPath) continue
+      await this.db.exec(
+        `UPDATE dasep_business_system_openapi SET
+           committed_path = ?, updated_at = strftime('%s','now') * 1000
+         WHERE id = ?`,
+        [committedPath, row.id],
+      )
+      changed += 1
+    }
+    return changed
+  }
+
   /** 删除一条契约关联记录（不动工作目录与已提交文件——文件归文件，关联归关联）。 */
   async removeOpenApi(id: number): Promise<void> {
     await this.db.exec('DELETE FROM dasep_business_system_openapi WHERE id = ?', [id])

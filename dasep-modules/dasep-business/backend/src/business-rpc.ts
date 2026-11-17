@@ -31,12 +31,13 @@
  *   支持 `systemId` 过滤）。本地模式不会产生新单，历史单仍可查。
  */
 import { getApprovalCenter, resolveDeploymentMode, type ModuleRpcMethods } from '@dasep-ai/core'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { TableQueryError, queryTable } from './table-query.ts'
 import {
   deleteForgeCredential,
-  forgeCommittedFile,
+  forgeSystemContractFile,
+  forgeSystemContractHistoryDir,
   getForgeCredential,
   readForgeConfig,
   setForgeCredential,
@@ -49,6 +50,8 @@ import {
   removeLocalConnector,
 } from './openapi-forge/connector.ts'
 import { buildReflectCatalog, queryReflectView } from './openapi-forge/reflect-catalog.ts'
+import { hashContent } from './openapi-forge/contract.ts'
+import { mergeOpenApiSpec } from './openapi-forge/merge-spec.ts'
 import {
   listWorkspaceSpecs,
   persistImportedSpec,
@@ -271,6 +274,38 @@ function resolveDraftPath(p: string): string {
   return isAbsolute(p) ? p : join(process.cwd(), p)
 }
 
+/** 合并后的正式契约指纹：对规范化 JSON 文本求 hash（与 write_contract 的 specHash 同源算法）。 */
+function specHashOf(spec: Record<string, unknown>): string {
+  return hashContent(`${JSON.stringify(spec, null, 2)}\n`)
+}
+
+/** history 目录里选一个不冲突的落点（同名加 -2 / -3 …，不覆盖已有归档）。 */
+function uniqueArchivePath(dir: string, fileName: string): string {
+  const dot = fileName.lastIndexOf('.')
+  const stem = dot > 0 ? fileName.slice(0, dot) : fileName
+  const ext = dot > 0 ? fileName.slice(dot) : ''
+  let candidate = join(dir, fileName)
+  let n = 2
+  while (existsSync(candidate)) {
+    candidate = join(dir, `${stem}-${n}${ext}`)
+    n += 1
+  }
+  return candidate
+}
+
+/** 读已有正式契约里的 mergedVersions（坏文件 / 没有 → 空数组）。 */
+function readMergedVersions(canonicalPath: string): string[] {
+  if (!existsSync(canonicalPath)) return []
+  try {
+    const parsed = JSON.parse(readFileSync(canonicalPath, 'utf8')) as { mergedVersions?: unknown }
+    return Array.isArray(parsed.mergedVersions)
+      ? parsed.mergedVersions.filter((v): v is string => typeof v === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
 interface ContractManifestLike {
   version?: string
   specHash?: string
@@ -448,8 +483,9 @@ export function businessChannelMethods(): ModuleRpcMethods {
       return { contracts: rows.map(contractDto) }
     },
 
-    // draft → committed：读 draft 目录的 manifest 定版，把裸 spec JSON 写进
-    // ~/.dasep/openapi-forge/contracts/<system>/<module>/<version>.json，行状态固化。
+    // draft → committed：读 draft 目录的 manifest 定版，**合并**进系统的唯一正式契约
+    // ~/.dasep/openapi-forge/contracts/<system>/contract.json（多次导入 = 一份最全的），
+    // 本次导入的原始版本归档到 contracts/<system>/history/<version>.json。
     'business/contractCommit': async (args) => {
       const a = (args ?? {}) as Record<string, unknown>
       const contractId = typeof a.contractId === 'number' ? a.contractId : Number.NaN
@@ -468,26 +504,80 @@ export function businessChannelMethods(): ModuleRpcMethods {
       if (!existsSync(draftJsonPath)) {
         throw new Error(`找不到 draft.json（${draftJsonPath}）：请先重跑 openapi_write_contract 再提交`)
       }
-      let spec: unknown
+      let incoming: unknown
       try {
-        spec = JSON.parse(readFileSync(draftJsonPath, 'utf8'))
+        incoming = JSON.parse(readFileSync(draftJsonPath, 'utf8'))
       } catch (err) {
         throw new Error(`draft.json 损坏：${err instanceof Error ? err.message : String(err)}`)
       }
+      if (incoming === null || typeof incoming !== 'object' || Array.isArray(incoming)) {
+        throw new Error('draft.json 不是 OpenAPI 对象（{openapi, info, paths, …}）')
+      }
+      const incomingSpec = incoming as Record<string, unknown>
 
-      const committedPath = forgeCommittedFile(row.system_id, safeSegment(row.module_scope), safeSegment(version))
-      mkdirSync(dirname(committedPath), { recursive: true })
+      const canonicalPath = forgeSystemContractFile(row.system_id)
+      const historyDir = forgeSystemContractHistoryDir(row.system_id)
+      mkdirSync(historyDir, { recursive: true })
+
+      // 已有正式契约 → 与本次导入合并（读坏了就当没有，坏文件会被下面归档进 history 不覆盖丢失）
+      let baseSpec: Record<string, unknown> | undefined
+      if (existsSync(canonicalPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(canonicalPath, 'utf8')) as { spec?: Record<string, unknown> }
+          const doc = parsed.spec !== undefined && parsed.spec !== null ? parsed.spec : (parsed as Record<string, unknown>)
+          if (doc !== null && typeof doc === 'object' && !Array.isArray(doc)) baseSpec = doc
+        } catch {
+          baseSpec = undefined
+        }
+      }
+      const merged = mergeOpenApiSpec(baseSpec, incomingSpec)
+      const mergedHash = specHashOf(merged.spec)
+
+      // 本次导入的原始版本留档（同名不覆盖：加序号），同时把顶层旧版本文件收进 history
+      const archivePath = uniqueArchivePath(historyDir, `v-${safeSegment(version)}.json`)
+      writeFileSync(archivePath, `${JSON.stringify(incomingSpec, null, 2)}\n`, 'utf8')
+      const keptPaths = new Set<string>([canonicalPath])
+      const sysRows = await store.listOpenApi(row.system_id)
+      for (const r of sysRows) {
+        if (r.status === 'approved' && r.committed_path !== '') keptPaths.add(r.committed_path)
+      }
+      for (const f of readdirSync(dirname(canonicalPath))) {
+        const full = join(dirname(canonicalPath), f)
+        if (!f.endsWith('.json') || full === canonicalPath) continue
+        if (keptPaths.has(full)) continue
+        try {
+          renameSync(full, uniqueArchivePath(historyDir, f))
+        } catch {
+          /* 归档失败不阻塞提交：文件留在原地即可 */
+        }
+      }
+
+      const mergedVersions = readMergedVersions(canonicalPath)
+      if (!mergedVersions.includes(version)) mergedVersions.push(version)
       const committed = {
         systemId: row.system_id,
-        moduleScope: row.module_scope,
         version,
-        specHash,
+        specHash: mergedHash,
         committedAt: new Date().toISOString(),
-        spec,
+        /** 这份正式契约由哪些版本合并而来（审计用；文件本身只有一份）。 */
+        mergedVersions,
+        spec: merged.spec,
       }
-      writeFileSync(committedPath, `${JSON.stringify(committed, null, 2)}\n`, 'utf8')
-      await store.commitOpenApi(row.id, { version, committedPath, specHash })
-      return { ok: true as const, committedPath, version, specHash }
+      writeFileSync(canonicalPath, `${JSON.stringify(committed, null, 2)}\n`, 'utf8')
+      await store.commitOpenApi(row.id, { version, committedPath: canonicalPath, specHash: mergedHash })
+      const repointed = await store.repointCommittedOpenApi(row.system_id, canonicalPath)
+      return {
+        ok: true as const,
+        committedPath: canonicalPath,
+        version,
+        specHash: mergedHash,
+        merged: {
+          ...merged.stats,
+          mergedVersions,
+          repointedContracts: repointed,
+          archivePath,
+        },
+      }
     },
 
     // 契约详情：manifest（风险分布 / 生成时间）+ 覆盖报告原文（有才有，没有如实说明）
@@ -500,22 +590,26 @@ export function businessChannelMethods(): ModuleRpcMethods {
 
       const draftDir = dirname(resolveDraftPath(row.draft_path))
       const manifest = readManifest(draftDir)
-      // 覆盖报告在 openapi-forge/<systemId>/（draft 目录的上一级）
-      const baseDir = dirname(draftDir)
+      // 覆盖报告：导入目录里带着副本（<upload-*>/coverage-report.md）先用它；
+      // 技能原始产物在 openapi-forge/<systemId>/（draft 目录的上两级）里，其次再找。
+      const reportCandidates = [draftDir, dirname(draftDir), join(dirname(draftDir), '..')]
       let coverageReport: string | undefined
       let coverageReportPath: string | undefined
-      const reportPath = join(baseDir, 'coverage-report.md')
-      if (existsSync(reportPath)) {
-        try {
-          coverageReport = readFileSync(reportPath, 'utf8')
-          coverageReportPath = reportPath
-        } catch {
-          /* 读失败 = 没有报告 */
+      let covPath = ''
+      for (const baseDir of reportCandidates) {
+        const reportPath = join(baseDir, 'coverage-report.md')
+        if (coverageReport === undefined && existsSync(reportPath)) {
+          try {
+            coverageReport = readFileSync(reportPath, 'utf8')
+            coverageReportPath = reportPath
+          } catch {
+            /* 读失败 = 没有报告 */
+          }
         }
+        if (covPath === '' && existsSync(join(baseDir, 'coverage.json'))) covPath = join(baseDir, 'coverage.json')
       }
       let coverageJson: { ratio?: number; gaps?: unknown[] } | undefined
-      const covPath = join(baseDir, 'coverage.json')
-      if (existsSync(covPath)) {
+      if (covPath !== '') {
         try {
           coverageJson = JSON.parse(readFileSync(covPath, 'utf8')) as { ratio?: number; gaps?: unknown[] }
         } catch {
@@ -574,10 +668,12 @@ export function businessChannelMethods(): ModuleRpcMethods {
       if ((await store.getSystem(systemId)) === null) throw new Error(`业务系统不存在: ${systemId}`)
       const path = typeof a.path === 'string' ? a.path.trim() : ''
       let text = typeof a.text === 'string' ? a.text : ''
+      let resolvedPath = ''
       if (text.trim() === '' && path === '') throw new Error('没有可导入的内容：请选择工作空间文件或本地文件')
       if (text.trim() === '' && path !== '') {
         const ws = typeof a.workspaceDir === 'string' ? a.workspaceDir.trim() : ''
-        text = readFileSync(resolveWorkspaceSpecPath(path, ws), 'utf8')
+        resolvedPath = resolveWorkspaceSpecPath(path, ws)
+        text = readFileSync(resolvedPath, 'utf8')
       }
       const checked = validateSpecSource({ text })
       if (!checked.ok || checked.spec === null) {
@@ -588,6 +684,8 @@ export function businessChannelMethods(): ModuleRpcMethods {
         ? a.version.trim()
         : `v${Date.now().toString(36)}`
       const sourceName = typeof a.sourceName === 'string' ? a.sourceName : path !== '' ? basename(path) : 'pasted'
+      // 只选主文件即可：关联文件（manifest / 覆盖报告）按源目录自动一起导入
+      const sourceDir = resolvedPath !== '' ? dirname(resolvedPath) : undefined
       const saved = persistImportedSpec({
         systemId,
         moduleScope,
@@ -596,6 +694,7 @@ export function businessChannelMethods(): ModuleRpcMethods {
         validation: checked,
         sourceText: text,
         sourceName,
+        ...(sourceDir !== undefined ? { sourceDir } : {}),
       })
       await store.addOpenApi({
         systemId,
@@ -614,6 +713,8 @@ export function businessChannelMethods(): ModuleRpcMethods {
         draftPath: saved.draftPath,
         specHash: saved.specHash,
         endpoints: saved.endpoints,
+        /** 随主文件一起导进来的关联文件名（前端如实提示，不用用户再选） */
+        bundled: saved.bundled,
       }
     },
 
@@ -629,14 +730,34 @@ export function businessChannelMethods(): ModuleRpcMethods {
       const row = await store.getSystem(systemId)
       if (row === null) throw new Error(`业务系统不存在: ${systemId}`)
       const cred = getForgeCredential(credentialRefOf(row))
+      // 契约来源：只认「设置·业务系统里导入/提交后真正生效」的那些文件 ——
+      // committed 行 → 任意行的 committed_path → draft_path → contracts/<系统>/contract.json。
+      // 不再依赖工作空间目录名和 systemId 同名（技能产物目录是按 origin 起的名字，如 localhost-3000）。
+      const ctRows = await store.listOpenApi(systemId)
+      const candidates: string[] = []
+      for (const r of ctRows) {
+        if (r.status === 'committed' && r.committed_path !== '') candidates.push(r.committed_path)
+      }
+      for (const r of ctRows) {
+        if (r.committed_path !== '') candidates.push(r.committed_path)
+      }
+      for (const r of ctRows) {
+        if (r.draft_path !== '') candidates.push(r.draft_path)
+      }
+      candidates.push(forgeSystemContractFile(systemId))
+      const specPath = candidates.find((p) => existsSync(p))
+      // baseUrl：显式 override → 系统行登记的地址 → 契约 servers[0].url（连接器内部再兜）。
+      const baseUrl =
+        typeof a.baseUrlOverride === 'string' && a.baseUrlOverride.trim() !== ''
+          ? a.baseUrlOverride.trim()
+          : row.base_url.trim()
       const result = await deployLocalConnector({
         systemId,
         name: row.name,
         credential:
           cred !== null && Object.keys(cred).length > 0 ? (cred as Record<string, unknown>) : undefined,
-        ...(typeof a.baseUrlOverride === 'string' && a.baseUrlOverride.trim() !== ''
-          ? { baseUrlOverride: a.baseUrlOverride.trim() }
-          : {}),
+        ...(specPath !== undefined ? { specPath } : {}),
+        ...(baseUrl !== '' ? { baseUrlOverride: baseUrl } : {}),
       })
       return result
     },
