@@ -356,11 +356,25 @@ NAV_ITEMS_JS = r"""(selector) => {
   const seen = new Set();
   const out = [];
   let i = 0;
+  // 菜单路径：向上找几层「短文字、孩子不多」的祖先，拼出 基础数据 / 工厂建模 这种层级
+  const trailOf = (el) => {
+    const out = [];
+    let p = el.parentElement;
+    for (let n = 0; n < 5 && p; n += 1, p = p.parentElement) {
+      const kids = p.children ? p.children.length : 0;
+      if (kids === 0 || kids > 8) continue;
+      const t = labelOf(p);
+      if (t) out.unshift(t);
+      if (out.length >= 3) break;
+    }
+    return out;
+  };
   for (const c of candidates) {
     if (seen.has(c.text)) continue;
     seen.add(c.text);
     c.el.setAttribute('data-of-nav', String(i));
-    out.push({ i: i, text: c.text });
+    const anchor = c.el.closest ? c.el.closest('a') : null;
+    out.push({ i: i, text: c.text, href: (anchor && anchor.href) || '', trail: trailOf(c.el) });
     i += 1;
     if (i >= 120) break;
   }
@@ -779,6 +793,21 @@ async def _crawl_menus(page: Any, budget: int, origin: str, nav_selector: str = 
                 continue
             visited += 1
             await _harvest(page, attempts=2)
+            # 菜单名 → 落地页：这是「左树/视图标题用原始菜单名」的唯一证据源。
+            # 存疑的不写：点了没跳走（还在同一 URL）也记，因为两级菜单点父级只展开子级，
+            # 后面子级点击会给出真正的落地页；按 (text, url) 去重即可。
+            try:
+                S.append("menu.ndjson", {
+                    "ts": int(time.time() * 1000),
+                    "text": text,
+                    "trail": it.get("trail") or [],
+                    "href": it.get("href") or "",
+                    "url": page.url or "",
+                    "page": _norm_url(page.url or ""),
+                })
+                S.counts["menus"] = int(S.counts.get("menus", 0)) + 1
+            except Exception:
+                pass
             S.emit("crawl")
         if stale:
             continue

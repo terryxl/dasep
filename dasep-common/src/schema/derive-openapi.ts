@@ -398,6 +398,21 @@ interface Entry {
     pathItem: OpenApiPathItem
 }
 
+/**
+ * 「POST 但语义是查询」的一类 —— 国内业务系统很常见
+ * （`POST /api/archive/station/getlistbypage`、`POST /.../query`）。
+ *
+ * ★ 2026-11-17 修：以前 POST 一律当 `create`，于是分页查询那张表单只有「新增」能力、
+ *   没有 `list`，左树里点进去报「没有可用的查询接口」。这里只提供**判断**，
+ *   真正的能力改判在 `reflect-catalog`（若直接在这里改判，响应体为空的分页接口
+ *   会因为「列表没字段」被整条丢掉，左树里连这一项都没了）。
+ */
+export function isQueryPost(path: string): boolean {
+    const last = path.toLowerCase().split('/').filter((s) => s !== '').pop() ?? ''
+    if (/(add|create|update|save|edit|modify|submit|remove|delete|import|export)/.test(last)) return false
+    return /(getlist|list|listbypage|bypage|page|query|search|tree|find|detail)/.test(last)
+}
+
 /** 一个路径族编译成一个 `ResourceSpec`。 */
 function compileFamily(
     family: string,

@@ -212,6 +212,9 @@ export default function ReflectFormView({
      * ★ `spec` 取自目录的 `specOfViewId(viewId)` —— **本组件不碰 openapi、也不自己调编译器**：
      * 契约是「云端 / 连接器侧」给的数据（§6.9.3），页面只负责把它和授权合起来。
      * 全部纯函数、零 IO，结果只随 viewId / 授权变。
+     *
+     * 列顺序 / 列名改在「设置 · 业务系统 · 显示设置」里调（写回契约），
+     * 本页每次都吃目录里的最新口径（`ReflectPage` 挂载时重拉目录）。
      */
     const compiled = useMemo(() => {
         const spec = specOfViewId(viewId)

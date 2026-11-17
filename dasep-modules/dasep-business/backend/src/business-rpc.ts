@@ -50,6 +50,7 @@ import {
   removeLocalConnector,
 } from './openapi-forge/connector.ts'
 import { buildReflectCatalog, queryReflectView } from './openapi-forge/reflect-catalog.ts'
+import { readViewLayout, saveViewLayout, systemIdOfView } from './openapi-forge/view-layout.ts'
 import { hashContent } from './openapi-forge/contract.ts'
 import { mergeOpenApiSpec } from './openapi-forge/merge-spec.ts'
 import {
@@ -92,6 +93,8 @@ export const BUSINESS_METHODS = {
   connectorRemove: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/connectorRemove`,
   reflectCatalog: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectCatalog`,
   reflectQuery: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectQuery`,
+  viewLayoutGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutGet`,
+  viewLayoutSave: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutSave`,
   forgeConfigGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigGet`,
   forgeConfigSet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigSet`,
   deployment: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/deployment`,
@@ -502,7 +505,7 @@ export function businessChannelMethods(): ModuleRpcMethods {
 
       const draftJsonPath = join(draftDir, 'draft.json')
       if (!existsSync(draftJsonPath)) {
-        throw new Error(`找不到 draft.json（${draftJsonPath}）：请先重跑 openapi_write_contract 再提交`)
+        throw new Error(`找不到契约草稿（${draftJsonPath}）：请先在「设置 → 业务系统 → 系统接入 → 契约」里重新导入契约，再提交`)
       }
       let incoming: unknown
       try {
@@ -746,18 +749,20 @@ export function businessChannelMethods(): ModuleRpcMethods {
       }
       candidates.push(forgeSystemContractFile(systemId))
       const specPath = candidates.find((p) => existsSync(p))
-      // baseUrl：显式 override → 系统行登记的地址 → 契约 servers[0].url（连接器内部再兜）。
-      const baseUrl =
-        typeof a.baseUrlOverride === 'string' && a.baseUrlOverride.trim() !== ''
-          ? a.baseUrlOverride.trim()
-          : row.base_url.trim()
+      // baseUrl：显式 override → 契约 op 的 API origin（连接器内部按此优先级算）→ 系统地址兜底。
+      // ★ 2026-11-17：行里的 base_url 是**系统地址**（用户浏览的站点，录制/认系统用），
+      //   不再当作 API 地址强塞给连接器 —— 否则站点 3000 / 接口 7011 的系统会被打到 404。
+      const explicitBaseUrl =
+        typeof a.baseUrlOverride === 'string' ? a.baseUrlOverride.trim() : ''
+      const systemBaseUrl = explicitBaseUrl !== '' ? explicitBaseUrl : row.base_url.trim()
       const result = await deployLocalConnector({
         systemId,
         name: row.name,
         credential:
           cred !== null && Object.keys(cred).length > 0 ? (cred as Record<string, unknown>) : undefined,
         ...(specPath !== undefined ? { specPath } : {}),
-        ...(baseUrl !== '' ? { baseUrlOverride: baseUrl } : {}),
+        ...(explicitBaseUrl !== '' ? { baseUrlOverride: explicitBaseUrl } : {}),
+        ...(systemBaseUrl !== '' ? { systemBaseUrl } : {}),
       })
       return result
     },
@@ -788,6 +793,45 @@ export function businessChannelMethods(): ModuleRpcMethods {
         ...(typeof a.page === 'number' ? { page: a.page } : {}),
         ...(typeof a.size === 'number' ? { size: a.size } : {}),
         ...(typeof a.search === 'string' ? { search: a.search } : {}),
+      })
+    },
+
+    // 显示设置（列表列顺序 / 列名）：读当前口径 + 可加入的字段
+    // 真源是契约里的 x-i18n.display / fields，不是另存一份 UI 配置 —— 保存后 op 工具与导出同口径。
+    'business/viewLayoutGet': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const viewId = typeof a.viewId === 'string' ? a.viewId : ''
+      if (viewId === '') throw new Error('缺少视图 id')
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      const store = requireStore()
+      const system = systemId !== '' ? systemId : (await systemIdOfView(store, viewId))
+      return readViewLayout(store, { systemId: system, viewId })
+    },
+
+    // 保存显示设置：写回 contract.json（旧版本留档 history/，版本号与 spec_hash 前移）
+    'business/viewLayoutSave': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const viewId = typeof a.viewId === 'string' ? a.viewId : ''
+      if (viewId === '') throw new Error('缺少视图 id')
+      const columns = Array.isArray(a.columns)
+        ? (a.columns as Array<Record<string, unknown>>).map((c) => ({
+            field: String(c?.field ?? ''),
+            label: String(c?.label ?? ''),
+          }))
+        : []
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      const title = typeof a.title === 'string' ? a.title.trim() : ''
+      const order = Array.isArray(a.order)
+        ? (a.order as unknown[]).filter((v): v is string => typeof v === 'string' && v !== '')
+        : undefined
+      const store = requireStore()
+      const system = systemId !== '' ? systemId : (await systemIdOfView(store, viewId))
+      return saveViewLayout(store, {
+        systemId: system,
+        viewId,
+        columns,
+        ...(title !== '' ? { title } : {}),
+        ...(order !== undefined && order.length > 0 ? { order } : {}),
       })
     },
 

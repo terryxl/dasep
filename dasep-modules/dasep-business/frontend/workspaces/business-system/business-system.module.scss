@@ -272,12 +272,70 @@
   height: 12px;
 }
 
+/* ===== 行操作按钮语义配色 =====
+   灰（默认 miniBtn）= 改登记信息（编辑）
+   紫 = 凭据（保险库里的登录账号）
+   青 = 契约（OpenAPI 文档）
+   绿 = 生成工具 / 启用（把东西真正接上）
+   琥珀 = 移除工具 / 停用（退一步，可恢复）
+   红 = 删除（不可恢复） */
+
+.miniCred {
+  color: var(--green, #34d399);
+  background: var(--green-soft, rgba(52, 211, 153, 0.14));
+  border-color: var(--green-border-soft, rgba(52, 211, 153, 0.25));
+}
+
+.miniCred:hover {
+  color: var(--green, #34d399);
+  background: var(--green-hover, rgba(52, 211, 153, 0.28));
+  border-color: var(--green, #34d399);
+}
+
+.miniContract {
+  color: var(--cyan, #22d3ee);
+  background: var(--cyan-soft, rgba(34, 211, 238, 0.14));
+  border-color: var(--cyan-soft, rgba(34, 211, 238, 0.14));
+}
+
+.miniContract:hover {
+  color: var(--cyan, #22d3ee);
+  background: rgba(34, 211, 238, 0.22);
+  border-color: var(--cyan, #22d3ee);
+}
+.miniGo {
+  color: var(--violet, #a78bfa);
+  background: var(--violet-soft, rgba(167, 139, 250, 0.12));
+  border-color: var(--violet-soft-2, rgba(167, 139, 250, 0.16));
+}
+
+.miniGo:hover {
+  color: var(--violet, #a78bfa);
+  background: var(--violet-soft-2, rgba(167, 139, 250, 0.16));
+  border-color: var(--violet, #a78bfa);
+}
+
+.miniWarn {
+  color: var(--amber, #fbbf24);
+  background: var(--amber-soft, rgba(251, 191, 36, 0.14));
+  border-color: var(--amber-soft, rgba(251, 191, 36, 0.14));
+}
+
+.miniWarn:hover {
+  color: var(--amber, #fbbf24);
+  background: rgba(251, 191, 36, 0.24);
+  border-color: var(--amber, #fbbf24);
+}
+
 .miniDanger {
   color: var(--danger, #ff6b6b);
+  background: var(--red-soft, rgba(248, 113, 113, 0.14));
+  border-color: var(--red-border, rgba(248, 113, 113, 0.3));
 }
 
 .miniDanger:hover {
   color: var(--danger, #ff6b6b);
+  background: var(--red-hover, rgba(248, 113, 113, 0.24));
   border-color: var(--danger, #ff6b6b);
 }
 

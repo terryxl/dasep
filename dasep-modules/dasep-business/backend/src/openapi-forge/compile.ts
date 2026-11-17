@@ -418,6 +418,30 @@ interface Exchange {
   page?: string
 }
 
+/** 请求的 origin（协议+主机+端口）：同一个系统可能前后端分端口，部署时要按 origin 分派。 */
+function originOf(urlOrPath: string): string {
+  try {
+    return new URL(urlOrPath, 'http://placeholder.local').origin
+  } catch {
+    return ''
+  }
+}
+
+/** 响应体是否「像 JSON 接口」：对象/数组，或以 { / [ 开头且能 parse 的字符串。HTML / RSC 流一律不算。 */
+function isJsonLikeBody(body: unknown): boolean {
+  if (body === null || body === undefined) return false
+  if (typeof body === 'object') return true
+  if (typeof body !== 'string') return false
+  const t = body.trim()
+  if (!t.startsWith('{') && !t.startsWith('[')) return false
+  try {
+    JSON.parse(t)
+    return true
+  } catch {
+    return false
+  }
+}
+
 const STATIC_RE = /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map)(\?|$)/i
 
 function readNdjson<T = Exchange>(file: string): T[] {
@@ -512,6 +536,48 @@ export function matchFieldLabels(
   return out
 }
 
+/**
+ * 把 DOM 采到的中文写进 schema，并按页面表头顺序重排 properties。
+ *
+ * - 只给「有中文证据」的字段加 `title`（没有就保持原样，绝不翻译猜词）；
+ * - 重排只影响**顺序**：不在表头里的字段排在后面、不删（详情/编辑还要用）；
+ * - 深度限制防止递归爆栈（响应体里的 `data.list.items` 这类嵌套 3~4 层就到底了）。
+ */
+export function applySchemaI18n(
+  node: unknown,
+  labels: Readonly<Record<string, string>>,
+  order: readonly string[],
+  depth = 0,
+): void {
+  if (depth > 8 || node === null || typeof node !== 'object') return
+  const obj = node as Record<string, unknown>
+  const props = obj.properties
+  if (props !== undefined && props !== null && typeof props === 'object' && !Array.isArray(props)) {
+    const map = props as Record<string, unknown>
+    const names = Object.keys(map)
+    for (const name of names) {
+      const label = labels[name]
+      const child = map[name]
+      if (label === undefined || child === null || typeof child !== 'object') continue
+      const childObj = child as Record<string, unknown>
+      const existing = childObj.title
+      if (typeof existing !== 'string' || existing.trim() === '') childObj.title = label
+    }
+    if (order.length > 0) {
+      const rank = new Map(order.map((name, index) => [name, index]))
+      const sorted = [...names].sort(
+        (a, b) => (rank.get(a) ?? order.length) - (rank.get(b) ?? order.length),
+      )
+      if (sorted.join('\u0000') !== names.join('\u0000')) {
+        const rebuilt: Record<string, unknown> = {}
+        for (const name of sorted) rebuilt[name] = map[name]
+        obj.properties = rebuilt
+      }
+    }
+  }
+  for (const value of Object.values(obj)) applySchemaI18n(value, labels, order, depth + 1)
+}
+
 function schemaPropertyNames(schema: unknown, depth = 6, acc: string[] = []): string[] {
   if (depth <= 0) return acc
   const node = schema as
@@ -529,6 +595,52 @@ function schemaPropertyNames(schema: unknown, depth = 6, acc: string[] = []): st
     if (node.items) schemaPropertyNames(node.items, depth - 1, acc)
   }
   return acc
+}
+
+/** 响应信封里不属于「记录」的键：这些永远不该出现在列表列里。 */
+const ENVELOPE_KEYS = new Set(['status', 'message', 'data', 'total', 'list', 'code', 'msg', 'success', 'ok'])
+
+/** 取一个 schema 节点的直接属性名（数组节点则取 items 的属性名）。 */
+function ownProps(node: unknown): string[] {
+  const n = node as { properties?: Record<string, unknown>; items?: unknown } | undefined
+  if (!n || typeof n !== 'object') return []
+  if (n.properties && typeof n.properties === 'object') return Object.keys(n.properties)
+  if (n.items) return ownProps(n.items)
+  return []
+}
+
+/**
+ * 响应 schema → **记录字段**名（不吃信封）。
+ *
+ * `schemaPropertyNames` 会递归把所有层级的键都摊平，拿来当列表列就会把 `status / message /
+ * data / total / list` 当成列显示（用户实报「班制只显示修改人 / 最后修改」修好之后暴露的第二层
+ * 问题）。这里按真实形态取：`data.list.items` → 记录字段；`data` 是单对象 → 它的属性；
+ * 没有 `data` 包装 → 顶层属性去掉信封键。
+ */
+function recordFieldNames(schema: unknown): string[] {
+  const node = schema as
+    | { properties?: Record<string, unknown>; items?: unknown }
+    | undefined
+  if (!node || typeof node !== 'object') return []
+  const props = node.properties
+  if (!props || typeof props !== 'object') return node.items ? ownProps(node.items) : []
+  const dataNode = props.data as
+    | { properties?: Record<string, unknown>; items?: unknown }
+    | undefined
+  if (dataNode && typeof dataNode === 'object') {
+    const listNode = props.list as { items?: unknown } | undefined
+    const listItems =
+      (dataNode.items as unknown) ??
+      ((dataNode.properties as Record<string, unknown> | undefined)?.['list'] as { items?: unknown } | undefined)?.items ??
+      listNode?.items
+    if (listItems) {
+      const names = ownProps(listItems)
+      if (names.length > 0) return names
+    }
+    const dataNames = ownProps(dataNode).filter((name) => !ENVELOPE_KEYS.has(name))
+    if (dataNames.length > 0) return dataNames
+  }
+  return Object.keys(props).filter((name) => !ENVELOPE_KEYS.has(name))
 }
 
 function opId(method: string, template: string): string {
@@ -618,10 +730,31 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
   // 页面 DOM 元信息：给字段补中文标签（没有采集到就是空表，不影响编译）
   const metas: PageMeta[] = []
   for (const dir of corpusDirs) metas.push(...readNdjson<PageMeta>(join(dir, 'page-meta.ndjson')))
+  /**
+   * 菜单名 → 落地页（`menu.ndjson`，2026-11-17 起录制侧才写；旧语料没有这份文件）。
+   *
+   * ★ 这是「左树标题用原始系统菜单名」的唯一证据源：页上 `title` 往往是站名
+   *   （MES 每页都是「制造运营管理」），菜单项文字才是用户眼里的那个名字。
+   */
+  const menuRows: Array<{ text?: string; trail?: string[]; url?: string }> = []
+  for (const dir of corpusDirs) {
+    menuRows.push(...readNdjson<{ text?: string; trail?: string[]; url?: string }>(join(dir, 'menu.ndjson')))
+  }
+  /** 页面路径 → 菜单名（取最后一次点击的短名字，菜单项文字 ≤ 12 字）。 */
+  const menuByPath = new Map<string, { label: string; trail: string[] }>()
+  for (const row of menuRows) {
+    const path = splitPath(row.url ?? '').path
+    const label = String(row.text ?? '').trim()
+    if (path === '' || label === '' || label.length > 12) continue
+    menuByPath.set(path, { label, trail: Array.isArray(row.trail) ? row.trail : [] })
+  }
+  if (menuRows.length > 0) warnings.push(`已采集 ${menuRows.length} 条菜单点击记录，可对上 ${menuByPath.size} 个页面的菜单名`)
   const globalLabels = buildFieldLabels(metas)
   const labelsByPage = new Map<string, Map<string, string>>()
   const titleByPage = new Map<string, string>()
   const columnsByPage = new Map<string, string[]>()
+  /** 页面表头的**字段顺序**（用户眼前从左到右的顺序，`操作` 列 key 为空不算字段）。 */
+  const orderByPage = new Map<string, string[]>()
   for (const meta of metas) {
     const key = splitPath(meta.url ?? '').path
     if (!key) continue
@@ -629,14 +762,35 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
     const title = (meta.title || meta.documentTitle || '').trim()
     if (title) titleByPage.set(key, title)
     if (Array.isArray(meta.columns) && meta.columns.length > 0) {
-      const labels = normColumns(meta.columns).map((c) => c.label)
+      const cols = normColumns(meta.columns)
+      const labels = cols.map((c) => c.label)
       if (labels.length > 0) columnsByPage.set(key, labels)
+      const order = cols.map((c) => c.key).filter((k) => k !== '')
+      if (order.length > 0) orderByPage.set(key, order)
     }
   }
   if (metas.length > 0) warnings.push(`已采集 ${metas.length} 个页面的 DOM 元信息，字段标签可对齐 ${globalLabels.size} 个`)
 
+  /**
+   * 「站名」类标题：同一个 title 出现在很多页上（MES 每页都是「制造运营管理」）——
+   * 它描述的是**整个系统**，不是这张表单，当页标题只会让十张表单同名。
+   * 判据：同一个 title 覆盖 ≥3 个不同页面就视为站名，不挂 `x-page-title`。
+   */
+  const genericTitles = new Set<string>()
+  {
+    const count = new Map<string, number>()
+    for (const [path, title] of titleByPage) {
+      void path
+      count.set(title, (count.get(title) ?? 0) + 1)
+    }
+    for (const [title, n] of count) if (n >= 3) genericTitles.add(title)
+  }
+
   let dropped = 0
-  const records: Array<{ method: string; path: string; query: Record<string, string[]>; ex: Exchange }> = []
+  let droppedNonApi = 0
+  /** 被判定为「页面 / 非 JSON 请求」的路径形状：重新导入时用来清掉旧契约里的同类垃圾 op。 */
+  const droppedShapes = new Set<string>()
+  const records: Array<{ method: string; path: string; query: Record<string, string[]>; origin: string; ex: Exchange }> = []
   for (const ex of exchanges) {
     if (!ex.url || !ex.method) {
       dropped++
@@ -652,9 +806,23 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
       dropped++
       continue
     }
-    records.push({ method: ex.method.toUpperCase(), path: split.path, query: split.query, ex })
+    // 页面 / RSC 数据请求（Next.js 的 `_rsc` 参数、HTML 响应）不是 API：
+    // 2026-11-17 踩坑：永逊MES 前端在 3000、API 在 7011，录制把 /home/welcome、/login 这类
+    // 页面（RSC fetch）也收进了契约，部署后按 baseUrl 发出去全是 404。
+    if (Object.keys(split.query).some((k) => k.toLowerCase() === '_rsc')) {
+      droppedNonApi++
+      droppedShapes.add(pathShape(split.path))
+      continue
+    }
+    if (!isJsonLikeBody(ex.responseBody)) {
+      droppedNonApi++
+      droppedShapes.add(pathShape(split.path))
+      continue
+    }
+    records.push({ method: ex.method.toUpperCase(), path: split.path, query: split.query, origin: originOf(ex.url), ex })
   }
   if (dropped) warnings.push(`已过滤 ${dropped} 条非接口流量（静态资源 / 非 xhr）`)
+  if (droppedNonApi) warnings.push(`已过滤 ${droppedNonApi} 条页面 / 非 JSON 响应请求（不当 API）`)
   if (records.length === 0) return { ok: false, warnings, error: '语料里没有可用的接口请求' }
 
   // 按形状分组 → 模板 → 同一 (模板, method) 合并
@@ -713,6 +881,11 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
         'x-sample-count': ops.length,
         'x-source': 'reverse',
       }
+      // origin：同一个系统可能「前端 3000 / 后端 7011」分端口，契约必须记住每个 op 真正的
+      // 服务器，部署时才能按 origin 分派（否则全部打到前端页面上 → 404 HTML）。
+      const origins = [...new Set(ops.map((o) => o.origin).filter((o) => o !== ''))]
+      if (origins.length > 0) op['x-origin'] = origins[0]
+      if (origins.length > 1) op['x-origins'] = origins
       if (responses.length) op['x-response-sample'] = responses[0]
       if (params.length) op.parameters = params
       if (bodies.length) {
@@ -722,27 +895,191 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
         }
       }
 
-      // 页面上下文：标题与表头（DOM 证据），与字段标签无关，能对上就挂
-      const pages = ops.map((o) => splitPath(o.ex?.page ?? '').path).filter((p) => p.length > 0)
-      const pagePath = pages[0]
-      if (pagePath) {
+      /**
+       * 响应里的**记录字段**名（`data` 那一层，不含信封键）。页面归属校验与显示字段都要用它，
+       * 所以提到「页面上下文」之前先算出来。
+       */
+      const recordNames = recordFieldNames(
+        (op.responses as Record<string, { content?: { 'application/json'?: { schema?: unknown } } }>)['200']?.content?.['application/json']?.schema,
+      )
+      const requestNames = schemaPropertyNames(
+        (op.requestBody as { content?: { 'application/json'?: { schema?: unknown } } } | undefined)?.content?.['application/json']?.schema,
+      )
+
+      /**
+       * 页面归属：**从语料里所有已采集的页面中，挑表头与本接口日志字段最吻合的那一页**，
+       * 而不是盲信「请求发出时用户在哪一页」。
+       *
+       * ★ 为什么（2026-11-17 用户实报「班制只显示修改人 / 最后修改」）：真实系统会在当前页
+       *   **预取别的资源**（`/archive/line` 上就发了 `/api/archive/shift/getlist` 去填下拉），
+       *   录制侧只能记「请求发出时用户在哪一页」；直接采信该页表头，列就只剩两边碰巧重合的
+       *   一两列（`modify_user` / `modify_time`），标题也会串成别的资源名。
+       *
+       * ★ 现在两路候选、同一把尺子量：
+       *   ① 该接口请求真正发出时所在的页（可能有多个）；
+       *   ② 语料里**所有**页（`/archive/shift` 自己那一页就属于这类 —— 用户在那一页停留过）。
+       *   判据仍是「该页表头 key ∩ 本接口记录字段」：重合 ≥2 个且 ≥50% 才算这一页是它的页面，
+       *   多页都合格时取**重合最多**的（同分再看比例，再看是不是按业务段同名 —— 例如
+       *   `/api/archive/shift/getlist` ↔ `/archive/shift`）。
+       *   一个都没有 ⇒ 丢掉表头证据，`list` 回落成接口字段（证据 `api-response`），不猜、不硬安。
+       */
+      const recordedPages = ops.map((o) => splitPath(o.ex?.page ?? '').path).filter((p) => p.length > 0)
+      const segs = template.toLowerCase().split('/').filter((s) => s !== '')
+      const sameName = (page: string): boolean => {
+        const last = (page.toLowerCase().split('/').filter((s) => s !== '').pop() ?? '')
+        return last.length >= 3 && segs.includes(last)
+      }
+      const candidates = [...new Set([...recordedPages, ...orderByPage.keys()])]
+      let pagePath = ''
+      let pageOrder: string[] = []
+      let pageTried = ''
+      let pageTriedOrder: string[] = []
+      /**
+       * 记录字段太少（<3）时不做页面归属：`systeminfo` 这类只有两三个字段的接口，
+       * 与任何页面的表头都能「碰巧」重合，认了反而给错标签。
+       * 平台基础设施接口（登录 / 系统信息 / 字典 / 日志）也不做：它们没有对应的业务页面。
+       */
+      const canAttribute = recordNames.length >= 3 && !/^\/(?:api\/)?platform\//i.test(template)
+      const infraPath = /^\/(?:api\/)?platform\//i.test(template)
+      for (const candidate of canAttribute ? candidates : []) {
+        const order = orderByPage.get(candidate) ?? []
+        if (order.length === 0) continue
+        const overlap = order.filter((name) => recordNames.includes(name))
+        const ok = overlap.length >= 2 && overlap.length / order.length >= 0.5
+        if (!ok) continue
+        // 择优：**吻合比例**优先（哪一页的表头更像这张接口），再比重合个数，最后同名页优先。
+        // 比例优先是为了挡住「列多的页只碰巧命中几列」——例如 `/archive/station` 有 12 列，
+        // 与车间接口只重 6 列（50%），而 `/archive/shopManagement` 6 列重 5 列（83%）。
+        const ratio = overlap.length / order.length
+        const bestRatio = pagePath === '' ? -1 : pageOrder.length / Math.max(1, pageOrder.length)
+        void bestRatio
+        if (pagePath === '') {
+          pagePath = candidate
+          pageOrder = overlap
+          continue
+        }
+        const curRatio = pageOrder.length / Math.max(1, (orderByPage.get(pagePath) ?? []).length)
+        const better =
+          ratio > curRatio ||
+          (ratio === curRatio && overlap.length > pageOrder.length) ||
+          (ratio === curRatio && overlap.length === pageOrder.length && sameName(candidate))
+        if (better) {
+          pagePath = candidate
+          pageOrder = overlap
+        }
+      }
+      // 没有合格页时，把「请求当时那一页」记下来用于告警说明（用户要能看懂为什么回落）
+      const recordedFirst = recordedPages[0] ?? ''
+      if (pagePath === '' && recordedFirst !== '' && !infraPath) {
+        pageTried = recordedFirst
+        pageTriedOrder = orderByPage.get(recordedFirst) ?? []
+        if (pageTriedOrder.length > 0) {
+          const overlap = pageTriedOrder.filter((name) => recordNames.includes(name))
+          warnings.push(
+            `「${method.toUpperCase()} ${template}」没有可认领的页面表头：请求当时在 ${pageTried}（`
+              + `该页表头与本接口字段只重合 ${overlap.length}/${pageTriedOrder.length} 个，其余页面也不吻合）`
+              + `，列表列改为按接口响应字段回落`,
+          )
+        }
+      }
+      if (pagePath !== '' && !recordedPages.includes(pagePath)) {
+        warnings.push(
+          `「${method.toUpperCase()} ${template}」的表头按字段吻合度改认 ${pagePath} 这一页`
+            + `（请求当时在 ${recordedFirst || '未知页面'}，那一页表头对不上）`,
+        )
+      }
+      const listOrder = pageOrder
+      if (pagePath !== '') {
         const pageTitle = titleByPage.get(pagePath)
-        if (pageTitle) op['x-page-title'] = pageTitle
+        // 站名（所有页都一样的 documentTitle）不当页标题：它会把十张表单都叫「制造运营管理」
+        if (pageTitle && genericTitles.has(pageTitle) === false) op['x-page-title'] = pageTitle
         const cols = columnsByPage.get(pagePath)
         if (cols && cols.length > 0) op['x-page-columns'] = cols.slice(0, 12)
       }
 
-      // 字段中文标签：只挂「页面上真的有这个词」的字段，对不上就不挂
-      if (globalLabels.size > 0) {
-        const scoped = pagePath ? labelsByPage.get(pagePath) : undefined
-        const names = [
-          ...paramNames,
-          ...[...queryNames.keys()],
-          ...schemaPropertyNames((op.responses as Record<string, { content?: { 'application/json'?: { schema?: unknown } } }>)['200']?.content?.['application/json']?.schema),
-          ...schemaPropertyNames((op.requestBody as { content?: { 'application/json'?: { schema?: unknown } } } | undefined)?.content?.['application/json']?.schema),
-        ]
-        const labels = matchFieldLabels(names, globalLabels, scoped)
-        if (Object.keys(labels).length > 0) op['x-field-labels'] = labels
+      // ── 原始中文：DOM 里有这个字才挂（不做翻译、不做推断）──────────────────
+      // 页面不可信时只用全局标签（多处出现过的小中文），不用那一页的（避免「所属公司」这类错位标签）
+      const scoped = pagePath !== '' ? labelsByPage.get(pagePath) : undefined
+      const names = [
+        ...paramNames,
+        ...[...queryNames.keys()],
+        ...recordNames,
+        ...requestNames,
+      ]
+      const labels = matchFieldLabels(names, globalLabels, scoped)
+      if (Object.keys(labels).length > 0) op['x-field-labels'] = labels
+
+      /**
+       * 把中文写进 schema 本身（property 的 `title`），并按页面表头顺序重排 properties：
+       * `deriveFromOpenApiDocument` 会把 `title` 变成 `FieldSpec.label`、把 properties 顺序
+       * 变成默认列表列顺序 —— 于是全域数映的列头直接是「工厂代码 / 工厂名称 …」而不是
+       * `plant_code / plant_name`，也不用每个消费方各自去读 `x-*`。
+       */
+
+      /**
+       * 列表 / 详情 / 编辑各自显示哪些字段，分**证据**，互不冒充：
+       *
+       * - `list`  ← 页面表头（`page-meta.columns`，顺序即用户看到的从左到右）；
+       * - `detail`← 该 op 响应里的记录字段（详情页展示的就是这些）；
+       * - `edit`  ← 该 op 请求体字段（新建/编辑表单要填的就是这些）；
+       * - 采集到的表单控件（`page-meta.fields`）优先级最高，有就用它当 `edit`。
+       *
+       * ★ 没有可信表头时（页面是别人的 / 没录到那一页），`list` 回落到**本接口响应里的记录
+       *   字段**，证据写 `api-response`。用户实报的「班制只显示修改人 / 最后修改」就是表头
+       *   串页导致的，回落至少让下一次生成有完整的列可显示（宁可全是接口字段，也不给错列）。
+       *
+       * 每条都带 `displayEvidence` 标明出处；没有证据的键不写。
+       */
+      const role = operationRole(method, template)
+      const formNames = (() => {
+        const meta = pagePath !== '' ? metas.find((m) => splitPath(m.url ?? '').path === pagePath) : undefined
+        if (!meta) return [] as string[]
+        return (meta.fields ?? []).map((f) => String(f?.name ?? '')).filter((n) => n !== '')
+      })()
+      const displayList = role === 'list' ? listOrder.filter((n) => recordNames.includes(n)) : []
+      /** 没有可用表头时的列回落：接口响应里的记录字段（顺序按 schema 里的出现顺序）。 */
+      const displayListFallback = role === 'list' && displayList.length === 0 ? recordNames : []
+      const displayDetail = role === 'detail' ? recordNames : []
+      const displayEdit = formNames.length > 0 ? formNames : role === 'edit' ? requestNames : []
+      const listColumns = displayList.length > 0 ? displayList : displayListFallback
+      const displayEvidence: Record<string, string> = {}
+      if (displayList.length > 0) displayEvidence.list = 'dom-table'
+      else if (displayListFallback.length > 0) displayEvidence.list = 'api-response'
+      if (displayDetail.length > 0) displayEvidence.detail = 'api-response'
+      if (displayEdit.length > 0) displayEvidence.edit = formNames.length > 0 ? 'dom-form' : 'api-request'
+      const display = {
+        ...(listColumns.length > 0 ? { list: listColumns.slice(0, 24) } : {}),
+        ...(displayDetail.length > 0 ? { detail: displayDetail.slice(0, 60) } : {}),
+        ...(displayEdit.length > 0 ? { edit: displayEdit.slice(0, 60) } : {}),
+      }
+      /**
+       * 标题：**菜单名优先**（录制时点开的那个菜单项，就是用户眼里的名字），
+       * 没有菜单证据才退到「表头里抠出来的建议」（`…名称` → `…`）。
+       */
+      const menu = pagePath !== '' ? menuByPath.get(pagePath) : undefined
+      const titleSuggestion = suggestTitle(labels, displayList.length > 0 ? displayList : Object.keys(labels), template)
+      const title = menu !== undefined ? menu.label : titleSuggestion
+      if (Object.keys(labels).length > 0 || Object.keys(display).length > 0 || title !== undefined) {
+        op['x-i18n'] = {
+          ...(Object.keys(labels).length > 0 ? { fields: labels } : {}),
+          ...(Object.keys(display).length > 0 ? { display, displayEvidence } : {}),
+          ...(title !== undefined
+            ? { title, titleSource: menu !== undefined ? 'menu' : 'derived-from-header' }
+            : {}),
+          // 菜单层级（原始系统的分组），左树要按原始菜单呈现时可以据此分组
+          ...(menu !== undefined && menu.trail.length > 0 ? { menuPath: menu.trail } : {}),
+          /** 证据出处：`page-meta` = 表头 / 表单控件；没有 DOM 证据时 `none`。不猜。 */
+          evidence: [displayEvidence.list, displayEvidence.edit].some((v) => v === 'dom-table' || v === 'dom-form')
+            ? 'page-meta'
+            : 'none',
+        }
+      }
+      // schema 上的中文 + 列顺序（响应与请求体都套一遍：新建/编辑表单也要中文标签）
+      for (const schemaNode of [
+        (op.responses as Record<string, { content?: { 'application/json'?: { schema?: unknown } } }>)['200']?.content?.['application/json']?.schema,
+        (op.requestBody as { content?: { 'application/json'?: { schema?: unknown } } } | undefined)?.content?.['application/json']?.schema,
+      ]) {
+        applySchemaI18n(schemaNode, labels, listOrder)
       }
 
       item[method] = op
@@ -763,6 +1100,13 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
       evidence: 'har',
       generatedAt: new Date().toISOString(),
       warnings,
+      /** 本次录制里出现过的所有 origin（前后端分端口时会有多个）。 */
+      origins: [...new Set(records.map((r) => r.origin).filter((o) => o !== ''))],
+      /**
+       * 被判定为「页面 / 非 JSON 请求」而过滤掉的路径形状（`/archive/company`、`/home/welcome` …）。
+       * 合并进已有契约时按这份名单清掉旧版残留的同类 op —— 旧版编译没做这项过滤。
+       */
+      droppedPaths: [...droppedShapes],
     },
   }
 
@@ -784,4 +1128,148 @@ export function countOperations(spec: Record<string, unknown>): number {
     }
   }
   return n
+}
+
+// ─────────────────────────────────────────────────────────────
+// origin 分派（前后端分端口的系统：op 必须记住自己的服务器）
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 契约里某 `method + path` 的 origin。
+ * 优先级：operation 的 `x-origin` → `x-origins[0]` → 文档 `servers[0].url` → ''（交给调用方回落）。
+ */
+export function operationOrigin(spec: Record<string, unknown>, method: string, path: string): string {
+  const paths = spec.paths as Record<string, Record<string, Record<string, unknown> | undefined>> | undefined
+  const item = paths?.[path]?.[method.toLowerCase()]
+  const one = item?.['x-origin']
+  if (typeof one === 'string' && one !== '') return one
+  const many = item?.['x-origins']
+  if (Array.isArray(many) && typeof many[0] === 'string') return many[0]
+  const servers = spec.servers as Array<{ url?: string }> | undefined
+  const url = servers?.[0]?.url
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    try {
+      return new URL(url).origin
+    } catch {
+      /* 忽略非法 url */
+    }
+  }
+  return ''
+}
+
+/** 路径模板比较用：把 `{xxx}` / `:xxx` 统一成 `{}`，避免参数名不同导致对不上。 */
+function pathShape(path: string): string {
+  return path.replace(/\{[^/}]+\}/g, '{}').replace(/\/:[^/]+/g, '/{}')
+}
+
+/** 按 path 形状兜底查 origin（derive 出来的 target.path 可能与契约模板的占位名不同）。 */
+function originForTarget(spec: Record<string, unknown>, method: string, path: string): string {
+  const direct = operationOrigin(spec, method, path)
+  if (direct !== '') return direct
+  const paths = (spec.paths ?? {}) as Record<string, unknown>
+  const shape = pathShape(path)
+  for (const p of Object.keys(paths)) {
+    if (pathShape(p) === shape) {
+      const o = operationOrigin(spec, method, p)
+      if (o !== '') return o
+    }
+  }
+  return ''
+}
+
+/**
+ * op 的「用途」—— 决定它对应页面上的列表 / 详情 / 编辑哪一屏。
+ *
+ * 只按 method + 路径**形状**判断（`getlist`、`byid`、`add`… 这类约定名），
+ * 判不出来就返回 `unknown`，调用方据此不写 `display` 键。
+ */
+export function operationRole(method: string, path: string): 'list' | 'detail' | 'edit' | 'unknown' {
+  const m = method.toLowerCase()
+  const p = path.toLowerCase()
+  const writeish = /\/(add|update|save|edit|modify|submit)(?:$|\/)/.test(p)
+  // ★ 先认「查询语义」再认 method（2026-11-17 修）：MES 的分页查询是 **POST** 的
+  //   （`POST /api/archive/station/getlistbypage`），若先按 method 判成 `edit`，
+  //   左树里这张表单就没有 list 能力，点进去报「没有可用的查询接口」。
+  if (!writeish && /list|page|query|search|tree/.test(p)) return 'list'
+  if (m === 'post' || m === 'put' || m === 'patch' || writeish) return 'edit'
+  if (/byid|bykpn|getby|detail|info|getone|systeminfo/.test(p)) return 'detail'
+  return 'unknown'
+}
+
+/**
+ * 从「原始中文表头」里取一个资源名建议。
+ *
+ * 证据只有表头，没有菜单/面包屑（语料里 `breadcrumb` 是空的），所以只能这样取：
+ * 1. 先找与路径段同名的字段：`/api/archive/plant/getlist` → `plant_name` = 「工厂名称」→「工厂」；
+ * 2. 找不到再退到表头里第一个「…名称 / …名字」列（`key_part_name` = 「物料名称」→「物料」）。
+ *
+ * ★ 这只是**建议**（`x-i18n.titleSource = derived-from-header`），不是 DOM 里现成的页面名；
+ *   要把左树标题做到 100% 原始中文，得让录制侧补采「侧栏菜单高亮项 / 面包屑」。
+ */
+function suggestTitle(labels: Readonly<Record<string, string>>, order: readonly string[], template: string): string | undefined {
+  const strip = (label: string): string | undefined => {
+    const hit = /^(.*?)(名称|名字)$/.exec(label.trim())
+    return hit && hit[1].trim() !== '' ? hit[1].trim() : undefined
+  }
+  const segments = template.split('/').filter((s) => s !== '' && !/^\{/.test(s) && !/^[a-z]*get|list|add|update|delete|byid|bykpn/i.test(s))
+  const keys = [...order, ...Object.keys(labels)]
+  for (const seg of [...segments].reverse()) {
+    for (const name of keys) {
+      if (labelKey(name) !== labelKey(`${seg}_name`) && labelKey(name) !== labelKey(`${seg}Name`)) continue
+      const label = labels[name]
+      const stripped = label === undefined ? undefined : strip(label)
+      if (stripped !== undefined) return stripped
+    }
+  }
+  for (const name of keys) {
+    const label = labels[name]
+    if (label === undefined) continue
+    const stripped = strip(label)
+    if (stripped !== undefined) return stripped
+  }
+  return undefined
+}
+
+/**
+ * 把契约里的中文标题给 `ResourceSpec` 用上（`derive` 只看 `tags`/路径末段，不认 `x-*`）。
+ * 找不到中文标题的资源保持原样 —— 不拿英文硬凑中文。
+ */
+export function attachSpecTitles<T extends { title?: string; ops?: unknown }>(
+  spec: Record<string, unknown>,
+  specs: T[],
+): T[] {
+  const paths = spec.paths as Record<string, Record<string, Record<string, unknown> | undefined>> | undefined
+  for (const rs of specs) {
+    const ops = rs.ops
+    if (ops === undefined || ops === null || typeof ops !== 'object') continue
+    for (const op of Object.values(ops as Record<string, unknown>)) {
+      if (op === null || typeof op !== 'object') continue
+      const target = (op as { target?: { method?: unknown; path?: unknown } }).target
+      const method = target?.method
+      const path = target?.path
+      if (typeof method !== 'string' || typeof path !== 'string') continue
+      const i18n = paths?.[path]?.[method.toLowerCase()]?.['x-i18n'] as { title?: unknown } | undefined
+      const title = i18n?.title
+      if (typeof title !== 'string' || title === '') continue
+      rs.title = title
+      break
+    }
+  }
+  return specs
+}
+export function attachOpOrigins<T extends { ops?: unknown }>(spec: Record<string, unknown>, specs: T[]): T[] {
+  for (const rs of specs) {
+    const ops = rs.ops
+    if (typeof ops !== 'object' || ops === null) continue
+    for (const op of Object.values(ops as Record<string, unknown>)) {
+      if (typeof op !== 'object' || op === null) continue
+      const target = (op as { target?: { method?: unknown; path?: unknown } }).target
+      const method = target?.method
+      const path = target?.path
+      if (typeof method !== 'string' || typeof path !== 'string' || path === '') continue
+      const origin = originForTarget(spec, method, path)
+      if (origin !== '') (op as { baseUrl?: string }).baseUrl = origin
+    }
+  }
+  return specs
 }

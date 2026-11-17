@@ -1,0 +1,355 @@
+/**
+ * 全域数映 · **单张表单的显示微调**（列顺序 / 列名），真源仍是那份契约。
+ *
+ * 背景（用户 2026-11-17 实报「字段显示不全」「要在列表加一个设置按钮微调」）：
+ * 列表显示哪些列、列叫什么，来自契约里的 `x-i18n.display.list` + `x-i18n.fields`。录制语料
+ * 只能证明「录到的那一页」长什么样 —— 页表头没录到 / 列顺序不合意 / 列名想改，都得有个
+ * 人能改的地方。本模块就是那个地方：**改契约本身**（不另存一份 UI 私有配置），
+ * 所以离开本页面（op 工具、导出、其它消费者）看到的是同一口径。
+ *
+ * 写入语义（与「只保留最全的一份正式文件」一致）：
+ * - 正式文件只有一个 `contracts/<system>/contract.json`；
+ * - 改之前把旧版本按版本号留档到 `history/<版本>.json`（不覆盖、不删除）；
+ * - 版本号 / spec_hash / committedAt 一并前移，并同步 DB 行，界面与文件不会对不上；
+ * - 列表列的证据标成 `manual`（人改的，不是 DOM 采到的），再生成契约时不会被当成「页面证据」。
+ *
+ * ⚠️ 只吃 `BusinessSystemStore` + 文件系统，不碰 DSH / cordis（便于 node 冒烟）。
+ */
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { deriveFromOpenApiDocument, getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { applySchemaI18n, attachOpOrigins, attachSpecTitles } from './compile.ts'
+import { stableSpecHash } from './contract-import.ts'
+import { mergeDerivedSpecs } from './reflect-catalog.ts'
+import type { BusinessSystemStore } from './schema.ts'
+
+const log = () => getDefaultLogger('dasep.business.forge')
+const WHERE = { file: 'dasep-business/backend/src/openapi-forge/view-layout.ts', fn: 'readViewLayout' }
+
+/** 一列：字段名（接口里的 key）+ 显示名（中文 / 用户改过的名字）。 */
+export interface ViewColumn {
+  field: string
+  label: string
+}
+
+/** 一张表单当前的显示口径（给「设置」弹窗首屏）。 */
+export interface ViewLayoutDto {
+  viewId: string
+  title: string
+  /** 当前列表列（顺序即列表从左到右） */
+  columns: ViewColumn[]
+  /** 该接口能拿到的字段全集（给「加一列」；已包含 `columns` 里的） */
+  available: ViewColumn[]
+  /** 出处的证据：dom-table（页面表头）/ api-response（接口字段）/ manual（人改的） */
+  evidence: string
+  /** 契约版本号 */
+  version: string
+  contractPath: string
+}
+
+/** 解析结果：契约文件 + 文档 + 这张表单的 list op 位置。 */
+interface ResolvedTarget {
+  rowId: number
+  contractPath: string
+  doc: Record<string, unknown>
+  version: string
+  method: string
+  path: string
+  specId: string
+  title: string
+  /** 这张表单在契约里涉及的**所有** op（改表单名时全都要改，否则标题会按 op 顺序飘） */
+  opTargets: { method: string; path: string }[]
+  fieldNames: string[]
+  fieldLabels: Record<string, string>
+}
+
+const LEADING_ENVELOPE = new Set(['status', 'message', 'data', 'total', 'list'])
+
+/** 契约文件里的裸 spec（兼容「直接存裸 spec」的旧文件）。 */
+function specOf(raw: Record<string, unknown>): Record<string, unknown> | undefined {
+  const inner = raw.spec
+  if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
+    const doc = inner as Record<string, unknown>
+    if (doc.paths !== undefined) return doc
+  }
+  return raw.paths !== undefined ? raw : undefined
+}
+
+/**
+ * 视图 id 的「与系统无关部分」：`openapi:<systemId|connectorId>_<api_…>` → `<api_…>`。
+ *
+ * ★ 为什么需要（2026-11-17 用户实报「找不到视图 openapi:oas-sys-mwin3zks-27t_api_archive_plant_getlist」）：
+ *   左树的 `viewId` 前缀用的是**连接器 id / 实例名**（`oas-sys-mwin3zks-27t`），
+ *   而契约编译出的 spec id 前缀用的是**系统 id**（`sys-mwin3zks-27t`）——
+ *   两者只差前缀，按整串比对会永远找不到。系统内路径段唯一，所以按尾部比对即可。
+ */
+function viewTail(id: string): string {
+  const hit = /^openapi:\S+?_(api_[\s\S]*)$/.exec(id)
+  return hit === null ? id : hit[1]
+}
+
+/** 按 viewId 找回契约里对应的 list op（`viewId` 就是目录里那份 ResourceSpec 的 id）。 */
+async function resolveTarget(
+  store: BusinessSystemStore,
+  systemId: string,
+  viewId: string,
+): Promise<ResolvedTarget> {
+  const rows = await store.listOpenApi(systemId)
+  const row =
+    rows.find((r) => r.status === 'committed' && r.committed_path !== '' && existsSync(r.committed_path)) ??
+    rows.find((r) => r.committed_path !== '' && existsSync(r.committed_path))
+  if (row === undefined) throw new Error(`系统 ${systemId} 还没有已提交的契约文件，先去导入契约`)
+
+  const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
+  const doc = specOf(raw)
+  if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${row.committed_path}`)
+
+  // 与目录同一条编译链（derive → 补 origin → 补标题 → 按标题合并），保证 viewId 与左树一致
+  const derived = mergeDerivedSpecs(
+    attachSpecTitles(doc, attachOpOrigins(doc, deriveFromOpenApiDocument(doc as never, { serverId: systemId }))),
+  )
+  const tail = viewTail(viewId)
+  const rs =
+    derived.find((s) => s.id === viewId) ??
+    derived.find((s) => s.id.startsWith(`${viewId}~`)) ??
+    derived.find((s) => viewTail(s.id) === tail) ??
+    derived.find((s) => viewId.endsWith(s.id))
+  if (rs === undefined) {
+    throw new Error(`契约里找不到视图 ${viewId}（左树可能刚变过，刷新后重试）`)
+  }
+  const list = (rs.ops as Record<string, { target?: { method?: unknown; path?: unknown } } | undefined>).list
+  const method = String(list?.target?.method ?? '')
+  const path = String(list?.target?.path ?? '')
+  if (method === '' || path === '') throw new Error(`视图 ${viewId} 没有可用的查询接口（list）`)
+
+  const opTargets = Object.values(
+    rs.ops as Record<string, { target?: { method?: unknown; path?: unknown } } | undefined>,
+  )
+    .map((op) => ({
+      method: String(op?.target?.method ?? '').toUpperCase(),
+      path: String(op?.target?.path ?? ''),
+    }))
+    .filter((t) => t.method !== '' && t.path !== '')
+
+  return {
+    rowId: row.id,
+    contractPath: row.committed_path,
+    doc,
+    version: row.version,
+    method: method.toUpperCase(),
+    path,
+    specId: rs.id,
+    title: rs.title,
+    opTargets,
+    fieldNames: rs.fields.map((f) => f.name),
+    fieldLabels: Object.fromEntries(
+      rs.fields
+        .map((f) => [f.name, String(f.label ?? '')] as const)
+        .filter(([, label]) => label !== ''),
+    ),
+  }
+}
+
+/** 取该 op 的 `x-i18n`（可能不存在）。 */
+function i18nOf(doc: Record<string, unknown>, path: string, method: string): Record<string, unknown> {
+  const paths = doc.paths as Record<string, Record<string, Record<string, unknown> | undefined>> | undefined
+  const op = paths?.[path]?.[method.toLowerCase()]
+  if (op === undefined || op === null) throw new Error(`契约里没有 ${method} ${path}`)
+  const i18n = op['x-i18n']
+  return i18n !== null && typeof i18n === 'object' && !Array.isArray(i18n)
+    ? { ...(i18n as Record<string, unknown>) }
+    : {}
+}
+
+/**
+ * 按 viewId 反查系统 id（前端只带 viewId 时用）。
+ *
+ * 视图 id 前缀可能是**系统 id**（`openapi:sys-…_api_…`）也可能是**连接器 / 实例名**
+ * （`openapi:oas-sys-…_api_…`）—— 左树用的是后者，所以要按三种前缀都试一遍，
+ * 全不中再逐个系统实地解析一次。
+ */
+export async function systemIdOfView(store: BusinessSystemStore, viewId: string): Promise<string> {
+  const systems = await store.listSystems()
+  const prefix = viewId.startsWith('openapi:') ? viewId.slice('openapi:'.length) : viewId
+  for (const s of systems) {
+    for (const known of [s.id, s.instance_name, s.system_code]) {
+      if (known !== '' && (prefix === known || prefix.startsWith(`${known}_`))) return s.id
+    }
+  }
+  for (const s of systems) {
+    try {
+      await resolveTarget(store, s.id, viewId)
+      return s.id
+    } catch {
+      // 这个系统里没有这张视图，继续
+    }
+  }
+  throw new Error(`找不到视图 ${viewId} 所属的业务系统`)
+}
+
+/** 读当前显示口径（设置弹窗首屏：现有列 + 可加入的字段）。 */
+export async function readViewLayout(
+  store: BusinessSystemStore,
+  args: { systemId: string; viewId: string },
+): Promise<ViewLayoutDto> {
+  const target = await resolveTarget(store, args.systemId, args.viewId)
+  const i18n = i18nOf(target.doc, target.path, target.method)
+  const labels = (i18n.fields ?? {}) as Record<string, unknown>
+  const display = (i18n.display ?? {}) as { list?: unknown }
+  const evidence = ((i18n.displayEvidence ?? {}) as { list?: unknown }).list
+  const names = Array.isArray(display.list)
+    ? display.list.filter((n): n is string => typeof n === 'string' && n !== '')
+    : []
+
+  const labelOf = (name: string): string => {
+    const fromI18n = labels[name]
+    if (typeof fromI18n === 'string' && fromI18n !== '') return fromI18n
+    return target.fieldLabels[name] ?? ''
+  }
+  const columns: ViewColumn[] = names
+    .filter((name) => target.fieldNames.includes(name))
+    .map((name) => ({ field: name, label: labelOf(name) }))
+  const available: ViewColumn[] = target.fieldNames
+    .filter((name) => !LEADING_ENVELOPE.has(name))
+    .map((name) => ({ field: name, label: labelOf(name) }))
+
+  return {
+    viewId: target.specId,
+    title: target.title,
+    columns,
+    available,
+    evidence: typeof evidence === 'string' && evidence !== '' ? evidence : 'none',
+    version: target.version,
+    contractPath: target.contractPath,
+  }
+}
+
+/** 新版本号：`v` + 时间戳 base36（与导入侧同风格，短且不撞）。 */
+function nextVersion(prev: string): string {
+  const candidate = `v${Date.now().toString(36)}`
+  return candidate === prev ? `${candidate}${Math.floor(Math.random() * 36).toString(36)}` : candidate
+}
+
+/**
+ * 保存显示口径：列顺序 + 列名写回契约（`x-i18n.display.list` / `x-i18n.fields`），
+ * 并把中文名同步到 schema 的 property `title`（这样 `ResourceSpec.fields[].label` 也一致）。
+ *
+ * 另外两项（用户 2026-11-17 要求「表单名也能改、左菜单能调顺序」）：
+ * - `title`：改这张表单的**显示名**，写 `x-i18n.title`（`titleSource:'manual'`），
+ *   该 spec 下所有 op 一起改 —— 否则派生出的标题会随 op 顺序变；
+ * - `order`：左菜单顺序，写文档级 `x-dasep-view-order`（存**与系统无关的尾部**，
+ *   因为左树 id 前缀是连接器名、契约里是系统 id，存整串会错位）。
+ *
+ * 只接受该接口真实存在的字段；空 `columns` 直接拒（列表不能没有列）。
+ */
+export async function saveViewLayout(
+  store: BusinessSystemStore,
+  args: {
+    systemId: string
+    viewId: string
+    columns: readonly ViewColumn[]
+    /** 表单显示名（不传 = 不改名） */
+    title?: string
+    /** 该系统左菜单顺序（viewId 列表，按用户拖好的顺序） */
+    order?: readonly string[]
+  },
+): Promise<{ ok: true; version: string; specHash: string; columns: ViewColumn[]; title: string }> {
+  const target = await resolveTarget(store, args.systemId, args.viewId)
+  const wanted = args.columns
+    .map((c) => ({ field: String(c.field ?? '').trim(), label: String(c.label ?? '').trim() }))
+    .filter((c) => c.field !== '')
+  // 只改菜单名 / 只调左菜单顺序时不必带列（前端「改完立刻保存」就是这么调的）
+  const nameOnly = wanted.length === 0 && (String(args.title ?? '').trim() !== '' || (args.order?.length ?? 0) > 0)
+  if (wanted.length === 0 && !nameOnly) throw new Error('至少要保留一列')
+  const unknown = wanted.filter((c) => !target.fieldNames.includes(c.field))
+  if (unknown.length > 0) {
+    throw new Error(`这些字段不在本接口的响应里，不能作为列：${unknown.map((c) => c.field).join('、')}`)
+  }
+
+  const raw = JSON.parse(readFileSync(target.contractPath, 'utf8')) as Record<string, unknown>
+  const doc = specOf(raw)
+  if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${target.contractPath}`)
+
+  const paths = doc.paths as Record<string, Record<string, Record<string, unknown> | undefined>>
+  const op = paths[target.path]?.[target.method.toLowerCase()]
+  if (op === undefined) throw new Error(`契约里没有 ${target.method} ${target.path}`)
+
+  const i18n = i18nOf(doc, target.path, target.method)
+  const prevFields = (i18n.fields ?? {}) as Record<string, unknown>
+  const labels: Record<string, string> = {}
+  for (const c of wanted) if (c.label !== '') labels[c.field] = c.label
+
+  // ★ 只改名 / 只排序时**不许**碰列（`wanted` 为空会把 display.list 清空）
+  if (wanted.length > 0) {
+    i18n.fields = { ...prevFields, ...labels }
+    i18n.display = { ...((i18n.display ?? {}) as Record<string, unknown>), list: wanted.map((c) => c.field) }
+    i18n.displayEvidence = {
+      ...((i18n.displayEvidence ?? {}) as Record<string, unknown>),
+      list: 'manual',
+    }
+    op['x-i18n'] = i18n
+
+    // 中文名也要落到 schema property `title`（否则 FieldSpec.label 还是旧的），并按新顺序重排
+    const responseSchema = (
+      op.responses as Record<string, { content?: { 'application/json'?: { schema?: unknown } } }> | undefined
+    )?.['200']?.content?.['application/json']?.schema
+    applySchemaI18n(responseSchema, labels, wanted.map((c) => c.field))
+  }
+
+  // 表单显示名（用户手改，写进每个 op 的 x-i18n.title）
+  const newTitle = String(args.title ?? '').trim()
+  if (newTitle !== '') {
+    for (const t of target.opTargets) {
+      const it = i18nOf(doc, t.path, t.method)
+      it.title = newTitle
+      it.titleSource = 'manual'
+      const opOfSpec = paths[t.path]?.[t.method.toLowerCase()]
+      if (opOfSpec !== undefined) opOfSpec['x-i18n'] = it
+    }
+  }
+
+  // 左菜单顺序（存尾部，前缀无关）
+  if (args.order !== undefined && args.order.length > 0) {
+    const tails = args.order.map((id) => viewTail(String(id))).filter((t) => t !== '')
+    if (tails.length > 0) doc['x-dasep-view-order'] = tails
+  }
+
+  // 留档 + 换版本 + 写回
+  const historyDir = join(dirname(target.contractPath), 'history')
+  mkdirSync(historyDir, { recursive: true })
+  const backup = join(historyDir, `${target.version}.json`)
+  if (!existsSync(backup)) copyFileSync(target.contractPath, backup)
+
+  const spec = specOf(raw) ?? doc
+  const specHash = stableSpecHash(spec)
+  const version = nextVersion(target.version)
+  const merged = Array.isArray(raw.mergedVersions)
+    ? [...new Set([...(raw.mergedVersions as string[]), target.version, version])]
+    : [target.version, version]
+  const next = {
+    ...raw,
+    version,
+    specHash,
+    committedAt: new Date().toISOString(),
+    mergedVersions: merged,
+    spec: doc,
+  }
+  writeFileSync(target.contractPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+
+  const endpoints = Object.values(doc.paths ?? {}).reduce(
+    (n, item) => n + Object.keys((item ?? {}) as Record<string, unknown>).length,
+    0,
+  )
+  try {
+    await store.updateCommittedOpenApi(target.rowId, { version, specHash, endpoints })
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'saveViewLayout#db' }, error, { contractId: target.rowId })
+  }
+
+  log().info('显示口径已写回契约', {
+    ...WHERE,
+    fn: 'saveViewLayout',
+    fields: { systemId: args.systemId, viewId: target.specId, columns: wanted.length, version },
+  })
+  return { ok: true as const, version, specHash, columns: wanted, title: newTitle !== '' ? newTitle : target.title }
+}

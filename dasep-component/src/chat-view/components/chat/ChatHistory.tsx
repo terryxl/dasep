@@ -1397,7 +1397,27 @@ const MessageRow = memo(function MessageRow({
     return () => window.clearTimeout(timer);
   }, [streamingFinal, msg.id]);
   const answerActive = isFinalReply || (streamingFinal && foldReady);
-  const showBubble = !active || isFinalReply || streamingFinal;
+  // ── 中间输出不得冒成「最终答复」气泡（2026-11-17 用户实报）──
+  // 实况：模型先说一段「录制已启动，浏览器已打开 …」，紧接着调 `ask_user_question`
+  // （期间轮次看起来没在跑），轮结束后这段中间输出被 `!active` 强行推进气泡、加粗显示成
+  // 答复，而真正的呈现位置应是执行块里的「模型回复」行（用户给的对照截图 2）。
+  // 判据：该条消息的 seq 在投影里对应的 assistant-step 明确带工具调用 = 中间输出。
+  const isIntermediateReply = useMemo<boolean>(() => {
+    if (!pt || msg.seq === null) return false;
+    return pt.nodes.some(
+      (n) => n.kind === "assistant-step" && n.seq === msg.seq && n.hasToolCalls,
+    );
+  }, [pt, msg.seq]);
+  // 本轮**没有**最终答复（最后一条带正文的步骤带工具调用 / 只在等用户操作）→ 执行块
+  // 轮结束后也必须保持展开，否则中间输出被折叠吞掉、又不许进气泡 = 正文凭空消失。
+  const noFinalReply = useMemo<boolean>(() => {
+    if (!pt) return false;
+    const hasText = pt.nodes.some(
+      (n) => n.kind === "assistant-step" && n.text.trim().length > 0,
+    );
+    return hasText && finalReplySeq === null;
+  }, [pt, finalReplySeq]);
+  const showBubble = isFinalReply || streamingFinal || (!active && !isIntermediateReply);
   // 过程分组：基于投影轮（持久事件）。流式推理实时叠加：
   // 推理模型的「思考过程」在 assistant/message 持久事件（通常工具调用完成时）到达前不进投影，
   // 若不做叠加，提问后模型一开始思考时「思考执行」块里看不到思考内容，要等工具调用完才一起出现。
@@ -2304,6 +2324,7 @@ const MessageRow = memo(function MessageRow({
           mode={processMode ?? "standard"}
           usage={usage}
           modelName={modelLabelOf(pt?.model)}
+          keepOpen={noFinalReply}
         />
         {/* 2026-11-07 四次定版：只有「最终答复」的流式正文进气泡（streamingFinal），
             执行块折成头行；中间输出（已声明 tool-call 块）不进气泡，正文作为执行块内

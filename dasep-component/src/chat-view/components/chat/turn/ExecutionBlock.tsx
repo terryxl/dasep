@@ -67,6 +67,12 @@ interface ExecutionBlockProps {
   modelName?: string | null;
   /** 「准备上下文」占位附注（模型限流/失败自动重试进度）。 */
   preparingHint?: string | null;
+  /**
+   * 轮结束后仍保持展开（2026-11-17 用户定版）：
+   * 该轮**没有最终答复**（正文全是中间输出 / 结尾停在等待用户操作）时，中间输出只存在于
+   * 过程区的「模型回复」行；按旧规则「轮结束即收起」会把它折叠吞掉，正文凭空消失。
+   */
+  keepOpen?: boolean;
 }
 
 /** 耗时格式化（分秒）：<60s → `Xs`；否则 `XmYs`。 */
@@ -97,12 +103,14 @@ function ExecutionBlock({
   usage,
   modelName,
   preparingHint,
+  keepOpen = false,
 }: ExecutionBlockProps) {
   // 一级：块标题展开态；二级：内容区是否显示。
   // 初值同步带上 answerActive：正文输出阶段才挂载的组件（切会话/翻页重放）第一帧就
   // 是折叠态，不靠 effect 补一刀、避免展开→收起闪一帧。
-  const [open, setOpen] = useState(active && !answerActive);
-  const [bodyOpen, setBodyOpen] = useState(active && !answerActive);
+  const startExpanded = (active && !answerActive) || keepOpen;
+  const [open, setOpen] = useState(startExpanded);
+  const [bodyOpen, setBodyOpen] = useState(startExpanded);
 
   // 思考中（active 且 !finalAnswer 且正文尚未开写）：本地 1s 节流计时，避免「已用时」
   // 跟着每个 token 抖。正文一开写就停扫描 / 停「正在运行命令」活动文案，头行回落完成态
@@ -134,14 +142,20 @@ function ExecutionBlock({
   // 中间输出定稿后回落 false 只是把过程区重新展开，不会重演旧的闪动。
   // 用户手动点开头行后 effect 不重跑，展开态保持到下一次状态切换。
   useEffect(() => {
-    if (!active || answerActive) {
+    if (answerActive) {
+      setOpen(false);
+      setBodyOpen(false);
+      return;
+    }
+    // 轮结束但该轮没有最终答复（keepOpen）→ 保留展开：中间输出的「模型回复」行就住在这里。
+    if (!active && !keepOpen) {
       setOpen(false);
       setBodyOpen(false);
       return;
     }
     setOpen(true);
     setBodyOpen(true);
-  }, [active, answerActive]);
+  }, [active, answerActive, keepOpen]);
 
   // 展开时自动触发 chain 加载。
   const expandFiredRef = useRef(false);

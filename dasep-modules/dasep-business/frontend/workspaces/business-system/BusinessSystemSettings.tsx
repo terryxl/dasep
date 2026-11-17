@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { settingsStyles } from "@dasep-ai/component";
 import { createDshRpc } from "@dasep-ai/common";
+import { onDisplaySettingsRequest, type DisplayTarget } from "./display-nav.ts";
 import styles from "./business-system.module.scss";
 
 /**
@@ -28,7 +29,10 @@ const PAGES = {
   "openapi-forge": lazy(() => import("../forge-settings/OpenapiForgeSettings")),
 } as const;
 
-type SubId = keyof typeof PAGES;
+/** 显示设置是**系统级**页（从系统接入那一行的「设置」进来），不进二级导航。 */
+const DisplaySettings = lazy(() => import("./ViewLayoutSettings"));
+
+type SubId = keyof typeof PAGES | "display";
 
 /** 二级导航项（`saasOnly` 的项只在 SaaS 部署下渲染）。 */
 const SUBMENU: readonly { id: SubId; label: string; saasOnly?: boolean }[] = [
@@ -41,6 +45,8 @@ export default function BusinessSystemSettings() {
   const [sub, setSub] = useState<SubId>("systems");
   // 缺省按本地处理（隐藏审批页）：RPC 未回 / 失败时宁可少显示一页，也不显示一页永远空的审批
   const [saas, setSaas] = useState(false);
+  /** 显示设置当前落在哪个系统（从系统接入行的「设置」按钮跳进来）。 */
+  const [displayTarget, setDisplayTarget] = useState<DisplayTarget | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -57,8 +63,18 @@ export default function BusinessSystemSettings() {
     };
   }, []);
 
+  // 系统接入那一行点「设置」→ 落到该系统的显示设置（不是独立 tab）
+  useEffect(
+    () =>
+      onDisplaySettingsRequest((target) => {
+        setDisplayTarget(target);
+        setSub("display");
+      }),
+    [],
+  );
+
   const menu = useMemo(() => SUBMENU.filter((m) => m.saasOnly !== true || saas), [saas]);
-  const Page = PAGES[sub];
+  const Page = sub === "display" ? null : PAGES[sub];
 
   return (
     <>
@@ -67,8 +83,8 @@ export default function BusinessSystemSettings() {
           <div className={settingsStyles.wmTitle}>业务系统</div>
           <div className={settingsStyles.wmSub}>
             {saas
-              ? "业务系统 · 已接入系统、业务审批与契约生成"
-              : "业务系统 · 已接入系统与契约生成（本地模式无人工审批）"}
+              ? "业务系统 · 已接入系统、契约生成、显示设置与业务审批"
+              : "业务系统 · 已接入系统、契约生成与显示设置（本地模式无人工审批）"}
           </div>
         </div>
       </div>
@@ -90,7 +106,15 @@ export default function BusinessSystemSettings() {
 
         <div className={styles.pane}>
           <Suspense fallback={<div className={styles.paneLoading}>加载中…</div>}>
-            <Page />
+            {sub === "display" ? (
+              <DisplaySettings
+                systemId={displayTarget?.systemId ?? ""}
+                systemName={displayTarget?.systemName}
+                onBack={() => setSub("systems")}
+              />
+            ) : Page !== null ? (
+              <Page />
+            ) : null}
           </Suspense>
         </div>
       </div>

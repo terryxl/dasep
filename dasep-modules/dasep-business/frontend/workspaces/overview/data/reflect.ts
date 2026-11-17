@@ -51,6 +51,7 @@ import {
     type ReflectViewNode,
     type ResourceSpec,
     type ViewAccess,
+    type ViewConfig,
     type ViewDescriptor,
 } from '@dasep-ai/common'
 // ⚠️ 2026-11-16：示例（mock）目录**已下线**，全域数映只读真实目录。
@@ -140,6 +141,8 @@ interface ReflectCatalogDto {
     views: ViewDescriptor[]
     assets: AuthorizationEntry[]
     specs: ResourceSpec[]
+    /** 每张表单的展示意图（`x-i18n.display` → `ViewConfig`：列表列顺序 + 中文列名） */
+    layouts?: Record<string, ViewConfig>
 }
 
 interface RealCatalog {
@@ -149,6 +152,8 @@ interface RealCatalog {
     evaled: ReturnType<typeof evalAssets>
     /** `viewId` → 契约（后端已把 `spec.id` 对齐成 viewId） */
     specs: Map<string, ResourceSpec>
+    /** `viewId` → 展示意图（DOM 采到的表头顺序与中文列名）；没有证据的视图不在表里 */
+    layouts: Map<string, ViewConfig>
 }
 
 /** 与 backend BUSINESS_METHODS 同源（模块内约定，不跨包共享）。 */
@@ -190,6 +195,7 @@ export async function loadRealCatalog(): Promise<boolean> {
             views,
             evaled: evalAssets(assets),
             specs: new Map((res.specs ?? []).map((spec) => [spec.id, spec])),
+            layouts: new Map(Object.entries(res.layouts ?? {})),
         }
         return true
     } catch {
@@ -294,8 +300,8 @@ export function realFormOf(viewId: string | undefined): RfFormFixture | undefine
         businessId: viewId,
         // 真实契约在 `specs` 里（`specOfViewId` 取），fixture.openapi 不参与编译
         openapi: {} as RfFormFixture['openapi'],
-        // 全默认布局：列 / 搜索 / 表单都由 `compose()` 按契约自动出
-        layout: {},
+        // 展示意图：契约里采到了页面表头就用它（列顺序 + 中文列名），否则全默认布局
+        layout: REAL.layouts.get(viewId) ?? {},
         rows: [],
     }
 }

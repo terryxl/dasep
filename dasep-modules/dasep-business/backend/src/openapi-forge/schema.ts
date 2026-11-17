@@ -331,6 +331,24 @@ export class BusinessSystemStore {
   }
 
   /**
+   * 已提交契约的**内容**被就地改写（全域数映「显示设置」微调列顺序 / 列名）后同步版本与指纹。
+   *
+   * 只动 version / spec_hash / endpoints / updated_at：路径与 status 不变 —— 还是同一份正式文件，
+   * 只是内容新了；`updated_at` 前移会让目录 revision 变化，前端会重新拉一次树与布局。
+   */
+  async updateCommittedOpenApi(
+    id: number,
+    rec: { version: string; specHash: string; endpoints: number },
+  ): Promise<void> {
+    await this.db.exec(
+      `UPDATE dasep_business_system_openapi SET
+         version = ?, spec_hash = ?, endpoints = ?, updated_at = strftime('%s','now') * 1000
+       WHERE id = ?`,
+      [rec.version, rec.specHash, rec.endpoints, id],
+    )
+  }
+
+  /**
    * 把一个系统所有**已提交**契约行统一指向「系统的唯一正式契约文件」
    * （contracts/<system>/contract.json，多次导入合并后的最全一份）。
    *

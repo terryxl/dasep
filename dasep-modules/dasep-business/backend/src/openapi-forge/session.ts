@@ -322,7 +322,7 @@ export async function startRecording(input: {
   error?: string
 }> {
   if (current !== null) {
-    return { ok: false, error: `已有活跃录制会话 ${current.id}，请先调用 openapi_record_stop` }
+    return { ok: false, error: `已有正在进行的录制会话（${current.id}），请先停止当前录制，再开始新的录制` }
   }
 
   const py = pythonRuntime()

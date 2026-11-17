@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createDshRpc, getWorkspaceHost } from "@dasep-ai/common";
 import { ConfirmDialog, ICONS, Overlay, settingsStyles, toast } from "@dasep-ai/component";
+import { requestDisplaySettings } from "./display-nav.ts";
 import styles from "./business-system.module.scss";
 
 /**
@@ -112,6 +113,13 @@ const STATE_LABEL: Record<string, string> = {
   configured: "仅登记",
   enabled: "启用",
   disabled: "停用",
+};
+
+/** 状态徽标的悬停说明（与后端语义一致：只有 disabled 会被全域数映目录过滤掉）。 */
+const STATE_TIP: Record<string, string> = {
+  configured: "仅登记：系统已录入、还没生成工具/没启用，不会出现在「全域数映」左树",
+  enabled: "启用：参与「全域数映」目录与取数（工具已生成才能真取到数据）",
+  disabled: "停用：已从「全域数映」左树隐藏、不参与取数；契约与工具都还在，可随时启用回来",
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -553,6 +561,10 @@ export default function SystemAccessSettings() {
                         className={`${styles.sysSt} ${
                           s.state === "enabled" ? styles.stOk : s.state === "disabled" ? styles.stOff : styles.stWarn
                         }`}
+                        title={
+                          STATE_TIP[s.state] ??
+                          "仅登记：系统已录入但未启用，不会出现在「全域数映」左树"
+                        }
                       >
                         {STATE_LABEL[s.state] ?? s.state}
                       </span>
@@ -578,47 +590,10 @@ export default function SystemAccessSettings() {
                       )}
                     </td>
                     <td className={styles.opCell}>
-                      {conn === undefined ? (
-                        <button
-                          type="button"
-                          className={styles.miniBtn}
-                          disabled={deployingId === s.id}
-                          title="把系统名下的契约编译成可直接调用的 HTTP 工具（需先有契约与 baseUrl）"
-                          onClick={() => void deployTools(s.id)}
-                        >
-                          {deployingId === s.id ? "生成中…" : "生成工具"}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className={`${styles.miniBtn} ${styles.miniDanger}`}
-                          onClick={() => setRmConnTarget({ serverName: conn.serverName, systemName: s.name, toolCount: conn.toolCount })}
-                        >
-                          移除工具
-                        </button>
-                      )}
-                      <button type="button" className={styles.miniBtn} onClick={() => void openContracts(s.id)}>
-                        契约
-                      </button>
                       <button
                         type="button"
                         className={styles.miniBtn}
-                        onClick={() =>
-                          setCred({
-                            systemId: s.id,
-                            systemName: s.name,
-                            configured: s.credential.configured,
-                            username: "",
-                            password: "",
-                            token: "",
-                          })
-                        }
-                      >
-                        {ICONS["key"]}凭据
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.miniBtn}
+                        title="改这条系统登记的名称、编码、实例名、系统地址与备注（不影响已导入的契约与已生成的工具）"
                         onClick={() =>
                           setEdit({
                             id: s.id,
@@ -633,12 +608,75 @@ export default function SystemAccessSettings() {
                       >
                         编辑
                       </button>
-                      <button type="button" className={styles.miniBtn} onClick={() => void toggleState(s)}>
+                      <button
+                        type="button"
+                        className={`${styles.miniBtn} ${styles.miniCred}`}
+                        title="配置登录凭据（用户名/密码或 token）：只写进加密保险库，页面不回显密码；生成工具时随连接器一起生效"
+                        onClick={() =>
+                          setCred({
+                            systemId: s.id,
+                            systemName: s.name,
+                            configured: s.credential.configured,
+                            username: "",
+                            password: "",
+                            token: "",
+                          })
+                        }
+                      >
+                        凭据
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.miniBtn} ${styles.miniContract}`}
+                        title="查看该系统名下的 OpenAPI 契约：导入主文件（关联文件自动带上）、校验、提交；多次导入会合并进 ~/.dasep/openapi-forge/contracts/<系统>/contract.json"
+                        onClick={() => void openContracts(s.id)}
+                      >
+                        契约
+                      </button>
+                      <button
+                        type="button"
+                        className={`${styles.miniBtn} ${styles.miniGo}`}
+                        title="打开这个系统的显示设置：左边挑表单、右边调列表的列顺序与列名，保存直接写回契约（旧版本留档）"
+                        onClick={() => requestDisplaySettings({ systemId: s.id, systemName: s.name })}
+                      >
+                        设置
+                      </button>
+                      {conn === undefined ? (
+                        <button
+                          type="button"
+                          className={`${styles.miniBtn} ${styles.miniGo}`}
+                          disabled={deployingId === s.id}
+                          title="把系统名下的契约编译成可直接调用的 HTTP 工具（需先有契约与 baseUrl）"
+                          onClick={() => void deployTools(s.id)}
+                        >
+                          {deployingId === s.id ? "生成中…" : "生成工具"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`${styles.miniBtn} ${styles.miniWarn}`}
+                          title={`反注册该系统已生成的 ${conn.toolCount} 个工具并删掉连接器凭据；系统登记、契约文件与保险库里的系统凭据都保留，随时可再生成`}
+                          onClick={() => setRmConnTarget({ serverName: conn.serverName, systemName: s.name, toolCount: conn.toolCount })}
+                        >
+                          移除工具
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`${styles.miniBtn} ${s.state === "enabled" ? styles.miniWarn : styles.miniGo}`}
+                        title={
+                          s.state === "enabled"
+                            ? "停用后该系统不再出现在「全域数映」左树、也不参与取数；契约文件、凭据和已生成工具都不会被删除，随时可再启用"
+                            : "启用后该系统会出现在「全域数映」左树并参与取数（用已生成工具真发 HTTP）；仅登记的系统等于尚未启用"
+                        }
+                        onClick={() => void toggleState(s)}
+                      >
                         {s.state === "enabled" ? "停用" : "启用"}
                       </button>
                       <button
                         type="button"
                         className={`${styles.miniBtn} ${styles.miniDanger}`}
+                        title="删除这条系统登记（含它的契约关联记录）；磁盘上的契约文件与已生成的工具不随之清理，需要的话请先「移除工具」"
                         onClick={() => setDelTarget({ kind: "system", id: s.id, name: s.name })}
                       >
                         删除
@@ -662,7 +700,7 @@ export default function SystemAccessSettings() {
                 { key: "name", label: "名称", ph: "必填，如：用友 NC" },
                 { key: "systemCode", label: "编码", ph: "如 yonyou / feishu（契约生成时的系统标识）" },
                 { key: "instanceName", label: "实例名", ph: "可选，多实例系统区分用" },
-                { key: "baseUrl", label: "系统地址", ph: "如 http://localhost:3000（录制时按它认系统、取凭据）" },
+                { key: "baseUrl", label: "系统地址（页面地址）", ph: "如 http://localhost:3000 —— 你平时打开这个系统的网址；接口地址由契约里的来源自动识别，不用填这里" },
               ].map((f) => (
                 <div className={styles.fieldRow} key={f.key}>
                   <div className={styles.fieldLb}>{f.label}</div>

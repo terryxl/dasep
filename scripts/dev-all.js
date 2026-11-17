@@ -826,18 +826,12 @@ async function findFreePort(start, limit) {
 }
 
 /**
- * 解析「是否已有可复用的 DSH 实例」：首选端口在监听，且 last-url.txt 指向的正是它
- * （⇒ 本机既有 DSH，而非别的程序占了端口）。命中返回该端口，否则 null。
+ * 解析「首选端口上是否已经有 DSH 占着」：只要 18818 在监听就返回该端口（不再要求 last-url 匹配）。
+ * 语义已从「可复用实例」变成「占用者待清理」—— 调用方会先结束它再拉起新进程。
  */
 async function resolveReusableDshPort() {
   if (!(await isPortListening(DSH_PORT_PREFERRED))) return null
-  const url = existsSync(LAST_URL_FILE) ? readFileSync(LAST_URL_FILE, 'utf8').trim() : ''
-  try {
-    const u = new URL(url)
-    const loopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost'
-    if (loopback && u.port !== '' && Number(u.port) === DSH_PORT_PREFERRED) return DSH_PORT_PREFERRED
-  } catch { /* last-url 缺失/损坏 → 视为不可复用 */ }
-  return null
+  return DSH_PORT_PREFERRED
 }
 
 /** 解析本次要用的 DSH 端口（可复用既有实例 → 否则从首选顺延探测空闲端口）。 */
@@ -1126,6 +1120,11 @@ async function main() {
 
   logger.info(`dev-all 启动，DSH 数据目录=${DSH_HOME}`)
 
+  // 0.2) 先扫地：上次 dev-all 非正常退出（关终端窗口 / 强杀）会留下 host / DSH / 壳继续跑，
+  //      端口被占就会走到「复用旧实例」那条路（现已移除），但孤儿本身仍会抢端口、抢单实例锁。
+  //      「系统退出 = 全部退出」靠两端保证：退出时 stopAll()，启动时 killOrphanDasepProcesses()。
+  killOrphanDasepProcesses()
+
   // 0.5) 运行时配置拷贝（仓库 config/ → ~/.dasep/config，幂等），须在启动宿主/DSH 前完成
   ensureRuntimeConfig()
 
@@ -1248,46 +1247,34 @@ async function main() {
   }
 
   // 2.5) DSH 托管进程（带守卫，崩溃自动重启）
-  //      端口：首选 18818；被占用则顺延探测空闲端口。已有可复用实例（首选端口在监听 且
-  //      last-url 指向它）时跳过守护，复用现有实例。
+  //      端口：首选 18818；被占用则**结束占用者**后再拉起，一律不复用。
+  //      为什么不再「网关健康就复用」：
+  //      DSH 进程里承载着 dasep-business 等模块后端的 RPC 实现（connectorDeploy / reflectQuery /
+  //      契约读取路径全在里面），复用 = 跑旧进程内存里几小时前加载的代码。只验「gateway 健康」
+  //      完全挡不住这种陈旧 —— 网关一直是健康的，只是逻辑是旧的。
+  //      2026-11-17 实际踩坑：改了 backend 并重编 dist，重跑 dev:all 四次都打印
+  //      「已有健康的 DSH 在运行（pid=…）—— 跳过守护」，点「生成工具」仍旧报老文案、老路径。
   const reusablePort = await resolveReusableDshPort()
-  let reusableHealthy = false
   if (reusablePort !== null) {
-    // 2026-11-11：只凭「端口在监听 + last-url 指向它」就复用是错的。卡在
-    // `WorkspaceRegistry state=1 (LOADING)` 的旧 DSH 会一直占着端口，之后每次 dev:all
-    // 都复用它 ⇒ 新代码 / vendor 补丁永远不生效，表现为「怎么重启都是 RPC unavailable」。
-    // 复用前必须验一次 gateway 服务；不健康就结束旧实例、走正常守护重新拉起。
-    const existingUrl = existsSync(LAST_URL_FILE) ? readFileSync(LAST_URL_FILE, 'utf8').trim() : ''
-    const probe = await probeGatewayServices(existingUrl)
-    reusableHealthy = probe.ready
-    if (!reusableHealthy) {
-      const stalePid = findPidOnPort(reusablePort)
-      log(`⚠️ 端口 ${reusablePort} 上的既有 DSH 网关未激活（${probe.reason}）—— 不再复用；自动结束旧实例 pid=${String(stalePid)} 后重新拉起`)
-      if (stalePid !== null) {
-        try {
-          if (process.platform === 'win32') {
-            spawnSync('taskkill', ['/pid', String(stalePid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-          } else {
-            process.kill(stalePid, 'SIGTERM')
-          }
-        } catch (error) {
-          log(`结束旧实例 pid=${String(stalePid)} 失败：${error instanceof Error ? error.message : String(error)}`)
+    const stalePid = findPidOnPort(reusablePort)
+    log(
+      `⚠️ 端口 ${reusablePort} 上已有 DSH（pid=${String(stalePid)}）—— 一律不复用：结束旧实例后重新拉起（旧进程里的模块后端 / vendor 补丁都不会更新）`
+    )
+    if (stalePid !== null) {
+      try {
+        if (process.platform === 'win32') {
+          spawnSync('taskkill', ['/pid', String(stalePid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        } else {
+          process.kill(stalePid, 'SIGTERM')
         }
+      } catch (error) {
+        log(`结束旧实例 pid=${String(stalePid)} 失败：${error instanceof Error ? error.message : String(error)}`)
       }
-      // 等端口释放，否则 findFreePort 会顺延到 18819，last-url / Vite 代理又会指向旧端口。
-      for (let i = 0; i < 30 && !(await isPortFree(reusablePort)); i++) await sleep(300)
     }
+    // 等端口释放，否则 findFreePort 会顺延到 18819，last-url / Vite 代理又会指向旧端口。
+    for (let i = 0; i < 30 && !(await isPortFree(reusablePort)); i++) await sleep(300)
   }
-  if (reusablePort !== null && reusableHealthy) {
-    DSH_PORT = reusablePort
-    const pid = findPidOnPort(DSH_PORT)
-    if (pid !== null) externalPids.push(pid)
-    log(`127.0.0.1:${DSH_PORT} 已有健康的 DSH 在运行（pid=${String(pid)}）—— 跳过守护（使用现有实例；会话退出时会一并停止该实例）`)
-    // ⚠️ 复用 = 跑的是**旧进程**里的 vendor 代码。磁盘上的 patch-*.mjs 产物（shell 删除改道
-    // 回收站、pi-ai effort）只在进程启动时加载一次，对已运行的实例完全无效。
-    // 症状很隐蔽：「我明明重启了 dev:all，为什么行为没变」。要真正生效必须先结束该 pid。
-    log(`⚠️ 复用现有实例 ⇒ 本次启动的 vendor 补丁（patch-shell-trash / patch-pi-ai-effort）不会作用于它；需要生效请先结束进程 pid=${String(pid)} 再重跑 dev:all`)
-  } else {
+  {
     DSH_PORT = await findFreePort(DSH_PORT_PREFERRED, DSH_PORT_PROBE_LIMIT)
     if (DSH_PORT !== DSH_PORT_PREFERRED) {
       log(`127.0.0.1:${DSH_PORT_PREFERRED} 已被占用，DSH 顺延到空闲端口 127.0.0.1:${DSH_PORT}`)
@@ -1469,6 +1456,32 @@ function killResidualDesktopApp(reason) {
 }
 
 let stopAllStarted = false
+
+/**
+ * 清理上一次 dev-all 留下的孤儿进程（关终端 / 强杀 / 拔电时子进程可能继续跑）：
+ * host（start-host.ts）、DSH（apps/cli/src/bin.ts）、dev-desktop-medium.js、dasep-desktop.exe。
+ * 只按命令行精确匹配本仓库的入口，排除当前进程；「系统退出 = 全部退出」的第二道保险，
+ * 启动时先扫地，避免端口被孤儿占住后又被当成「已有实例」复用。
+ */
+function killOrphanDasepProcesses() {
+  if (process.platform !== 'win32') return 0
+  const pattern = 'scripts\\\\dev-all\\.js|start-host\\.ts|apps\\\\cli\\\\src\\\\bin\\.ts|dev-desktop-medium\\.js|dasep-desktop\\.exe'
+  const script =
+    `$me = ${process.pid}; ` +
+    `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $me -and $_.CommandLine -match '${pattern}' } | ` +
+    `ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Output ($_.ProcessId.ToString() + ' ' + $_.Name) }`
+  const res = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+  })
+  const killed = String(res.stdout ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+  if (killed.length > 0) log(`启动前清理孤儿进程 ${killed.length} 个（上次未正常退出）：${killed.join(' | ')}`)
+  return killed.length
+}
+
 async function stopAll() {
   if (stopAllStarted) return
   stopAllStarted = true
@@ -1506,6 +1519,22 @@ process.on('SIGTERM', async () => {
   log('收到 SIGTERM，正在停止全部子进程 …')
   await stopAll()
   process.exit(0)
+})
+// Windows 控制台「关闭窗口」走 CTRL_CLOSE_EVENT / Ctrl+Break，补上；不留孤儿是硬要求。
+process.on('SIGBREAK', async () => {
+  log('收到 Ctrl+Break / 关闭控制台，正在停止全部子进程 …')
+  await stopAll()
+  process.exit(0)
+})
+process.on('SIGHUP', async () => {
+  log('收到 SIGHUP，正在停止全部子进程 …')
+  await stopAll()
+  process.exit(0)
+})
+// 兜底：正常退出路径之外（未捕获异常 / 直接 exit）用同步 taskkill 把孤儿收干净。
+process.on('exit', () => {
+  if (stopAllStarted) return
+  try { killResidualDesktopApp('进程退出兜底') } catch { /* 忽略 */ }
 })
 
 // 工具入口：`node scripts/dev-all.js --print-office-model` —— 只打印本次启动会注入给后台 LLM

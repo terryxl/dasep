@@ -28,16 +28,19 @@ import { existsSync, readFileSync } from 'node:fs'
 import {
   deriveFromOpenApiDocument,
   getDefaultLogger,
+  isQueryPost,
   logCatch,
   type AuthorizationEntry,
   type CapabilityKind,
   type ConnectorDescriptor,
   type ResourceSpec,
   type ViewBinding,
+  type ViewConfig,
   type ViewDescriptor,
 } from '@dasep-ai/common'
 import { listDeployments } from '@dasep-ai/storage'
 import { callForgeOp } from './call-tool.ts'
+import { attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { sanitizeId, toServerName } from './connector.ts'
 import { BusinessSystemStore, type BusinessSystemOpenApiRow } from './schema.ts'
 
@@ -67,6 +70,73 @@ export interface ReflectCatalogDto {
   assets: AuthorizationEntry[]
   /** 每张表单的契约（`id` 已对齐 `viewId`，供右侧 `compose()` 直接用）。 */
   specs: ResourceSpec[]
+  /**
+   * 每张表单的**展示意图**（来自契约里的 `x-i18n.display`：DOM 采到的表头顺序与中文列名）。
+   * 前端把它当 `ViewConfig` 喂给 `compose()` —— 于是列表就按页面上从左到右的顺序出列，
+   * 而不是「按接口字段顺序取前 8 个」。没有 DOM 证据的视图不在这里出现（前端走默认布局）。
+   */
+  layouts: Record<string, ViewConfig>
+}
+
+/**
+ * 契约里的 `x-i18n.display` → `ViewConfig`：列表列（表头顺序 + 中文列名）、
+ * 表单字段顺序（请求体字段）、详情字段顺序（响应记录字段）。
+ * 三项都没有证据时返回 `undefined`，前端退默认布局。
+ */
+export function layoutOf(
+  doc: Record<string, unknown>,
+  rs: ResourceSpec,
+): ViewConfig | undefined {
+  const paths = doc.paths as Record<string, Record<string, Record<string, unknown> | undefined>> | undefined
+  type OpRef = { target?: { method?: unknown; path?: unknown } } | undefined
+  const ops = rs.ops as Record<string, OpRef>
+  const i18nOf = (
+    op: OpRef,
+  ): { fields?: Record<string, unknown>; display?: { list?: unknown; detail?: unknown; edit?: unknown } } | undefined => {
+    const method = op?.target?.method
+    const path = op?.target?.path
+    if (typeof method !== 'string' || typeof path !== 'string') return undefined
+    return paths?.[path]?.[method.toLowerCase()]?.['x-i18n'] as
+      | { fields?: Record<string, unknown>; display?: { list?: unknown; detail?: unknown; edit?: unknown } }
+      | undefined
+  }
+  const names = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '') : []
+  const known = new Set(rs.fields.map((f) => f.name))
+  const keep = (list: string[]): string[] => list.filter((n) => known.has(n))
+
+  const out: ViewConfig = { resourceId: rs.id }
+  let touched = false
+
+  const listI18n = i18nOf(ops.list)
+  const listNames = names(listI18n?.display?.list)
+  if (listNames.length > 0) {
+    const fields = listI18n?.fields ?? {}
+    const columns = keep(listNames).map((name) => {
+      const label = fields[name]
+      return typeof label === 'string' && label !== '' ? { field: name, label } : { field: name }
+    })
+    if (columns.length > 0) {
+      out.list = { columns }
+      touched = true
+    }
+  }
+
+  // 表单：新建/编辑各有一份「要填的字段」，取能拿到的那份（顺序即请求体字段顺序）
+  const editNames = keep(names(i18nOf(ops.create)?.display?.edit ?? i18nOf(ops.update)?.display?.edit))
+  if (editNames.length > 0) {
+    out.form = { order: editNames }
+    touched = true
+  }
+
+  // 详情：接口返回的记录字段（顺序即响应字段顺序）
+  const detailNames = keep(names(i18nOf(ops.get)?.display?.detail))
+  if (detailNames.length > 0) {
+    out.detail = { sections: [{ fields: detailNames }] }
+    touched = true
+  }
+
+  return touched ? out : undefined
 }
 
 /** 视图 → 后端内部归属（`queryReflectView` 找系统 + 契约原文用）。 */
@@ -106,6 +176,109 @@ function modulesOf(row: { modules: string }): string[] {
   }
 }
 
+// ── 左树降噪：同一资源合并、平台内部接口剔除（2026-11-17 用户实报）──────────────────
+/**
+ * `deriveFromOpenApiDocument` 的 family 规则面向 REST（`/pets/{id}`），而这类国产 MES 是 RPC
+ * 风格（`/api/archive/mat/getlist_v10`）——**一条接口编译出一个 spec**，于是左树里同一个业务
+ * 出现两三次（物料×2、车间×2、机种×2），还混进 `Getlist` / `Systeminfo` 这种没意义的名字。
+ *
+ * 这里按「页面标题」把同资源的 spec 合成一个表单视图：
+ *  - ops 取并集，同一能力优先保留更像「集合查询」的那条路径（`getlist` > `list` > 其它）；
+ *  - `/api/platform/**`（登录 / 取密钥 / 系统信息 / 用户日志）、`/__nextjs**` 这类平台自身
+ *    基础设施接口整条剔掉 —— 它们是连接器内部调用，不是给用户点选的业务表单。
+ */
+const INFRA_PATH_PREFIXES = ['/api/platform/', '/__nextjs', '/__next', '/openapi.json', '/health']
+
+/** 该 spec 的所有操作是否都落在平台基础设施路径上。 */
+function isInfraSpec(rs: ResourceSpec): boolean {
+  const paths = Object.values(rs.ops as Partial<Record<string, { target?: { path?: string } }>>)
+    .map((op) => String(op?.target?.path ?? ''))
+    .filter((p) => p !== '')
+  if (paths.length === 0) return false
+  return paths.every((p) => INFRA_PATH_PREFIXES.some((prefix) => p.startsWith(prefix)))
+}
+
+/** 同一能力的两条候选接口，谁更该当「列表/详情」入口：集合查询类优先。 */
+function opPathScore(op: { target?: { path?: string } } | undefined): number {
+  const path = String(op?.target?.path ?? '').toLowerCase()
+  if (path.includes('getlist')) return 4
+  if (path.endsWith('/list') || path.includes('/list')) return 3
+  if (path.includes('page')) return 2
+  return 1
+}
+
+/** 合并同标题的 spec（保留首个 spec 的 id / 字段 / 标题，ops 按能力择优补齐）。 */
+export function mergeDerivedSpecs(list: readonly ResourceSpec[]): ResourceSpec[] {  const out: ResourceSpec[] = []
+  const byTitle = new Map<string, ResourceSpec>()
+  for (const rs of list) {
+    if (isInfraSpec(rs)) continue
+    const title = (rs.title ?? '').trim()
+    if (title === '') {
+      out.push(rs)
+      continue
+    }
+    const prev = byTitle.get(title)
+    if (prev === undefined) {
+      byTitle.set(title, rs)
+      out.push(rs)
+      continue
+    }
+    const prevOps = prev.ops as Partial<Record<string, { target?: { path?: string } }>>
+    const nextOps = rs.ops as Partial<Record<string, { target?: { path?: string } }>>
+    for (const [cap, next] of Object.entries(nextOps)) {
+      const cur = prevOps[cap]
+      if (next === undefined) continue
+      if (cur === undefined || opPathScore(next) > opPathScore(cur)) {
+        ;(prevOps as Record<string, unknown>)[cap] = next
+      }
+    }
+  }
+  return out.map(promoteQueryCreate)
+}
+
+/**
+ * 「POST 但其实是分页查询」的接口（`POST /api/archive/station/getlistbypage`）从 `create`
+ * 改判成 `list`。
+ *
+ * ★ 2026-11-17 用户实报：左树点「工位 / Getlistbypage」报「没有可用的查询接口（list）」。
+ *   根因是编译侧把 POST 一律当新增；但**不能**在 `derive` 里改判 —— 那种接口的响应体
+ *   常常是空数组，当作 list 会因为「列表没字段」把整条 spec 丢掉（左树里连这一项都没了）。
+ *   所以在目录侧只改能力标签，spec 本身照旧保留。
+ */
+function promoteQueryCreate(rs: ResourceSpec): ResourceSpec {
+  const ops = rs.ops as Partial<Record<string, { target?: { path?: unknown } }>>
+  const createPath = String(ops.create?.target?.path ?? '')
+  if (createPath === '' || ops.list !== undefined || !isQueryPost(createPath)) return rs
+  const moved = { ...rs, ops: { ...ops, list: ops.create } } as ResourceSpec
+  delete (moved.ops as Record<string, unknown>).create
+  return moved
+}
+
+/**
+ * 按用户拖好的左菜单顺序排 spec（顺序存在契约文档级 `x-dasep-view-order`）。
+ *
+ * 存的是**与系统无关的尾部**（`api_archive_plant_getlist`）：左树 id 前缀是连接器 / 实例名，
+ * 契约里的 id 前缀是系统 id，存整串会错位。没登记的 spec 保持原顺序、排在后面。
+ */
+function applyViewOrder(doc: Record<string, unknown>, list: ResourceSpec[]): ResourceSpec[] {
+  const raw = doc['x-dasep-view-order']
+  if (!Array.isArray(raw)) return list
+  const tailOf = (id: string): string => {
+    const hit = /^openapi:\S+?_?(api_[\s\S]*)$/.exec(id)
+    return hit === null ? id : hit[1]
+  }
+  const index = new Map<string, number>()
+  raw.forEach((tail, i) => {
+    if (typeof tail === 'string' && tail !== '') index.set(tail, i)
+  })
+  if (index.size === 0) return list
+  const rank = (rs: ResourceSpec): number => {
+    const hit = index.get(tailOf(rs.id))
+    return hit === undefined ? Number.MAX_SAFE_INTEGER : hit
+  }
+  return [...list].sort((a, b) => rank(a) - rank(b))
+}
+
 /**
  * 收集真实目录：系统行 → 契约行 → 编译 `ResourceSpec` → 目录四类（连接器 / 表单 / 授权 / 契约）。
  *
@@ -118,6 +291,7 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
   const views: ViewDescriptor[] = []
   const assets: AuthorizationEntry[] = []
   const specs: ResourceSpec[] = []
+  const layouts: Record<string, ViewConfig> = {}
   const sources = new Map<string, ViewSource>()
   const used = new Set<string>()
   let maxStamp = 0
@@ -152,7 +326,15 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
       if (c.committed_path !== '') seenFiles.add(c.committed_path)
       let derived: ResourceSpec[]
       try {
-        derived = deriveFromOpenApiDocument(doc as never, { serverId })
+        // 每个 op 补自己的 origin（前后端分端口的系统：API 不在页面端口上）+ 契约里的中文标题
+        derived = attachSpecTitles(
+          doc,
+          attachOpOrigins(doc, deriveFromOpenApiDocument(doc as never, { serverId })),
+        )
+        // 同一业务被拆成多条接口 → 合成一个表单；平台内部接口不进左树
+        derived = mergeDerivedSpecs(derived)
+        // 用户拖过的左菜单顺序（契约里的 x-dasep-view-order）
+        derived = applyViewOrder(doc, derived)
       } catch (error) {
         logCatch(log(), { ...WHERE, fn: 'collect#derive' }, error, { contractId: c.id, systemId: row.id })
         continue
@@ -203,6 +385,9 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
         }
 
         specs.push(viewId === rs.id ? rs : { ...rs, id: viewId })
+        // 展示意图（列表列顺序 + 中文列名）取自契约的 `x-i18n.display`
+        const layout = layoutOf(doc, rs)
+        if (layout !== undefined) layouts[viewId] = layout
         sources.set(viewId, { systemId: row.id, moduleId, spec: rs })
       }
     }
@@ -227,6 +412,7 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
       views,
       assets,
       specs,
+      layouts,
     },
     sources,
   }
@@ -298,6 +484,7 @@ export async function queryReflectView(
 
   const op = (src.spec.ops as Record<string, {
     target: { method: string; path: string }
+    baseUrl?: string
     paramIn?: Record<string, string>
     resultPath?: string
     idField?: string
@@ -323,6 +510,7 @@ export async function queryReflectView(
       resultPath: op.resultPath,
       idField: op.idField,
       pagination: op.pagination,
+      ...(op.baseUrl !== undefined && op.baseUrl !== '' ? { baseUrl: op.baseUrl } : {}),
     },
     args: qArgs,
     credRef: dep.credRef,

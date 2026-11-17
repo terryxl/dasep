@@ -437,7 +437,7 @@ const writeContractTool: ForgeToolDefinition = {
     const base = forgeBaseDir(a.systemId, exec)
     const buildPath = join(base, 'build.json')
     if (!existsSync(buildPath)) {
-      return { ok: false, error: '还没有编译产物：请先调用 openapi_build_spec' }
+      return { ok: false, error: '系统「' + a.systemId + '」还没有编译好的契约：请先做接口录制并编译（再导出契约）' }
     }
 
     let build: { spec: Record<string, unknown>; evidence: 'native' | 'har'; sourceText?: string; corpusDirs?: string[] }
@@ -523,7 +523,7 @@ const writeContractTool: ForgeToolDefinition = {
         return {
           ...result,
           recorded: false,
-          recordNote: `未找到 id 或编码为「${a.systemId}」的业务系统，draft 未登记（请先在 设置→业务系统→系统接入 登记系统，再重跑 openapi_write_contract）`,
+          recordNote: `没找到 id 或编码为「${a.systemId}」的业务系统，契约未登记到系统上（请先在「设置 → 业务系统」登记该系统，再重新导出契约）`,
         }
       } catch (err) {
         // 登记失败不吞契约本身：draft 已落盘，仅提示

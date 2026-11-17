@@ -23,6 +23,8 @@ export interface MergeStats {
   replacedOperations: number
   /** 合并后的 operation 总数。 */
   totalOperations: number
+  /** 按新版「非 API 路径名单」清掉的旧 operation 数（旧版编译把页面也编进了契约）。 */
+  prunedOperations?: number
 }
 
 export interface MergeResult {
@@ -136,6 +138,39 @@ function mergeComponents(base: unknown, incoming: unknown): Doc | undefined {
 }
 
 /**
+ * 按新版编译给出的「非 API 路径名单」（`x-forge.droppedPaths`）清掉旧契约里残留的 op。
+ *
+ * 为什么要有这一步：旧版 compile 没过滤页面 / RSC 请求，把这些路径也编进了契约，
+ * 而合并口径是「只增不减」，所以不清的话它们会永远留在正式契约里并生成一堆 404 工具。
+ * 只删名单里点名的路径形状，其余一概不碰 —— 仍是确定性的、不猜语义。
+ */
+function pruneDroppedOperations(paths: Doc, droppedPaths: unknown): number {
+  if (!Array.isArray(droppedPaths) || droppedPaths.length === 0) return 0
+  const shapes = new Set(
+    droppedPaths.filter((p): p is string => typeof p === 'string' && p !== '').map(pathShape),
+  )
+  if (shapes.size === 0) return 0
+  let pruned = 0
+  for (const [path, item] of Object.entries(paths)) {
+    if (!isObj(item)) continue
+    if (!shapes.has(pathShape(path))) continue
+    for (const [method, op] of Object.entries(item)) {
+      if (method.startsWith('x-') || !isObj(op)) continue
+      delete item[method]
+      pruned += 1
+    }
+    const left = Object.keys(item).filter((k) => !k.startsWith('x-'))
+    if (left.length === 0) delete paths[path]
+  }
+  return pruned
+}
+
+/** 路径模板比较用：把 `{xxx}` / `:xxx` 统一成 `{}`。 */
+function pathShape(path: string): string {
+  return path.replace(/\{[^/}]+\}/g, '{}').replace(/\/:[^/]+/g, '/{}')
+}
+
+/**
  * 合并：`base` 是已有正式契约（可为空），`incoming` 是新导入的 spec。
  * 返回合并后的 spec 与统计；不修改入参。
  */
@@ -168,5 +203,11 @@ export function mergeOpenApiSpec(base: Doc | undefined, incoming: Doc): MergeRes
   }
   if (Array.isArray(incoming.security)) merged.security = clone(incoming.security)
 
-  return { spec: merged, stats: pathsMerge.stats }
+  // 新版编译过滤掉的页面路径：旧契约里同名 op 一并清掉（旧版编译没做这项过滤）
+  const droppedPaths = isObj(incoming['x-forge']) ? (incoming['x-forge'] as Doc).droppedPaths : undefined
+  const pruned = pruneDroppedOperations(merged.paths as Doc, droppedPaths)
+  const stats: MergeStats = { ...pathsMerge.stats, totalOperations: countOps(merged.paths as Doc) }
+  if (pruned > 0) stats.prunedOperations = pruned
+
+  return { spec: merged, stats }
 }

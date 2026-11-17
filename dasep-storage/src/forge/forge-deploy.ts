@@ -25,6 +25,12 @@ export interface ForgeOpSpec {
   resultPath?: string
   idField?: string
   pagination?: unknown
+  /**
+   * 该 op 自己的服务器 origin（如 `http://localhost:7011`）。
+   * 一个系统可能前后端分端口（MES：页面 3000 / API 7011），此时不能共用一个 baseUrl，
+   * 否则全部打到前端页面上 → 404 HTML。缺省时才回落到 deployment 的 baseUrl。
+   */
+  baseUrl?: string
 }
 
 /** 一个编译好的 op 工具（落盘形态：不含 execute 闭包）。 */

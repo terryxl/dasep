@@ -36,6 +36,7 @@ import {
 } from '@dasep-ai/storage'
 import { textOutput, type ForgeToolDefinition, type JsonSchemaNode } from './types.ts'
 import { callForgeOp } from './call-tool.ts'
+import { attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { BusinessSystemStore } from './schema.ts'
 import { forgeWorkspace } from './paths.ts'
 
@@ -95,13 +96,16 @@ const KINDS = ['list', 'get', 'create', 'update', 'delete'] as const
 
 /** 把 OpenAPI 文档编译成 op 工具清单（每个 op 一个工具）。 */
 function compileOps(spec: Record<string, unknown>, serverName: string): StoredOp[] {
-  const specs = deriveFromOpenApiDocument(spec as never, { serverId: serverName })
+  const specs = attachSpecTitles(
+    spec,
+    attachOpOrigins(spec, deriveFromOpenApiDocument(spec as never, { serverId: serverName })),
+  )
   const ops: StoredOp[] = []
   const seen = new Set<string>()
   for (const rs of specs) {
     const baseId = sanitizeId(rs.id)
     for (const kind of KINDS) {
-      const op = (rs.ops as Record<string, { target: { method: string; path: string }; paramIn?: Record<string, string>; resultPath?: string; idField?: string; pagination?: unknown } | undefined>)[kind]
+      const op = (rs.ops as Record<string, { target: { method: string; path: string }; baseUrl?: string; paramIn?: Record<string, string>; resultPath?: string; idField?: string; pagination?: unknown } | undefined>)[kind]
       if (!op) continue
       let name = `${baseId}_${kind}`
       while (seen.has(name) || name.length > 64) {
@@ -143,6 +147,7 @@ function compileOps(spec: Record<string, unknown>, serverName: string): StoredOp
           resultPath: op.resultPath,
           idField: op.idField,
           pagination: op.pagination,
+          ...(op.baseUrl !== undefined && op.baseUrl !== '' ? { baseUrl: op.baseUrl } : {}),
         } as ForgeOpSpec,
       })
     }
@@ -204,7 +209,7 @@ function readSpec(
   }
   if (!spec) {
     return {
-      error: `找不到可用契约：请先在设置·业务系统里导入契约（导入后落在 ~/.dasep/openapi-forge/contracts/<系统>/contract.json），或先运行 openapi_build_spec / openapi_write_contract。已尝试：${tried.join('、')}`,
+      error: `系统「${systemId}」还没有可用契约：请先在「设置 → 业务系统 → 系统接入」里给它导入契约（导入后保存为 ~/.dasep/openapi-forge/contracts/<系统>/contract.json），再点「生成工具」。已查找：${tried.join('、')}`,
     }
   }
   const servers = (spec.servers as Array<{ url?: string }> | undefined) ?? []
@@ -265,6 +270,8 @@ export interface DeployLocalArgs {
   systemId: string
   name?: string
   baseUrlOverride?: string
+  /** 系统行上的「系统地址」（站点地址，录制/认系统用）；只在契约里完全没有 API origin 时兜底。 */
+  systemBaseUrl?: string
   credential?: Record<string, unknown>
   workspaceDir?: string
   /** 显式契约文件（设置页导入/提交后真正生效的那份）；给了就优先读它。 */
@@ -277,14 +284,21 @@ export async function deployLocalConnector(args: DeployLocalArgs): Promise<{ ok:
   if ('error' in read) return { ok: false, error: read.error }
 
   const serverName = toServerName(args.systemId)
-  const baseUrl = args.baseUrlOverride?.trim() || read.baseUrl
-  if (!baseUrl) {
-    return { ok: false, error: '无法确定业务系统 baseUrl：契约里没有 servers[0].url，请在部署时传 baseUrlOverride' }
-  }
 
   const ops = compileOps(read.spec, serverName)
   if (ops.length === 0) {
     return { ok: false, error: `未能从契约推导出任何可调用 op（systemId=${args.systemId}）` }
+  }
+
+  // ★ 2026-11-17 用户口径：「系统地址」是**用户在浏览器打开的站点**（录制、认系统、取凭据用它），
+  //   真正发请求的 API 常常在另一个端口（如站点 3000 / 接口 7011）。契约里每个 op 的
+  //   `x-origin` 才是 API 的权威地址，所以这里把 API origin 排在系统地址**前面**：
+  //   显式 override → 契约 op 的 origin → servers[0].url → 系统地址（最后兜底）。
+  //   以前直接拿系统地址当 baseUrl → 全部打到前端页面上，回来一堆 404 HTML。
+  const originFromOps = ops.find((o) => typeof o.op.baseUrl === 'string' && o.op.baseUrl !== '')?.op.baseUrl
+  const baseUrl = args.baseUrlOverride?.trim() || originFromOps || read.baseUrl || args.systemBaseUrl?.trim() || ''
+  if (!baseUrl) {
+    return { ok: false, error: '无法确定业务系统 baseUrl：契约里没有 servers[0].url / op 的 origin，请在部署时传 baseUrlOverride' }
   }
 
   if (args.credential && typeof args.credential === 'object') {
@@ -317,13 +331,16 @@ export async function deployLocalConnector(args: DeployLocalArgs): Promise<{ ok:
         instanceName: serverName,
         modules: prevModules,
         note: prev?.note ?? '',
-        baseUrl: prev?.base_url ?? baseUrl,
+        // ★ 2026-11-17：系统行的「系统地址」只接受**站点地址**（systemBaseUrl），
+        //   绝不把 API origin 写进去 —— 两者语义不同，写反了用户就再也找不到自己的系统。
+        baseUrl: prev?.base_url ?? args.systemBaseUrl?.trim() ?? '',
         credentialRef: serverName,
         source: prev?.source ?? 'user',
         state: 'enabled',
       })
-      // 已有行但地址为空 → 用连接器的 baseUrl 回填，录制时才能按 origin 认到这个系统
-      if ((prev?.base_url ?? '') === '' && baseUrl !== '') await store.setBaseUrl(args.systemId, baseUrl)
+      // 已有行但地址为空 → 用站点地址回填，录制时才能按 origin 认到这个系统
+      const siteUrl = args.systemBaseUrl?.trim() ?? ''
+      if ((prev?.base_url ?? '') === '' && siteUrl !== '') await store.setBaseUrl(args.systemId, siteUrl)
       // 实例绑定（防御式）：dasep_connector_instance 若存在同名实例行（云端 / 手工建的 MCP 实例），
       // 补 system_id 关联列——本地 op 工具部署不造该表行，无行则本 UPDATE 为空操作。
       if (dbInstance !== null) {
@@ -440,7 +457,7 @@ export function forgeConnectorTools(): ForgeToolDefinition[] {
     parameters: {
       type: 'object',
       properties: {
-        systemId: str('系统标识（与 openapi_build_spec / openapi_write_contract 一致）'),
+        systemId: str('系统标识（与生成契约时的 systemId 一致，见「设置 → 业务系统」里的编码）'),
         name: str('可选：连接器展示名 / 业务系统展示名'),
         baseUrlOverride: str('可选：业务系统 base URL（契约无 servers[0].url 时必填，例如 https://api.example.com）'),
         credential: {

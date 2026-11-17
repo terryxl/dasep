@@ -1663,6 +1663,39 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             fields: { sessionId: activeIdRef.current ?? null, silentMs: Date.now() - lastActivityAtRef.current },
           });
         }
+        // ★ 2026-11-17「提问/等待操作时切到别的页面，回来显示『回复中断』」根因修复：
+        //   模型调 ask_user_question / 授权问答时，DSH 侧本来就没有「进行中的尝试」
+        //   （activeAttempt=null，模型进程在等用户答复）——快照形状与「回合已死」完全同形。
+        //   以前重挂载后 working 恒为 false：useTurns 把该轮判成已结束 → ChatHistory 落到
+        //   「回复中断：回复被中断，请稍后重试」兜底；同时看门狗/闸门续租也一起停了。
+        //   现在探测一次本会话的挂起问询/授权，有 → 恢复执行态，用户回来仍看到「等待回答」
+        //   并可以继续作答。没有 → 什么都不做（交给看门狗按静默阈值兜底）。
+        if (openingId === undefined && !workingRef.current) {
+          const sidNow = activeIdRef.current ?? "";
+          if (sidNow !== "") {
+            void (async () => {
+              try {
+                const [asks, questions] = await Promise.all([
+                  client.approvalPending(sidNow),
+                  client.userQuestionPending(sidNow),
+                ]);
+                if (!aliveRef.current) return;
+                if (activeIdRef.current !== sidNow) return;
+                if (asks.length === 0 && questions.length === 0) return;
+                if (workingRef.current) return;
+                touchActivity();
+                setWorking(true);
+                log.info("快照无进行中尝试，但本会话仍有挂起问询/授权 → 恢复执行态（回合在等用户答复）", {
+                  op: "follow",
+                  where: "useChatSession.ts#handleFrame",
+                  fields: { sessionId: sidNow, approvals: asks.length, questions: questions.length },
+                });
+              } catch {
+                // 探测失败不影响重挂载主链路；真等用户时下一拍轮询仍会把卡片拉出来。
+              }
+            })();
+          }
+        }
         setStatus("ready");
         // ★ snapshot 帧自带的投影直接回写会话状态实例（零额外请求）：
         //   权限对齐等其它组件随后读同一份，不必再各自单发 session/projections。
@@ -1810,15 +1843,21 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     const sid = activeIdRef.current;
     if (sid) {
       try {
-        const asks = await client.approvalPending(sid);
+        // ★ 2026-11-17：除了「授权问答」，还要把「模型问询（ask_user_question）」算进正常等待。
+        //   问询挂起时链路本来就没有帧：只查 approvalPending 会把「等用户选选项」当成卡死，
+        //   90s 后自动 cancel —— 用户看到的就是「切页回来/没来得及答就回复中断」。
+        const [asks, questions] = await Promise.all([
+          client.approvalPending(sid),
+          client.userQuestionPending(sid),
+        ]);
         if (!workingRef.current) return;
-        if (asks.length > 0) {
-          // 等用户在审批条上做选择：正常的「静默」，刷新计时（下一轮超时再问一次）。
+        if (asks.length > 0 || questions.length > 0) {
+          // 等用户在审批条 / 问询卡片上做选择：正常的「静默」，刷新计时（下一轮超时再问一次）。
           touchActivity();
           return;
         }
       } catch {
-        // 审批探测失败不阻断兜底（轻量查询，通道瞬断时下一轮再问）。
+        // 审批 / 问询探测失败不阻断兜底（轻量查询，通道瞬断时下一轮再问）。
       }
     }
     if (!workingRef.current) return;
