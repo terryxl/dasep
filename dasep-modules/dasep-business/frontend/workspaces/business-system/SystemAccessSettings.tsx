@@ -125,6 +125,8 @@ const STATE_TIP: Record<string, string> = {
 const STATUS_LABEL: Record<string, string> = {
   draft: "草稿",
   committed: "已提交",
+  /** 同一系统后来又提交过更新的契约：这行只是历史关联，不再是当前契约 */
+  superseded: "已被取代",
   approved: "已批准",
 };
 
@@ -825,7 +827,13 @@ export default function SystemAccessSettings() {
                           <span className={styles.ctModule}>{c.moduleScope === "" ? "default" : c.moduleScope}</span>
                           <span className={styles.ctVersion}>{c.version}</span>
                           <span
-                            className={`${styles.sysSt} ${c.status === "draft" ? styles.stWarn : styles.stOk}`}
+                            className={`${styles.sysSt} ${
+                              c.status === "draft"
+                                ? styles.stWarn
+                                : c.status === "superseded"
+                                  ? styles.stMuted
+                                  : styles.stOk
+                            }`}
                           >
                             {STATUS_LABEL[c.status] ?? c.status}
                           </span>

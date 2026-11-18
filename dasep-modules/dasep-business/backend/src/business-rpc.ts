@@ -49,8 +49,9 @@ import {
   listLocalConnectors,
   removeLocalConnector,
 } from './openapi-forge/connector.ts'
-import { buildReflectCatalog, queryReflectView } from './openapi-forge/reflect-catalog.ts'
+import { buildReflectCatalog, callReflectView, queryReflectView, readReflectActions } from './openapi-forge/reflect-catalog.ts'
 import { listViewLayouts, readViewLayout, saveViewLayout, systemIdOfView } from './openapi-forge/view-layout.ts'
+import { readContractSource, saveContractSource } from './openapi-forge/contract-source.ts'
 import { hashContent } from './openapi-forge/contract.ts'
 import { mergeOpenApiSpec } from './openapi-forge/merge-spec.ts'
 import {
@@ -96,6 +97,10 @@ export const BUSINESS_METHODS = {
   viewLayoutGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutGet`,
   viewLayoutList: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutList`,
   viewLayoutSave: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/viewLayoutSave`,
+  reflectActions: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectActions`,
+  reflectCall: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/reflectCall`,
+  contractSourceGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractSourceGet`,
+  contractSourceSave: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/contractSourceSave`,
   forgeConfigGet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigGet`,
   forgeConfigSet: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/forgeConfigSet`,
   deployment: `${BUSINESS_CHANNEL}/${BUSINESS_NS}/deployment`,
@@ -570,6 +575,9 @@ export function businessChannelMethods(): ModuleRpcMethods {
       writeFileSync(canonicalPath, `${JSON.stringify(committed, null, 2)}\n`, 'utf8')
       await store.commitOpenApi(row.id, { version, committedPath: canonicalPath, specHash: mergedHash })
       const repointed = await store.repointCommittedOpenApi(row.system_id, canonicalPath)
+      // 刚提交的这条就是「当前契约」，其余已提交行退成 superseded（用户 2026-11-18：
+      // 多条已提交记录一律以最新为准，不再让界面显示两条"已提交"）
+      const superseded = await store.supersedeOtherCommits(row.system_id, row.id)
       return {
         ok: true as const,
         committedPath: canonicalPath,
@@ -579,6 +587,7 @@ export function businessChannelMethods(): ModuleRpcMethods {
           ...merged.stats,
           mergedVersions,
           repointedContracts: repointed,
+          supersededContracts: superseded,
           archivePath,
         },
       }
@@ -826,6 +835,9 @@ export function businessChannelMethods(): ModuleRpcMethods {
         ? (a.order as unknown[]).filter((v): v is string => typeof v === 'string' && v !== '')
         : undefined
       const hidden = typeof a.hidden === 'boolean' ? a.hidden : undefined
+      const hiddenActions = Array.isArray(a.hiddenActions)
+        ? (a.hiddenActions as unknown[]).filter((v): v is string => typeof v === 'string')
+        : undefined
       const store = requireStore()
       const system = systemId !== '' ? systemId : (await systemIdOfView(store, viewId))
       return saveViewLayout(store, {
@@ -835,11 +847,49 @@ export function businessChannelMethods(): ModuleRpcMethods {
         ...(title !== '' ? { title } : {}),
         ...(order !== undefined && order.length > 0 ? { order } : {}),
         ...(hidden !== undefined ? { hidden } : {}),
+        ...(hiddenActions !== undefined ? { hiddenActions } : {}),
       })
     },
 
-    // 显示设置左侧菜单：该系统的**全部**表单（含已隐藏的）。
-    // 与左树不同——左树不列隐藏项，但设置页必须还能把它们捞回来。
+    // 这张表单在契约里具备的「页面功能按钮」（新增 / 修改 / 删除）+ 各自的显隐
+    'business/reflectActions': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const viewId = typeof a.viewId === 'string' ? a.viewId : ''
+      return readReflectActions(requireStore(), { viewId })
+    },
+
+    // 执行一次真实写操作（新增 / 修改 / 删除）：只认契约里真有的 op，缺接口明确拒绝
+    'business/reflectCall': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const viewId = typeof a.viewId === 'string' ? a.viewId : ''
+      const kind = a.kind
+      if (kind !== 'create' && kind !== 'update' && kind !== 'delete') throw new Error('缺少写操作类型')
+      return callReflectView(requireStore(), {
+        viewId,
+        kind,
+        args: (a.args !== null && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>,
+      })
+    },
+
+    // 契约**整份源码**（「契约源码」页签）：读原文 / 整体保存。
+    // 与显示设置共用同一份正式文件；保存同样留档 history/、版本与 spec_hash 前移。
+    'business/contractSourceGet': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      if (systemId === '') throw new Error('缺少系统 id')
+      return readContractSource(requireStore(), { systemId })
+    },
+
+    'business/contractSourceSave': async (args) => {
+      const a = (args ?? {}) as Record<string, unknown>
+      const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
+      if (systemId === '') throw new Error('缺少系统 id')
+      const text = typeof a.text === 'string' ? a.text : ''
+      if (text === '') throw new Error('缺少契约内容')
+      return saveContractSource(requireStore(), { systemId, text })
+    },
+
+    // 显示设置左侧菜单：该系统的**全部**表单（含已隐藏的）。    // 与左树不同——左树不列隐藏项，但设置页必须还能把它们捞回来。
     'business/viewLayoutList': async (args) => {
       const a = (args ?? {}) as Record<string, unknown>
       const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''

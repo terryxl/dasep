@@ -96,6 +96,7 @@ export default function Composer({
   askBar,
   onLocateView,
   contextTokens,
+  lastModel = null,
 }: {
   text: string;
   onText: (v: string) => void;
@@ -165,6 +166,11 @@ export default function Composer({
   /** 上下文占用（2026-11-05，ContextMeter 数据源）：会话事件流最后一条 assistant/message 的
    *  inputTokens + cacheReadTokens；null = 尚无可显示用量（圆环整体不渲染）。 */
   contextTokens?: number | null;
+  /**
+   * 本会话上一轮实际使用的模型（`useChatSession#lastModel`）。历史会话没有显式选过模型时，
+   * 模型按钮据此在目录加载前就能显示名字，不必等用户点开下拉。
+   */
+  lastModel?: { provider: string; model: string } | null;
 }) {
   const [wsOpen, setWsOpen] = useState(false);
   const [permOpen, setPermOpen] = useState(false);
@@ -985,7 +991,7 @@ export default function Composer({
             <ContextMeter usedTokens={contextTokens ?? null} />
           </Suspense>
           <Suspense fallback={null}>
-            <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} scope={conversationScope} />
+            <ModelPicker onOpenSettings={onOpenSettings} sessionId={sessionId} scope={conversationScope} fallbackModel={lastModel} />
           </Suspense>
           {/* 发送键：工具条最右下角（模型选择器右侧），圆形包裹。
               生成中：输入框为空 → 显示「停止」并走 onStop 中断输出；

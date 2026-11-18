@@ -48,6 +48,12 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    - **manual (default)**: you log in and click through the flows; the sidecar only listens.
    - **`autoCrawl: true`**: after `crawlWaitLoginSec` (default 20s, min 10s) the sidecar takes the window and walks the system: same-origin links breadth-first, **then the sidebar menu** — SPA menus are click targets, not `a[href]`, so link-only crawling reports "crawling" while the window never moves (`crawlMaxPages`, default 60). Add pages the user pasted via `extraUrls`. It **never clicks any button** — auto mode only turns pages; login/logout pages and file downloads are skipped. Anything behind a button (修改 / 删除 / 保存 …) is only captured in **manual** mode, where the user clicks it themselves and every xhr/fetch is recorded regardless of method (`crawlActions` is deprecated and ignored).
    Either way every visited page also yields a `page-meta.ndjson` row (title, breadcrumb, table headers, `label`/`placeholder` field names, button texts) — evidence for field labels, not a place to invent text.
+
+   **Two things the recording message must say out loud** (same words in the chat line and in the 录制进度 question card's description — the user has asked for this twice):
+   1. 自动遍历只翻页面、点左侧菜单，**绝不点任何按钮**；
+   2. 所以 **新增 / 修改 / 删除** 这类按钮背后的接口，**要你自己在页面上点一次**才录得到（自动模式不会替你点，也不会替你确认）。
+
+   Do not describe auto mode as "它会帮你点一遍页面上的操作" — it does not touch buttons, and users plan their work around that sentence.
 3. **`openapi_record_stop`** — stop, persist the corpus, return capture-quality stats (requests, kept, per-noise-class drops, hosts) plus `corpus-summary.json`. Large `dropped` is normal filtering; only `kept=0` is alarming (usually the user did not really operate).
 4. **`openapi_build_spec`** — compile the draft; `evidence` is `native` or `har`.
    When topping up coverage, pass earlier corpus dirs via `corpusDirs` (new recordings append to the same dir by default, so a plain rebuild usually suffices).

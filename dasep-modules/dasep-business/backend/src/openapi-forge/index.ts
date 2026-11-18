@@ -60,7 +60,9 @@ const recordStartTool: ForgeToolDefinition = {
     '打开有界面的浏览器开始旁观抓包（XHR/Fetch）。默认由用户自己登录。' +
     'autoLogin=true 时从「设置 · 业务系统」的加密凭据取账号密码自动登录（填表 + 点登录），只在显式开启时生效；' +
     '凭据只经内存传给录制器，不落语料、不进日志。' +
-    'autoCrawl=true 时登录完成后接管窗口同源遍历（只导航 + 白名单只读按钮），并采集每页 DOM 元信息给字段补中文名。',
+    'autoCrawl=true 时登录完成后接管窗口同源遍历（只导航 + 点左侧菜单，**绝不点任何按钮**），并采集每页 DOM 元信息给字段补中文名。' +
+    '★ 回复用户时**必须直说**：自动遍历不会替你点按钮，新增 / 修改 / 删除 背后的接口要用户自己在页面上点一次才录得到。' +
+    '这句话要同时出现在聊天正文与「录制进度」选择卡的描述里（用户已就此提过两次）。',
   parameters: {
     type: 'object',
     properties: {
@@ -73,7 +75,11 @@ const recordStartTool: ForgeToolDefinition = {
       },
       username: str('可选：覆盖 vault 里的用户名（仅调试用；填了就不读凭据库）'),
       password: str('可选：覆盖 vault 里的密码（仅调试用；不落盘、不回显）'),
-      autoCrawl: { type: 'boolean', description: '是否自动遍历（默认 false：由用户自己点）' },
+      autoCrawl: {
+        type: 'boolean',
+        description:
+          '自动遍历页面与左侧菜单（默认 false：完全由用户自己点）。开启后**仍然不会点任何按钮**——新增/修改/删除 只能由用户手动点击采集，回复里必须讲清。',
+      },
       extraUrls: {
         type: 'array',
         items: { type: 'string' },

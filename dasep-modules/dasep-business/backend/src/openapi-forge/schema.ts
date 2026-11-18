@@ -140,6 +140,34 @@ export interface BusinessSystemOpenApiRow {
   updated_at: number
 }
 
+/**
+ * 一个系统可能留下**多条**已提交行（同一次导入 → 一条记录，多次导入就多行，全部指向同一份
+ * `contract.json`）。读者永远只需要**最新那一条**：
+ *   - 优先 `updated_at` 新的（提交 / 就地改写都会前移它）；
+ *   - 时间相同（旧数据里偶见）就按 `id` 大的算新；
+ *   - 文件已经不在的（被手工删过）先排除。
+ *
+ * ★ 用户 2026-11-18 明确要求「这种情况应该自动取最新的」 —— 所以取最新是**默认口径**，
+ *   不再靠界面上的行顺序或 `find()` 的数组顺序碰运气。
+ */
+export function pickCurrentCommit(
+  rows: readonly BusinessSystemOpenApiRow[],
+  opts: { requireFile?: boolean; exists?: (path: string) => boolean } = {},
+): BusinessSystemOpenApiRow | undefined {
+  const exists = opts.exists ?? (() => true)
+  const candidates = rows.filter((row) => {
+    if (row.committed_path === '') return false
+    if (opts.requireFile === true && !exists(row.committed_path)) return false
+    return true
+  })
+  if (candidates.length === 0) return undefined
+  return candidates.reduce((best, row) => {
+    if (row.updated_at > best.updated_at) return row
+    if (row.updated_at < best.updated_at) return best
+    return row.id > best.id ? row : best
+  })
+}
+
 // ───────────────────────────────────────────────────────────── DAO
 export class BusinessSystemStore {
   /**
@@ -369,6 +397,30 @@ export class BusinessSystemStore {
            committed_path = ?, updated_at = strftime('%s','now') * 1000
          WHERE id = ?`,
         [committedPath, row.id],
+      )
+      changed += 1
+    }
+    return changed
+  }
+
+  /**
+   * 有了新的「当前契约」后，把这个系统其余已提交行标成 `superseded`（已被取代）。
+   *
+   * 只是状态标记：文件、版本、hash 一律不动 —— 旧内容本来就在 `history/`，行留着可查历史，
+   * 但界面与读者不需要再把它当作"当前契约"。
+   * @returns 被标记的行数
+   */
+  async supersedeOtherCommits(systemId: string, keepId: number): Promise<number> {
+    const rows = await this.db.query<BusinessSystemOpenApiRow>(
+      "SELECT * FROM dasep_business_system_openapi WHERE system_id = ? AND status = 'committed'",
+      [systemId],
+    )
+    let changed = 0
+    for (const row of rows) {
+      if (row.id === keepId) continue
+      await this.db.exec(
+        "UPDATE dasep_business_system_openapi SET status = 'superseded', updated_at = strftime('%s','now') * 1000 WHERE id = ?",
+        [row.id],
       )
       changed += 1
     }

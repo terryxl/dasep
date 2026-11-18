@@ -24,9 +24,9 @@ import { buildDetailView, buildFormView, buildListView, compose, type ResolvedCo
 import { fixtureToViewConfig, type RfFormFixture } from '../data/reflect-forms/index.ts'
 import { businessAccess, findView, scopeLabel, specOfViewId } from '../data/reflect.ts'
 import { connectorDisplayNameOf, viewOfBusiness } from '../data/permission-catalog.ts'
-import { DataListView, SchemaDetail, SchemaForm, ViewActions, type QueryPatch, type ViewActionContext, type QuoteAskPayload, type QuoteAskRefData, resolveActionIntent, useTableDataVersion, ICONS, toast } from '@dasep-ai/component'
+import { DataListView, SchemaDetail, SchemaForm, ViewActions, ConfirmDialog, type QueryPatch, type ViewActionContext, type QuoteAskPayload, type QuoteAskRefData, resolveActionIntent, useTableDataVersion, ICONS, toast } from '@dasep-ai/component'
 // 「引用提问」交接载荷（统一信封 + 分支内容，见 store/quoteAsk.ts）
-import { createRpcClient } from '../services/client.ts'
+import { createRpcClient, type ReflectActionDto } from '../services/client.ts'
 import lb from '../styles/library.module.scss'
 import styles from '../styles/reflect-view.module.scss'
 
@@ -225,6 +225,13 @@ export default function ReflectFormView({
     const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
     /** 取数提示（真实目录未部署 / 请求失败时给一句人话；空 = 正常）。 */
     const [loadNote, setLoadNote] = useState("")
+    /** 写操作提交中（防重复点） */
+    const [saving, setSaving] = useState(false)
+    /** 重拉列表的令牌：写成功 / 手工刷新后自增 */
+    const [reloadToken, setReloadToken] = useState(0)
+    const reload = () => setReloadToken((v) => v + 1)
+    /** 非空 = 等用户确认删除（真实契约模式） */
+    const [pendingDelete, setPendingDelete] = useState<string | number | null>(null)
 
     /** 本表单的 mock 表格坐标（`<connectorId>.<entity>`）—— 真实目录没有这一层，为 `undefined`。 */
     const table = useMemo(() => {
@@ -244,6 +251,32 @@ export default function ReflectFormView({
      * `bumpTableData()`）。取不到就保留当前行 —— 取数失败不该让页面白屏。
      */
     const dataVersion = useTableDataVersion()
+
+    /** 真实契约模式（没有 mock 表格坐标）：写操作要打到真实接口，而不是改内存行。 */
+    const realMode = table === undefined
+    /** 契约里的页面功能按钮（新增 / 修改 / 删除）——没有的不会出现在列表上。 */
+    const [actions, setActions] = useState<ReflectActionDto[]>([])
+    useEffect(() => {
+        if (!realMode) {
+            setActions([])
+            return
+        }
+        let alive = true
+        void (async () => {
+            try {
+                const res = await client.reflectActions(viewId)
+                if (alive) setActions(res.ops)
+            } catch {
+                if (alive) setActions([])
+            }
+        })()
+        return () => {
+            alive = false
+        }
+    }, [realMode, viewId])
+    const createEnabled = actions.some((a) => a.kind === 'create' && !a.hidden)
+    const updateEnabled = actions.some((a) => a.kind === 'update' && !a.hidden)
+    const deleteEnabled = actions.some((a) => a.kind === 'delete' && !a.hidden)
     /** 取数失败弹 toast：同一表单同一句话 6 秒内只弹一次（切表单 / 数据版本变化会重复触发取数）。 */
     const noteToastRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
     const notifyFailure = (message: string): void => {
@@ -303,7 +336,7 @@ export default function ReflectFormView({
         return () => {
             alive = false
         }
-    }, [table, dataVersion, viewId])
+    }, [table, dataVersion, viewId, reloadToken])
     /** 非空 = 正在看这条记录的「查看页」，空 = 回到列表。 */
     const [viewing, setViewing] = useState<Readonly<Record<string, unknown>> | null>(null)
     /** 非空 = 正在「新建 / 编辑」的表单页；提交 / 取消后置空回到列表（编辑可退回查看页）。 */
@@ -321,7 +354,7 @@ export default function ReflectFormView({
         if (!compiled) return undefined
         const searchFields = (compiled.view.list?.searchable ?? []).map((field) => field.name)
         const { rows: pageRows, total } = localQuery(rows, state, searchFields)
-        return buildListView(
+        const built = buildListView(
             compiled.view,
             { items: pageRows, total },
             {
@@ -334,7 +367,23 @@ export default function ReflectFormView({
                 total,
             },
         )
-    }, [compiled, rows, state])
+        // 真实契约模式：把契约里真有的写能力挂到工具栏 / 行尾（缺哪个就不出哪个）
+        if (!realMode) return built
+        const toolbar = [...built.toolbar]
+        if (createEnabled && !toolbar.some((a) => a.intent.kind === 'create')) {
+            toolbar.unshift({ id: 'create', label: '新增', intent: { kind: 'create' }, variant: 'primary', disabled: false })
+        } else if (!createEnabled) {
+            for (let i = toolbar.length - 1; i >= 0; i -= 1) if (toolbar[i].intent.kind === 'create') toolbar.splice(i, 1)
+        }
+        const rowActions = [...built.rowActions]
+        if (updateEnabled && !rowActions.some((a) => a.id === 'edit')) {
+            rowActions.push({ id: 'edit', label: '修改', intent: { kind: 'update' }, variant: 'default', bind: 'record', disabled: false })
+        }
+        if (deleteEnabled && !rowActions.some((a) => a.id === 'delete')) {
+            rowActions.push({ id: 'delete', label: '删除', intent: { kind: 'delete' }, variant: 'danger', bind: 'record', disabled: false })
+        }
+        return { ...built, toolbar, rowActions }
+    }, [compiled, rows, state, realMode, createEnabled, updateEnabled, deleteEnabled])
 
     /** 查看页模型：有选中的记录、且该资源有 detail 视图时才建（否则 buildDetailView 会抛）。 */
     const detailModel = useMemo(() => {
@@ -376,8 +425,31 @@ export default function ReflectFormView({
 
     const primaryKey = compiled.view.primaryKey
 
-    const remove = (ids: readonly (string | number)[]) => {
+    /**
+     * 删除：真实契约模式下去调契约里的 delete 接口（`id` 由后端按路径参数名补位），
+     * 成功后再重拉一次列表；本地 mock 模式仍然只改内存行。
+     */
+    const remove = async (ids: readonly (string | number)[]) => {
         if (ids.length === 0) return
+        if (realMode && deleteEnabled) {
+            const failed: string[] = []
+            for (const id of ids) {
+                try {
+                    const res = await client.reflectCall(viewId, 'delete', { id })
+                    if (!res.ok) failed.push(res.error ?? `HTTP ${res.status}`)
+                } catch (e) {
+                    failed.push(String((e as Error)?.message ?? e))
+                }
+            }
+            if (failed.length > 0) {
+                toast(`删除失败：${failed[0]}`, { kind: 'error' })
+                return
+            }
+            toast(ids.length > 1 ? `已删除 ${ids.length} 条` : '已删除', { kind: 'success' })
+            setState((prev) => ({ ...prev, selection: [] }))
+            reload()
+            return
+        }
         const keys = new Set(ids.map(String))
         setRows((prev) => prev.filter((row) => !keys.has(String(row[primaryKey] ?? ''))))
         setState((prev) => ({ ...prev, selection: [] }))
@@ -395,10 +467,31 @@ export default function ReflectFormView({
         setForm({ mode: 'create', values: defaultsOf(compiled.view), dirty: false })
     }
 
-    /** 保存「编辑」：按主键替换本地行；其他字段（如只读的 id）随原行保留。 */
+    /** 保存「编辑」：真实契约模式调 update（带主键 + 整行作为 body）；mock 模式只换本地行。 */
     const submitEdit = (values: Record<string, unknown>) => {
         const key = form?.recordId
         if (key === undefined) return
+        if (realMode && updateEnabled) {
+            void (async () => {
+                try {
+                    setSaving(true)
+                    const res = await client.reflectCall(viewId, 'update', { id: key, body: values })
+                    if (!res.ok) {
+                        toast(`修改失败：${res.error ?? `HTTP ${res.status}`}`, { kind: 'error' })
+                        return
+                    }
+                    toast('已提交修改', { kind: 'success' })
+                    setForm(null)
+                    setViewing(null)
+                    reload()
+                } catch (e) {
+                    toast(`修改失败：${String((e as Error)?.message ?? e)}`, { kind: 'error' })
+                } finally {
+                    setSaving(false)
+                }
+            })()
+            return
+        }
         setRows((prev) =>
             prev.map((row) => (String(row[primaryKey]) === String(key) ? { ...row, ...values } : row)),
         )
@@ -406,8 +499,29 @@ export default function ReflectFormView({
         setViewing(null)
     }
 
-    /** 保存「新建」：主键缺省时补一个临时 id（mock 不落库）。 */
+    /** 保存「新建」：真实契约模式调 add/create；mock 模式补一个临时 id。 */
     const submitCreate = (values: Record<string, unknown>) => {
+        if (realMode && createEnabled) {
+            void (async () => {
+                try {
+                    setSaving(true)
+                    const res = await client.reflectCall(viewId, 'create', { body: values })
+                    if (!res.ok) {
+                        toast(`新增失败：${res.error ?? `HTTP ${res.status}`}`, { kind: 'error' })
+                        return
+                    }
+                    toast('已提交新增', { kind: 'success' })
+                    setForm(null)
+                    setViewing(null)
+                    reload()
+                } catch (e) {
+                    toast(`新增失败：${String((e as Error)?.message ?? e)}`, { kind: 'error' })
+                } finally {
+                    setSaving(false)
+                }
+            })()
+            return
+        }
         const id = asId(values[primaryKey]) ?? `NEW-${Date.now()}`
         setRows((prev) => [...prev, { ...values, [primaryKey]: id }])
         setForm(null)
@@ -538,8 +652,11 @@ export default function ReflectFormView({
                 break
             case 'delete': {
                 const target = intent.id ?? asId(context.record?.[primaryKey])
-                if (target !== undefined) remove([target])
-                // 正在看的那条被删了：退回列表
+                if (target !== undefined) {
+                    // 真实契约模式：删除是不可撤销的写操作，先二次确认；mock 模式维持原来的直接删
+                    if (realMode && deleteEnabled) setPendingDelete(target)
+                    else void remove([target])
+                }
                 setViewing(null)
                 break
             }
@@ -649,6 +766,25 @@ export default function ReflectFormView({
                         className={styles.fill}
                     />
                 </>
+            )}
+            {pendingDelete !== null && (
+                <ConfirmDialog
+                    title="删除这条记录？"
+                    description={
+                        <>
+                            <p>这会直接调用契约里的删除接口，<b>真实删除业务系统里的数据，不可撤销</b>。</p>
+                            <p>主键：{String(pendingDelete)}</p>
+                        </>
+                    }
+                    confirmText="删除"
+                    danger
+                    onConfirm={() => {
+                        const target = pendingDelete
+                        setPendingDelete(null)
+                        void remove([target])
+                    }}
+                    onCancel={() => setPendingDelete(null)}
+                />
             )}
         </div>
     )

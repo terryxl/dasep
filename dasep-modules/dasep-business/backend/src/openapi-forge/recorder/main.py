@@ -969,8 +969,9 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
             nav_selector = str(args.get("crawlNavSelector") or "").strip()
             crawl_note = (
                 f"已启动自动遍历：入口 {len(seeds)} 个、上限 {max_pages} 页、"
-                f"先等 {int(wait_login)}s，只读按钮 {actions or '未开启'}"
+                f"先等 {int(wait_login)}s；只翻页面和左侧菜单，**不点任何按钮**"
                 + (f"，导航选择器 {nav_selector}" if nav_selector else "，导航按结构自动识别")
+                + "。新增/修改/删除 这类按钮背后的接口要用户自己点一次才会被采集。"
             )
             asyncio.create_task(_crawl(page, seeds, max_pages, wait_login, actions, nav_selector))
 

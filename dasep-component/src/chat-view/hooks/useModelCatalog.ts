@@ -38,7 +38,7 @@ import { describeSettingsCached } from '../services/describeSettingsCache.ts'
 import { errorFields } from '../services/log.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import { describeRpcError } from '../services/rpcMessages.ts'
-import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups, visibleProviderRoutes, modelContextWindows } from '../components/chat/catalogView.ts'
+import { declaredLlmRoutes, visibleCatalogFailures, visibleModelGroups, visibleProviderRoutes, modelContextWindows, currentVisibleSelection } from '../components/chat/catalogView.ts'
 
 const client: RpcClient = createRpcClient()
 const log = getDefaultLogger('dasep-ui.model-catalog')
@@ -143,11 +143,6 @@ function errorText(error: unknown): string {
   return typeof code === 'string' && code !== '' ? `${code}：${message}` : message
 }
 
-/** 该选择是否落在可见行里（**过滤后**的列表才算数）。 */
-function hasRow(rows: readonly CatalogModelRow[], selection: ModelSelection): boolean {
-  return rows.some((row) => row.provider === selection.provider && row.model.id === selection.model)
-}
-
 export interface UseModelCatalog {
   /** DSH 返回的原始目录（**未过滤**，含基座自带 provider）；诊断 / 兜底用。 */
   readonly catalog: ModelCatalog | null
@@ -183,8 +178,9 @@ export interface UseModelCatalog {
 /**
  * 订阅 DSH 模型目录（已按 `visibleProviderRoutes()` 的通用规则过滤）。
  * @param active - 是否正在使用（弹层打开时传 true 才会触发加载）。
+ * @param fallback - 会话上一轮实际使用的模型；仅在本地指针为空时顶上，目录加载后按可见行校验。
  */
-export function useModelCatalog(active = true): UseModelCatalog {
+export function useModelCatalog(active = true, fallback: ModelSelection | null = null): UseModelCatalog {
   const [view, setView] = useState<CatalogView | null>(cache?.value ?? null)
   const [status, setStatus] = useState<ModelCatalogStatus>(cache === null ? 'idle' : 'ready')
   const [error, setError] = useState<string | null>(null)
@@ -267,24 +263,17 @@ export function useModelCatalog(active = true): UseModelCatalog {
   )
 
   const current = useMemo<ModelSelection | null>(() => {
-    // 2026-11-06 修：目录未加载（rows 为空）时不能因为「picked 不在列表里」就丢掉 picked——
-    // 目录只在下拉打开时才加载，而进入会话页 useEffect 刚从 SQLite 读回会话模型、setPicked 后，
-    // rows 还是空的。旧判据 hasRow(rows, picked)=false 会把 picked 当无效值丢弃，
-    // 按钮直接退化成「选择模型」——用户实报「每次进聊天页面模型并没有设置」。
-    // 现在：rows 为空（目录还没拉）时直接信任 picked；目录加载完再按可见列表校验。
-    if (picked !== null) {
-      if (rows.length === 0) return picked;
-      if (hasRow(rows, picked)) return picked;
-    }
-    // 回落 DSH 全局默认 —— 但 profile 里那个默认指着 deepseek-official，
-    // 被筛掉后不能显示成"当前模型"，否则弹层会出现一个列表里根本没有的名字
-    if (rows.length > 0) {
-      const fallback = catalog?.default ?? null;
-      return fallback !== null && hasRow(rows, fallback) ? fallback : null;
-    }
-    // rows 空、picked 也空 → 目录未加载且无本地指针：等目录回来
-    return null;
-  }, [picked, rows, catalog]);
+    // 2026-11-18 修：目录只在弹层打开时才拉。进一个没有显式选过模型的会话时，
+    // 本地指针为空、rows 也为空，旧逻辑只能显示「选择模型」，直到用户点开弹层。
+    // 会话上一轮实际使用的模型（调用方从 request/header 投影拿到）此时已经可用，
+    // 让它顶在 catalog.default 之前；目录加载后仍按可见行校验，下架模型不会冒出来。
+    return currentVisibleSelection({
+      picked,
+      fallback,
+      rows,
+      catalogDefault: catalog?.default ?? null,
+    })
+  }, [picked, fallback, rows, catalog]);
 
   const currentRow = useMemo<CatalogModelRow | null>(
     () =>

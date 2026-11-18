@@ -14,6 +14,7 @@ import VirtualTurnList, { type VirtualTurnListHandle } from "./VirtualTurnList";
 import { useTurns, type Turn } from "./turn/useTurns";
 import { useChatProjection } from "./projection/useChatProjection";
 import type { CompactionSummary, ProjectionEvent, TurnProjection } from "./projection/chatProjection";
+import { isIntermediateReplySeq } from "./projection/chatProjection";
 import { groupTurn, type ProcessGroup, type ProcessMember } from "./projection/processGroups";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
@@ -1402,12 +1403,7 @@ const MessageRow = memo(function MessageRow({
   // （期间轮次看起来没在跑），轮结束后这段中间输出被 `!active` 强行推进气泡、加粗显示成
   // 答复，而真正的呈现位置应是执行块里的「模型回复」行（用户给的对照截图 2）。
   // 判据：该条消息的 seq 在投影里对应的 assistant-step 明确带工具调用 = 中间输出。
-  const isIntermediateReply = useMemo<boolean>(() => {
-    if (!pt || msg.seq === null) return false;
-    return pt.nodes.some(
-      (n) => n.kind === "assistant-step" && n.seq === msg.seq && n.hasToolCalls,
-    );
-  }, [pt, msg.seq]);
+  const isIntermediateReply = useMemo<boolean>(() => isIntermediateReplySeq(pt, msg.seq), [pt, msg.seq]);
   // 本轮**没有**最终答复（最后一条带正文的步骤带工具调用 / 只在等用户操作）→ 执行块
   // 轮结束后也必须保持展开，否则中间输出被折叠吞掉、又不许进气泡 = 正文凭空消失。
   const noFinalReply = useMemo<boolean>(() => {

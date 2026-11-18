@@ -1060,6 +1060,15 @@
   flex-direction: column;
   align-items: stretch;
   width: 100%;
+  /* 2026-11-18 用户定版：中间输出要和「深度思考」一眼区分开，做成独立卡片，
+     不再与最终答复一样铺成裸文本。左侧品牌色细条 = 「这是过程中的模型回复」。 */
+  box-sizing: border-box;
+  margin: 4px 0 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid var(--brand);
+  border-radius: 8px;
 }
 /* 折叠态（默认）：去限高、不出滚动条（覆盖 .thinkingDetail 的 max-height:110px/overflow-y:auto）。 */
 .replyWrap .replyMarkdown {
@@ -1205,7 +1214,12 @@
 /* 思考执行折叠块（内联在 AI 消息正文上方） */
 .execBlock {
   margin: 2px 0 6px;
-  background: transparent;
+  /* 2026-11-18 用户定版：执行过程做成独立卡片，与裸文本答复区分。 */
+  box-sizing: border-box;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 0 10px 6px;
   width: 100%; // 占满整个消息列宽，不固定宽度
 }
 .execHead {

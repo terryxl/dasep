@@ -19,7 +19,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { projectChat, type ProjectionEvent, type TurnProjection } from '../dasep-component/src/chat-view/components/chat/projection/chatProjection.ts'
+import { projectChat, isIntermediateReplySeq, type ProjectionEvent, type TurnProjection } from '../dasep-component/src/chat-view/components/chat/projection/chatProjection.ts'
 
 /* ── 事件构造助手（wire record 形状） ── */
 
@@ -1127,5 +1127,48 @@ describe('intern-s1 工具调用 token 清洗（2026-11-06 问题2）', () => {
     const p = projectChat(events)
     const steps = nodesOf(p.turns[0], 'assistant-step')
     assert.equal(steps[0].text, '开头正文结尾')
+  })
+})
+
+describe('中间输出 / 最终答复分流（2026-11-18 补强）', () => {
+  it('工具调用走独立事件、正文块里看不到 tool-call 时，靠轮内位置也能认出中间输出', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([{ type: 'text', text: '先探测一下' }], { step: 1 }),
+      toolCall('c1', 'read', {}, 1, 1),
+      assistantMsg([{ type: 'text', text: '这是最终答复' }], { step: 2 }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const p = projectChat(events)
+    const t = p.turns[0]
+    const steps = nodesOf(t, 'assistant-step')
+    assert.equal(steps.length, 2)
+    // 旧判据只看内容块里的 tool-call，这里必然是 false —— 正是误判的根源。
+    assert.equal(steps[0].hasToolCalls, false)
+    assert.equal(isIntermediateReplySeq(t, steps[0].seq as number), true)
+    assert.equal(isIntermediateReplySeq(t, steps[1].seq as number), false)
+  })
+
+  it('最后一条正文仍带工具调用 → 整轮没有最终答复，也按中间输出处理', () => {
+    const events = [
+      turnStart(1),
+      userMsg('问'),
+      assistantMsg([
+        { type: 'text', text: '边说边做' },
+        { type: 'tool-call', id: 'c2', name: 'read', arguments: '{}' },
+      ], { step: 1 }),
+      turnEnd(1, { kind: 'completed' }),
+    ]
+    const t = projectChat(events).turns[0]
+    const step = nodesOf(t, 'assistant-step')[0]
+    assert.equal(step.hasToolCalls, true)
+    assert.equal(isIntermediateReplySeq(t, step.seq as number), true)
+  })
+
+  it('无投影 / 无 seq → 非中间输出（保持原显示，不误吞）', () => {
+    assert.equal(isIntermediateReplySeq(null, 1), false)
+    assert.equal(isIntermediateReplySeq(undefined, 1), false)
+    assert.equal(isIntermediateReplySeq(projectChat([turnStart(1)]).turns[0], null), false)
   })
 })

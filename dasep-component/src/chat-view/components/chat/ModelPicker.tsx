@@ -97,12 +97,15 @@ export default function ModelPicker({
   onOpenSettings,
   sessionId,
   scope = "main",
+  fallbackModel = null,
 }: {
   onOpenSettings: (page?: string) => void;
   /** 当前真实会话 id：传入时把模型选择同步到该会话（selectModel）；缺省只写本地指针。 */
   sessionId?: string | null;
   /** 窗口归属（主任务对话 / 员工单聊 / 群聊），决定读哪个会话状态实例；共用组件靠它隔离。 */
   scope?: SessionScope;
+  /** 会话上一轮实际使用的模型：会话库没存模型、目录又未加载时的按钮回显兜底。 */
+  fallbackModel?: ModelSelection | null;
 }) {
   const sid = sessionId ?? null;
   const stateKey = conversationKey(scope, sid);
@@ -129,7 +132,7 @@ export default function ModelPicker({
   // 前者要遍历所有 provider 逐个 listModels、后者拉全量设置，是进对话页最重的一对请求，
   // 而工具条上只需要一个名字。关闭态用 modelStore 里上次的显示名兜底（见 fallbackName）。
   const { groups, failures, current, currentRow, status, error, reload, select, applying, applyError, contextWindows } =
-    useModelCatalog(open);
+    useModelCatalog(open, fallbackModel);
 
   /**
    * 目录未加载时按钮文案兜底：上次展示过的显示名，**按当前 current 校验**

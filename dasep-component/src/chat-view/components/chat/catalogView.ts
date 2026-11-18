@@ -266,3 +266,30 @@ export function activeEffortId(
   const fallback = model?.reasoning?.defaultEffort
   return typeof fallback === 'string' && fallback !== '' ? fallback : null
 }
+
+/**
+ * 关闭态「当前模型」解析（2026-11-18 真机反馈）。
+ *
+ * 背景：模型目录只在打开弹层时才拉；进一个**没有显式选过模型**的历史会话时，
+ * `sessionMeta/get` 返回空 model，本地指针被清空，目录又还没加载，按钮只能显示
+ * 「选择模型」——用户点一下弹层目录回来才突然有名字。对话里上一轮实际用的模型
+ * （`request/header` 投影）此时已经能拿到，用它兜底即可，且完全不发 RPC、不写库。
+ *
+ * 优先级：本地指针 → 会话实际模型（本参数）→ DSH 全局默认。
+ * 目录未加载（rows 为空）时信任前两者；目录加载后必须用可见行校验，避免展示
+ * 一个列表里根本不存在的模型（模型下架 / provider 失效）。
+ */
+export function currentVisibleSelection(input: {
+  readonly picked: ModelSelection | null
+  readonly fallback: ModelSelection | null
+  readonly rows: readonly { readonly provider: string; readonly model: { readonly id: string } }[]
+  readonly catalogDefault: ModelSelection | null
+}): ModelSelection | null {
+  const inRows = (sel: ModelSelection | null): boolean =>
+    sel !== null && input.rows.some((row) => row.provider === sel.provider && row.model.id === sel.model)
+  const known = (sel: ModelSelection | null): boolean =>
+    sel !== null && (input.rows.length === 0 || inRows(sel))
+  if (known(input.picked)) return input.picked
+  if (known(input.fallback)) return input.fallback
+  return input.rows.length > 0 && inRows(input.catalogDefault) ? input.catalogDefault : null
+}

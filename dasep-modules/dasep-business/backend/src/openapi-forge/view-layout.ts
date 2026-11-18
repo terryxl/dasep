@@ -15,13 +15,15 @@
  *
  * ⚠️ 只吃 `BusinessSystemStore` + 文件系统，不碰 DSH / cordis（便于 node 冒烟）。
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { deriveFromOpenApiDocument, getDefaultLogger, logCatch } from '@dasep-ai/common'
+import { recordChange, specDelta } from './contract-history.ts'
 import { applySchemaI18n, attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { stableSpecHash } from './contract-import.ts'
 import { mergeDerivedSpecs } from './reflect-catalog.ts'
 import type { BusinessSystemStore } from './schema.ts'
+import { pickCurrentCommit } from './schema.ts'
 
 const log = () => getDefaultLogger('dasep.business.forge')
 const WHERE = { file: 'dasep-business/backend/src/openapi-forge/view-layout.ts', fn: 'readViewLayout' }
@@ -101,16 +103,47 @@ export function viewHiddenList(doc: Record<string, unknown>): string[] {
   return Array.isArray(raw) ? raw.filter((n): n is string => typeof n === 'string' && n !== '') : []
 }
 
-/** 按 viewId 找回契约里对应的 list op（`viewId` 就是目录里那份 ResourceSpec 的 id）。 */
-async function resolveTarget(
+/** 某张视图「页面功能按钮」里被隐藏的能力名（文档级 `x-dasep-action-hidden`，键是同款尾部）。 */
+export function viewHiddenActions(doc: Record<string, unknown>, tail: string): string[] {
+  const map = doc['x-dasep-action-hidden']
+  if (map === null || typeof map !== 'object' || Array.isArray(map)) return []
+  const list = (map as Record<string, unknown>)[tail]
+  return Array.isArray(list) ? list.filter((n): n is string => typeof n === 'string' && n !== '') : []
+}
+
+/** 写回「页面功能按钮」的隐藏清单；空数组就整条删掉（不留空壳）。返回写后的清单。 */
+function applyActionHidden(
+  doc: Record<string, unknown>,
+  tail: string,
+  next: readonly string[] | undefined,
+): string[] {
+  if (next === undefined) return viewHiddenActions(doc, tail)
+  const rawMap = doc['x-dasep-action-hidden']
+  const map =
+    rawMap !== null && typeof rawMap === 'object' && !Array.isArray(rawMap)
+      ? ({ ...(rawMap as Record<string, unknown>) } as Record<string, unknown>)
+      : {}
+  const clean = [...new Set(next.map((k) => String(k).trim()).filter((k) => k !== ''))]
+  if (clean.length === 0) delete map[tail]
+  else map[tail] = clean
+  if (Object.keys(map).length === 0) delete doc['x-dasep-action-hidden']
+  else doc['x-dasep-action-hidden'] = map
+  return clean
+}
+
+/** 按 viewId 找回契约里对应的 list op（`viewId` 就是目录里那份 ResourceSpec 的 id）。 */async function resolveTarget(
   store: BusinessSystemStore,
   systemId: string,
   viewId: string,
 ): Promise<ResolvedTarget> {
   const rows = await store.listOpenApi(systemId)
+  // 多次导入会留下多条已提交行（同一份 contract.json）——一律取最新那条，避免读到旧版本号
   const row =
-    rows.find((r) => r.status === 'committed' && r.committed_path !== '' && existsSync(r.committed_path)) ??
-    rows.find((r) => r.committed_path !== '' && existsSync(r.committed_path))
+    pickCurrentCommit(
+      rows.filter((r) => r.status === 'committed'),
+      { requireFile: true, exists: existsSync },
+    ) ??
+    pickCurrentCommit(rows, { requireFile: true, exists: existsSync })
   if (row === undefined) throw new Error(`系统 ${systemId} 还没有已提交的契约文件，先去导入契约`)
 
   const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
@@ -320,8 +353,23 @@ export async function saveViewLayout(
     order?: readonly string[]
     /** 是否在左树 / 全域数映里隐藏这张视图（true 隐藏、false 显示；不传 = 不改） */
     hidden?: boolean
+    /**
+     * 这张表单的**页面功能按钮**里要隐藏哪些（`create`/`update`/`delete`）。
+     *
+     * 不传 = 不改；传空数组 = 全部恢复显示。存文档级 `x-dasep-action-hidden`
+     * （键是与前缀无关的视图尾部，值是隐藏的能力名），全域数映据此决定出不出按钮。
+     */
+    hiddenActions?: readonly string[]
   },
-): Promise<{ ok: true; version: string; specHash: string; columns: ViewColumn[]; title: string; hidden: boolean }> {
+): Promise<{
+  ok: true
+  version: string
+  specHash: string
+  columns: ViewColumn[]
+  title: string
+  hidden: boolean
+  hiddenActions: string[]
+}> {
   const target = await resolveTarget(store, args.systemId, args.viewId)
   const wanted = args.columns
     .map((c) => ({ field: String(c.field ?? '').trim(), label: String(c.label ?? '').trim() }))
@@ -329,7 +377,10 @@ export async function saveViewLayout(
   // 只改名 / 只排序 / 只隐藏时不必带列（前端「改完立刻保存」就是这么调的）
   const nameOnly =
     wanted.length === 0 &&
-    (String(args.title ?? '').trim() !== '' || (args.order?.length ?? 0) > 0 || args.hidden !== undefined)
+    (String(args.title ?? '').trim() !== '' ||
+      (args.order?.length ?? 0) > 0 ||
+      args.hidden !== undefined ||
+      args.hiddenActions !== undefined)
   if (wanted.length === 0 && !nameOnly) throw new Error('至少要保留一列')
   const unknown = wanted.filter((c) => !target.fieldNames.includes(c.field))
   if (unknown.length > 0) {
@@ -339,6 +390,8 @@ export async function saveViewLayout(
   const raw = JSON.parse(readFileSync(target.contractPath, 'utf8')) as Record<string, unknown>
   const doc = specOf(raw)
   if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${target.contractPath}`)
+  /** 改动前的文档：用来判断"其实没改"（没改就不写盘、不占版本号、不记变更） */
+  const beforeDoc = JSON.parse(JSON.stringify(doc)) as Record<string, unknown>
 
   const paths = doc.paths as Record<string, Record<string, Record<string, unknown> | undefined>>
   const op = paths[target.path]?.[target.method.toLowerCase()]
@@ -397,12 +450,24 @@ export async function saveViewLayout(
   }
   const hiddenAfter = viewHiddenList(doc).includes(viewTail(target.specId))
 
-  // 留档 + 换版本 + 写回
-  const historyDir = join(dirname(target.contractPath), 'history')
-  mkdirSync(historyDir, { recursive: true })
-  const backup = join(historyDir, `${target.version}.json`)
-  if (!existsSync(backup)) copyFileSync(target.contractPath, backup)
+  // 页面功能按钮的显隐（`x-dasep-action-hidden`：视图尾部 → 隐藏的能力名）
+  const hiddenActionsAfter = applyActionHidden(doc, viewTail(target.specId), args.hiddenActions)
 
+  // 其实没改动：不写盘、不换版本、不记变更（用户 2026-11-18「不修改，不要保存」）
+  if (JSON.stringify(beforeDoc) === JSON.stringify(doc)) {
+    return {
+      ok: true as const,
+      version: target.version,
+      specHash: stableSpecHash(specOf(raw) ?? doc),
+      // 没改动时前端只会用到 version / title / hidden；列原样返回调用方给的（nameOnly 时为空）
+      columns: wanted,
+      title: newTitle !== '' ? newTitle : target.title,
+      hidden: hiddenAfter,
+      hiddenActions: hiddenActionsAfter,
+    }
+  }
+
+  // 换版本 + 写回；变更只追加进 history/changes.json 的「改过的节点」，不留整份副本
   const spec = specOf(raw) ?? doc
   const specHash = stableSpecHash(spec)
   const version = nextVersion(target.version)
@@ -418,6 +483,18 @@ export async function saveViewLayout(
     spec: doc,
   }
   writeFileSync(target.contractPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+
+  try {
+    recordChange(join(dirname(target.contractPath), 'history'), {
+      contract: args.systemId,
+      kind: 'viewLayout',
+      from: target.version,
+      to: version,
+      delta: specDelta(beforeDoc, doc),
+    })
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'saveViewLayout#history' }, error, { contractId: target.rowId })
+  }
 
   const endpoints = Object.values(doc.paths ?? {}).reduce(
     (n, item) => n + Object.keys((item ?? {}) as Record<string, unknown>).length,
@@ -441,5 +518,6 @@ export async function saveViewLayout(
     columns: wanted,
     title: newTitle !== '' ? newTitle : target.title,
     hidden: hiddenAfter,
+    hiddenActions: hiddenActionsAfter,
   }
 }

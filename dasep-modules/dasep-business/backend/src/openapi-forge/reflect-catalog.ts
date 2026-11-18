@@ -42,7 +42,7 @@ import { listDeployments } from '@dasep-ai/storage'
 import { callForgeOp } from './call-tool.ts'
 import { attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { sanitizeId, toServerName } from './connector.ts'
-import { BusinessSystemStore, type BusinessSystemOpenApiRow } from './schema.ts'
+import { BusinessSystemStore, type BusinessSystemOpenApiRow, pickCurrentCommit } from './schema.ts'
 
 const WHERE = { file: 'dasep-business/backend/src/openapi-forge/reflect-catalog.ts', fn: 'buildReflectCatalog' }
 const log = () => getDefaultLogger('dasep-business-forge-reflect')
@@ -561,4 +561,194 @@ export async function queryReflectView(
   }
   const rows = extractRows(parsed, op.resultPath)
   return { deployed: true, rows: rows.slice(0, size) }
+}
+
+/** 写能力（新增 / 修改 / 删除）——全域数映列表上的按钮就按这份清单出。 */
+export interface ReflectActionOp {
+  /** create = 新增、update = 修改、delete = 删除 */
+  kind: 'create' | 'update' | 'delete'
+  method: string
+  path: string
+  /** 契约里的中文名（x-i18n.title 优先，其次 summary） */
+  label: string
+  /** x-risk-level（空 = 契约没标） */
+  riskLevel: string
+  /** 该按钮被用户在「显示设置」里关掉了吗（关掉的仍然返回，供设置页翻回来） */
+  hidden: boolean
+}
+
+/** 一次写调用的结果：直接拿后端真实 HTTP 状态与响应体（前端只做提示，不编结果）。 */
+export interface ReflectCallResult {
+  ok: boolean
+  status: number
+  /** 原始响应体（截断 500 字） */
+  body: string
+  /** 出错时的整句提示（HTTP 4xx/5xx / 网络失败 / 缺接口） */
+  error?: string
+  method?: string
+  path?: string
+}
+
+/**
+ * 读某张表单在契约里具备的写能力（不猜：只有契约真有的 op 才出现在清单里）。
+ *
+ * 用户 2026-11-18：「列表上加操作按钮」——按钮要长在列表上，就必须先知道这张表单
+ * 到底有没有 create/update/delete，以及它们的中文名与风险等级。
+ */
+export async function readReflectActions(
+  store: BusinessSystemStore,
+  args: { viewId: string },
+): Promise<{ deployed: boolean; viewId: string; ops: ReflectActionOp[]; error?: string }> {
+  const viewId = typeof args.viewId === 'string' ? args.viewId : ''
+  if (viewId === '') return { deployed: false, viewId, ops: [], error: '缺少 viewId' }
+  const { sources } = await collect(store)
+  const src = sources.get(viewId)
+  if (src === undefined) {
+    return { deployed: false, viewId, ops: [], error: `视图不存在（契约可能已删除 / 未提交）：${viewId}` }
+  }
+  const dep = listDeployments().find((d) => d.systemId === src.systemId)
+  if (dep === undefined) {
+    return { deployed: false, viewId, ops: [], error: '该系统还没生成工具：先到「设置 → 业务系统 → 系统接入」点「生成工具」' }
+  }
+  const doc = await currentContractDoc(store, src.systemId)
+  const hiddenList = hiddenActionsOf(doc, tailOfView(viewId))
+  const ops = src.spec.ops as Record<string, { target?: { method?: string; path?: string } } | undefined>
+  const list: ReflectActionOp[] = []
+  for (const kind of ['create', 'update', 'delete'] as const) {
+    const op = ops[kind]
+    const method = op?.target?.method ?? ''
+    const path = op?.target?.path ?? ''
+    if (method === '' || path === '') continue
+    const meta = contractOpMeta(doc, path, method)
+    list.push({ kind, method, path, label: meta.label, riskLevel: meta.riskLevel, hidden: hiddenList.includes(kind) })
+  }
+  return { deployed: true, viewId, ops: list }
+}
+
+/** 该系统最新已提交契约的文档（读不到就 null；不猜、不造）。 */
+async function currentContractDoc(store: BusinessSystemStore, systemId: string): Promise<Record<string, unknown> | null> {
+  const rows = await store.listOpenApi(systemId)
+  const row = pickCurrentCommit(rows, { requireFile: true, exists: (p) => existsSync(p) })
+  if (row === undefined) return null
+  try {
+    const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
+    const spec = raw.spec
+    return spec !== null && typeof spec === 'object' ? (spec as Record<string, unknown>) : raw
+  } catch {
+    return null
+  }
+}
+
+/** 这张视图被关掉的「页面功能按钮」（与 view-layout 的 `x-dasep-action-hidden` 同一份存储）。 */
+function hiddenActionsOf(doc: Record<string, unknown> | null, tail: string): string[] {
+  if (doc === null) return []
+  const map = doc['x-dasep-action-hidden']
+  if (map === null || typeof map !== 'object' || Array.isArray(map)) return []
+  const list = (map as Record<string, unknown>)[tail]
+  return Array.isArray(list) ? list.filter((n): n is string => typeof n === 'string' && n !== '') : []
+}
+
+/** 契约里该 op 的中文名与风险等级（读正式文件；读不到就留空，不猜）。 */
+function contractOpMeta(
+  doc: Record<string, unknown> | null,
+  path: string,
+  method: string,
+): { label: string; riskLevel: string } {
+  if (doc === null) return { label: '', riskLevel: '' }
+  const paths = doc.paths as Record<string, Record<string, Record<string, unknown> | undefined>> | undefined
+  const op = paths?.[path]?.[method.toLowerCase()]
+  if (op === undefined) return { label: '', riskLevel: '' }
+  const i18n = (op['x-i18n'] ?? {}) as Record<string, unknown>
+  const title = typeof i18n.title === 'string' ? i18n.title : ''
+  const summary = typeof op.summary === 'string' ? op.summary : ''
+  const risk = op['x-risk-level']
+  return { label: title !== '' ? title : summary, riskLevel: typeof risk === 'string' ? risk : '' }
+}
+
+/**
+ * 执行一次写操作：新增 / 修改 / 删除。
+ *
+ * 与取数同一条链路（已部署连接器的 baseUrl + 凭据；鉴权 401 会自动重登），
+ * 但**只允许契约里真实存在的 op**：清单里没有的 kind 一律拒绝，不做猜测性调用。
+ */
+export async function callReflectView(
+  store: BusinessSystemStore,
+  args: { viewId: string; kind: 'create' | 'update' | 'delete'; args?: Record<string, unknown> },
+): Promise<ReflectCallResult> {
+  const viewId = typeof args.viewId === 'string' ? args.viewId : ''
+  const kind = args.kind
+  if (viewId === '') return { ok: false, status: 0, body: '', error: '缺少 viewId' }
+  if (kind !== 'create' && kind !== 'update' && kind !== 'delete') {
+    return { ok: false, status: 0, body: '', error: `不认识的写操作：${String(kind)}` }
+  }
+  const { sources } = await collect(store)
+  const src = sources.get(viewId)
+  if (src === undefined) return { ok: false, status: 0, body: '', error: `视图不存在：${viewId}` }
+  const dep = listDeployments().find((d) => d.systemId === src.systemId)
+  if (dep === undefined) return { ok: false, status: 0, body: '', error: '该系统还没生成工具：先点「生成工具」' }
+
+  const ops = src.spec.ops as Record<string, {
+    target: { method: string; path: string }
+    baseUrl?: string
+    paramIn?: Record<string, string>
+    idField?: string
+  } | undefined>
+  const op = ops[kind]
+  if (op === undefined || op.target === undefined) {
+    const cn = kind === 'create' ? '新增' : kind === 'update' ? '修改' : '删除'
+    return {
+      ok: false,
+      status: 0,
+      body: '',
+      error: `该表单没有「${cn}」能力：契约里没有 ${kind} 接口（重录一遍并手动点一次${cn}按钮即可补上）`,
+    }
+  }
+
+  // 前端只给「行主键」时，由后端按契约的路径参数名 / 主键字段自动补位（不让前端猜 deleteId 叫什么）
+  const argObj: Record<string, unknown> = { ...((args.args ?? {}) as Record<string, unknown>) }
+  const rowId = argObj.id
+  if (rowId !== undefined && rowId !== null) {
+    const pathParams = Object.entries(op.paramIn ?? {}).filter(([, loc]) => loc === 'path')
+    for (const [name] of pathParams) if (argObj[name] === undefined) argObj[name] = rowId
+    const body = argObj.body
+    if (kind === 'update' && body !== null && typeof body === 'object' && !Array.isArray(body)) {
+      const idKey = op.idField ?? ''
+      const bodyObj = body as Record<string, unknown>
+      if (idKey !== '' && bodyObj[idKey] === undefined) bodyObj[idKey] = rowId
+    }
+  }
+
+  const text = await callForgeOp({
+    baseUrl: dep.baseUrl,
+    op: {
+      kind,
+      method: op.target.method,
+      path: op.target.path,
+      paramIn: op.paramIn,
+      ...(op.idField !== undefined ? { idField: op.idField } : {}),
+      ...(op.baseUrl !== undefined && op.baseUrl !== '' ? { baseUrl: op.baseUrl } : {}),
+    },
+    args: argObj,
+    credRef: dep.credRef,
+  })
+
+  const nl = text.indexOf('\n')
+  const head = nl === -1 ? text : text.slice(0, nl)
+  const body = nl === -1 ? '' : text.slice(nl + 1).replace(/^-{3,}\r?\n/, '')
+  const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
+  const status = statusMatch === null ? 0 : Number(statusMatch[1])
+  if (head.startsWith('请求失败')) {
+    return { ok: false, status: 0, body: body.slice(0, 500), error: text.slice(0, 300), method: op.target.method, path: op.target.path }
+  }
+  if (status >= 400 || status === 0) {
+    return {
+      ok: false,
+      status,
+      body: body.slice(0, 500),
+      error: `${head}：${body.slice(0, 300)}`,
+      method: op.target.method,
+      path: op.target.path,
+    }
+  }
+  return { ok: true, status, body: body.slice(0, 500), method: op.target.method, path: op.target.path }
 }

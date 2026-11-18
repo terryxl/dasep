@@ -967,6 +967,7 @@ export default function Chat({
             onText={setText}
             inputRef={inputRef}
             contextTokens={session.contextTokens}
+            lastModel={session.lastModel}
             onPickQuick={pickQuick}
             hideQuickbar
             onLocateView={(hit) => {

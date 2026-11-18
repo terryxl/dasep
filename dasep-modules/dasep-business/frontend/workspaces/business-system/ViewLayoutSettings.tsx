@@ -17,7 +17,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ICONS, toast } from '@dasep-ai/component'
 import { loadRealCatalog, reflectSystems } from '../overview/data/reflect.ts'
-import { createRpcClient, type ViewColumnDto, type ViewLayoutResult } from '../overview/services/client.ts'
+import { createRpcClient, type ReflectActionDto, type ViewColumnDto, type ViewLayoutResult } from '../overview/services/client.ts'
+import ContractSourceEditor from './ContractSourceEditor.tsx'
 import styles from './view-layout-settings.module.scss'
 
 const client = createRpcClient()
@@ -122,6 +123,8 @@ export default function ViewLayoutSettings({
   const [menuError, setMenuError] = useState('')
   const [keyword, setKeyword] = useState('')
   const [selected, setSelected] = useState('')
+  /** 页签：显示设置（列/名字/顺序）｜契约源码（整份文本，可增删接口） */
+  const [tab, setTab] = useState<'layout' | 'source'>('layout')
   const dragFrom = useRef<number | null>(null)
   const dragOver = useRef<number | null>(null)
 
@@ -154,14 +157,26 @@ export default function ViewLayoutSettings({
   const selectedItem = menu.find((m) => m.viewId === selected)
 
   /** 拖完立刻把新顺序写回契约（不用再点保存）。 */
-  const persistOrder = async (next: readonly MenuItem[]) => {
-    const anchor = selected !== '' ? selected : (next[0]?.viewId ?? '')
+  const persistOrder = async (next: readonly MenuItem[]) => {    const anchor = selected !== '' ? selected : (next[0]?.viewId ?? '')
     if (anchor === '' || next.length === 0) return
     try {
       await client.viewLayoutSave(anchor, [], { order: next.map((m) => m.viewId) })
       toast('左侧菜单顺序已保存', { kind: 'success' })
       void loadRealCatalog()
       setMenu(await loadMenu(systemId))
+    } catch (e) {
+      toast(String((e as Error)?.message ?? e), { kind: 'error' })
+    }
+  }
+
+  /** 左侧每一项的「显示 / 隐藏」开关：点一下就写回契约，全域数映随之增删这张表单。 */
+  const toggleViewHidden = async (item: MenuItem) => {
+    try {
+      const next = !item.hidden
+      const res = await client.viewLayoutSave(item.viewId, [], { hidden: next })
+      toast(next ? `已隐藏「${item.title}」：全域数映里不再显示` : `已恢复显示「${item.title}」`, { kind: 'success' })
+      setMenu((prev) => prev.map((m) => (m.viewId === item.viewId ? { ...m, hidden: res.hidden } : m)))
+      void loadRealCatalog()
     } catch (e) {
       toast(String((e as Error)?.message ?? e), { kind: 'error' })
     }
@@ -179,17 +194,39 @@ export default function ViewLayoutSettings({
   }
 
   return (
-    <div className={styles.wrap}>
-      <div className={styles.menu}>
-        <div className={styles.menuHead}>
-          <span className={styles.menuTitle}>{systemName ?? '表单'}</span>
-          <span className={styles.menuCount}>{menu.length}</span>
-        </div>
+    <div className={styles.page}>
+      <div className={styles.tabs}>
+        <button
+          type="button"
+          className={tab === 'layout' ? styles.tabOn : styles.tab}
+          onClick={() => setTab('layout')}
+        >
+          显示设置
+        </button>
+        <button
+          type="button"
+          className={tab === 'source' ? styles.tabOn : styles.tab}
+          onClick={() => setTab('source')}
+        >
+          契约源码
+        </button>
         {onBack !== undefined && (
           <button type="button" className={styles.backLink} onClick={onBack}>
             ← 回系统接入
           </button>
         )}
+      </div>
+      {tab === 'source' ? (
+        <div className={styles.wrapSource}>
+          <ContractSourceEditor systemId={systemId} systemName={systemName} />
+        </div>
+      ) : (
+        <div className={styles.wrap}>
+          <div className={styles.menu}>
+            <div className={styles.menuHead}>
+              <span className={styles.menuTitle}>{systemName ?? '表单'}</span>
+              <span className={styles.menuCount}>{menu.length}</span>
+            </div>
         <div className={styles.searchBox}>
           <input
             className={styles.search}
@@ -259,6 +296,15 @@ export default function ViewLayoutSettings({
                     {item.title}
                     {item.hidden && <span className={styles.hiddenTag}>已隐藏</span>}
                   </button>
+                  {/* 显示/隐藏开关：显示中的点 ✕ 收起来，已隐藏的点 ✓ 放回来（点一下立刻写回契约） */}
+                  <button
+                    type="button"
+                    className={item.hidden ? styles.visToggleOn : styles.visToggleOff}
+                    title={item.hidden ? '显示：让这张表单重新出现在全域数映' : '隐藏：这张表单不再出现在全域数映（随时可恢复）'}
+                    onClick={() => void toggleViewHidden(item)}
+                  >
+                    {item.hidden ? '✓' : '✕'}
+                  </button>
                 </div>
               </div>
             )
@@ -283,12 +329,11 @@ export default function ViewLayoutSettings({
             onSavedTitle={(next) => {
               setMenu((prev) => prev.map((m) => (m.viewId === selectedItem.viewId ? { ...m, title: next } : m)))
             }}
-            onSavedHidden={(next) => {
-              setMenu((prev) => prev.map((m) => (m.viewId === selectedItem.viewId ? { ...m, hidden: next } : m)))
-            }}
           />
         )}
       </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -299,21 +344,19 @@ function LayoutEditor({
   title,
   hidden,
   onSavedTitle,
-  onSavedHidden,
 }: {
   viewId: string
   title: string
   /** 当前是否已隐藏（隐藏后左树 / 全域数映不显示，设置页仍可点回来） */
   hidden: boolean
   onSavedTitle: (title: string) => void
-  onSavedHidden: (hidden: boolean) => void
 }) {
   const [layout, setLayout] = useState<ViewLayoutResult | null>(null)
   const [columns, setColumns] = useState<ViewColumnDto[]>([])
+  /** 这张表单的页面功能按钮（新增 / 修改 / 删除）——契约里没有就不出现在这里 */
+  const [actions, setActions] = useState<ReflectActionDto[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  /** 隐藏态（由父级传入；切换后立刻保存） */
-  const [isHidden, setIsHidden] = useState(hidden)
   /** 表单显示名（改完立刻保存，不等「保存」按钮） */
   const [name, setName] = useState(title)
   const [editingName, setEditingName] = useState(false)
@@ -328,8 +371,14 @@ function LayoutEditor({
         if (!alive) return
         setLayout(res)
         setColumns(res.columns)
-        setIsHidden(res.hidden)
         if (res.title !== '') setName(res.title)
+        // 页面功能按钮：契约里真有 create/update/delete 才出（读不到就空，不编）
+        try {
+          const acts = await client.reflectActions(viewId)
+          if (alive) setActions(acts.ops)
+        } catch {
+          if (alive) setActions([])
+        }
       } catch (e) {
         if (alive) setError(String((e as Error)?.message ?? e))
       }
@@ -370,19 +419,20 @@ function LayoutEditor({
   }
 
   /** 隐藏 / 显示：切换后**立刻**写回契约（`x-dasep-view-hidden`），左树与全域数映同步。 */
-  const toggleHidden = async () => {
+
+  /** 页面功能按钮的显示 / 隐藏：点一下立刻写回契约（`x-dasep-action-hidden`）。 */
+  const toggleAction = async (op: ReflectActionDto) => {
     if (busy) return
-    const next = !isHidden
+    const nextHidden = actions.filter((a) => a.hidden).map((a) => a.kind)
+    const want = op.hidden ? nextHidden.filter((k) => k !== op.kind) : [...nextHidden, op.kind]
     setBusy(true)
     setError('')
     try {
-      const res = await client.viewLayoutSave(viewId, [], { hidden: next })
-      setIsHidden(res.hidden)
+      const res = await client.viewLayoutSave(viewId, [], { hiddenActions: want })
+      setActions((prev) => prev.map((a) => (a.kind === op.kind ? { ...a, hidden: !op.hidden } : a)))
       if (res.version !== '') setLayout((prev) => (prev === null ? prev : { ...prev, version: res.version }))
-      onSavedHidden(res.hidden)
-      toast(next ? '已隐藏：全域数映里不再显示这张表单' : '已恢复显示：全域数映里重新出现这张表单', {
-        kind: 'success',
-      })
+      const cn = op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'
+      toast(op.hidden ? `已显示「${cn}」按钮` : `已隐藏「${cn}」按钮：列表上不再出现`, { kind: 'success' })
       void loadRealCatalog()
     } catch (e) {
       const message = String((e as Error)?.message ?? e)
@@ -447,15 +497,6 @@ function LayoutEditor({
           </button>
         </div>
         <div className={styles.headActions}>
-          <button
-            type="button"
-            className={isHidden ? styles.hiddenBtnOn : styles.hiddenBtn}
-            disabled={busy}
-            title={isHidden ? '恢复显示：让这张表单重新出现在全域数映左树' : '隐藏：这张表单不再出现在全域数映左树（随时可恢复）'}
-            onClick={() => void toggleHidden()}
-          >
-            {isHidden ? '显示' : '隐藏'}
-          </button>
           <button type="button" className={styles.saveBtn} onClick={() => void save()} disabled={busy || layout === null}>
             {busy ? '保存中…' : '保存'}
           </button>
@@ -508,18 +549,21 @@ function LayoutEditor({
                   ⋮⋮
                 </span>
                 <span className={styles.order}>{index + 1}</span>
-                <span className={styles.field} title={column.field}>
-                  {column.field}
+                {/* 字段名与显示名合成一列：左边灰字字段名，右边可改的显示名 */}
+                <span className={styles.fieldCell}>
+                  <span className={styles.field} title={column.field}>
+                    {column.field}
+                  </span>
+                  <input
+                    className={styles.labelInput}
+                    value={column.label}
+                    placeholder="显示名（留空用原样）"
+                    onChange={(event) => {
+                      const label = event.target.value
+                      setColumns((prev) => prev.map((c, i) => (i === index ? { ...c, label } : c)))
+                    }}
+                  />
                 </span>
-                <input
-                  className={styles.labelInput}
-                  value={column.label}
-                  placeholder="显示名（留空用原样）"
-                  onChange={(event) => {
-                    const label = event.target.value
-                    setColumns((prev) => prev.map((c, i) => (i === index ? { ...c, label } : c)))
-                  }}
-                />
                 <button
                   type="button"
                   className={styles.iconBtnDanger}
@@ -541,16 +585,44 @@ function LayoutEditor({
             {rest.length === 0 && <div className={styles.hint}>接口返回的字段都已经在列表里了。</div>}
             {rest.map((item) => (
               <div className={styles.rowAdd} key={item.field}>
-                <span className={styles.field} title={item.field}>
+                {/* 字段名与中文名合成一列：中文名跟字段名一样就不重复写 */}
+                <span className={styles.field} title={`${item.field} ${item.label}`}>
                   {item.field}
+                  {item.label !== '' && item.label !== item.field ? `（${item.label}）` : ''}
                 </span>
-                <span className={styles.availableLabel}>{item.label}</span>
                 <button
                   type="button"
                   className={styles.addBtn}
                   onClick={() => setColumns((prev) => (prev.some((c) => c.field === item.field) ? prev : [...prev, item]))}
                 >
                   加为列
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 页面功能按钮：默认全显示；点 ✕ 收起来（全域数映列表上就不再出这个按钮） */}
+        <div className={styles.pane}>
+          <div className={styles.paneHead}>页面功能按钮（{actions.length}）</div>
+          <div className={styles.rows}>
+            {actions.length === 0 && (
+              <div className={styles.hint}>这份契约里没有新增 / 修改 / 删除接口（要补的话：重录一遍并手动点一次对应按钮）。</div>
+            )}
+            {actions.map((op) => (
+              <div className={styles.rowAdd} key={op.kind}>
+                <span className={styles.opKind}>{op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'}</span>
+                <span className={styles.field} title={`${op.method} ${op.path}`}>
+                  {op.method} {op.path}
+                </span>
+                <button
+                  type="button"
+                  className={op.hidden ? styles.visToggleOn : styles.visToggleOff}
+                  disabled={busy}
+                  title={op.hidden ? '显示：让这个按钮重新出现在列表上' : '隐藏：列表上不再出现这个按钮（随时可恢复）'}
+                  onClick={() => void toggleAction(op)}
+                >
+                  {op.hidden ? '✓' : '✕'}
                 </button>
               </div>
             ))}

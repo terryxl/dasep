@@ -47,6 +47,14 @@ export interface ViewLayoutResult {
 }
 
 export interface BusinessClient {
+  /** 这张表单的「页面功能按钮」（契约里真有 create/update/delete 才出现，含被隐藏的）。 */
+  reflectActions(viewId: string): Promise<{ deployed: boolean; viewId: string; ops: ReflectActionDto[]; error?: string }>
+  /** 执行一次真实写操作：`create` 传 `body`；`update` 传 `id` + `body`；`delete` 传 `id`。 */
+  reflectCall(
+    viewId: string,
+    kind: 'create' | 'update' | 'delete',
+    args: { id?: string | number; body?: Record<string, unknown> },
+  ): Promise<ReflectCallDto>
   /** mock 目录的表格取数（`<connectorId>.<entity>` 坐标）。 */
   tableQuery(table: string, opts?: { limit?: number }): Promise<TableQueryResult>
   /** 真实目录取数（按 `viewId`；走已部署连接器的真实 HTTP）。 */
@@ -61,8 +69,24 @@ export interface BusinessClient {
   viewLayoutSave(
     viewId: string,
     columns: readonly ViewColumnDto[],
-    opts?: { title?: string; order?: readonly string[]; hidden?: boolean },
+    opts?: { title?: string; order?: readonly string[]; hidden?: boolean; hiddenActions?: readonly string[] },
   ): Promise<{ ok: boolean; version: string; title: string; hidden: boolean }>
+  /** 读**整份契约源码**（正式文件原文，含外壳）。 */
+  contractSourceGet(systemId: string): Promise<ContractSourceDto>
+  /** 整体保存契约源码（校验不过不落盘；旧版本进 history/）。 */
+  contractSourceSave(
+    systemId: string,
+    text: string,
+  ): Promise<{ ok: boolean; version: string; endpoints: number; previous: string; unchanged?: boolean }>
+}
+
+/** 「契约源码」页签首屏数据。 */
+export interface ContractSourceDto {
+  systemId: string
+  path: string
+  version: string
+  text: string
+  endpoints: number
 }
 
 /** 设置页左菜单一项。 */
@@ -72,12 +96,39 @@ export interface ViewLayoutEntryDto {
   hidden: boolean
 }
 
+/** 一张表单的「页面功能按钮」一项（新增 / 修改 / 删除）。 */
+export interface ReflectActionDto {
+  kind: 'create' | 'update' | 'delete'
+  method: string
+  path: string
+  /** 契约里的中文名（可能为空） */
+  label: string
+  /** `x-risk-level`（空 = 契约没标） */
+  riskLevel: string
+  /** 已被用户关掉（设置页可以再打开，全域数映不出按钮） */
+  hidden: boolean
+}
+
+/** 一次写调用的结果（后端真实 HTTP 状态与响应体）。 */
+export interface ReflectCallDto {
+  ok: boolean
+  status: number
+  body: string
+  error?: string
+  method?: string
+  path?: string
+}
+
 const RPC = {
   tableQuery: 'dasep-business/business/tableQuery',
   reflectQuery: 'dasep-business/business/reflectQuery',
   viewLayoutGet: 'dasep-business/business/viewLayoutGet',
   viewLayoutList: 'dasep-business/business/viewLayoutList',
   viewLayoutSave: 'dasep-business/business/viewLayoutSave',
+  reflectActions: 'dasep-business/business/reflectActions',
+  reflectCall: 'dasep-business/business/reflectCall',
+  contractSourceGet: 'dasep-business/business/contractSourceGet',
+  contractSourceSave: 'dasep-business/business/contractSourceSave',
 } as const
 
 export function createRpcClient(): BusinessClient {
@@ -139,6 +190,7 @@ export function createRpcClient(): BusinessClient {
             ...(opts?.title !== undefined && opts.title !== '' ? { title: opts.title } : {}),
             ...(opts?.order !== undefined && opts.order.length > 0 ? { order: [...opts.order] } : {}),
             ...(opts?.hidden !== undefined ? { hidden: opts.hidden } : {}),
+            ...(opts?.hiddenActions !== undefined ? { hiddenActions: [...opts.hiddenActions] } : {}),
           },
         },
       )
@@ -147,6 +199,53 @@ export function createRpcClient(): BusinessClient {
         version: String(res?.version ?? ''),
         title: String(res?.title ?? ''),
         hidden: res?.hidden === true,
+      }
+    },
+    reflectActions: async (viewId) => {
+      const res = await createDshRpc().call<{ deployed?: boolean; viewId?: string; ops?: unknown[]; error?: string }>(
+        RPC.reflectActions,
+        { args: { viewId } },
+      )
+      const ops = (Array.isArray(res?.ops) ? res.ops : []).map((raw) => {
+        const item = raw as Record<string, unknown>
+        const kind = String(item?.kind ?? '')
+        return {
+          kind: (kind === 'create' || kind === 'update' || kind === 'delete' ? kind : 'create') as
+            | 'create'
+            | 'update'
+            | 'delete',
+          method: String(item?.method ?? ''),
+          path: String(item?.path ?? ''),
+          label: String(item?.label ?? ''),
+          riskLevel: String(item?.riskLevel ?? ''),
+          hidden: item?.hidden === true,
+        }
+      })
+      return {
+        deployed: res?.deployed === true,
+        viewId: String(res?.viewId ?? viewId),
+        ops: ops.filter((op) => op.path !== ''),
+        ...(typeof res?.error === 'string' && res.error !== '' ? { error: res.error } : {}),
+      }
+    },
+    reflectCall: async (viewId, kind, args) => {
+      const res = await createDshRpc().call<Record<string, unknown>>(RPC.reflectCall, {
+        args: {
+          viewId,
+          kind,
+          args: {
+            ...(args.id !== undefined ? { id: args.id } : {}),
+            ...(args.body !== undefined ? { body: args.body } : {}),
+          },
+        },
+      })
+      return {
+        ok: res?.ok === true,
+        status: typeof res?.status === 'number' ? res.status : 0,
+        body: String(res?.body ?? ''),
+        ...(typeof res?.error === 'string' && res.error !== '' ? { error: res.error } : {}),
+        ...(typeof res?.method === 'string' ? { method: res.method } : {}),
+        ...(typeof res?.path === 'string' ? { path: res.path } : {}),
       }
     },
     viewLayoutList: async (systemId) => {
@@ -160,6 +259,28 @@ export function createRpcClient(): BusinessClient {
         }
       })
       return { views: views.filter((v) => v.viewId !== '') }
+    },
+    contractSourceGet: async (systemId) => {
+      const res = await createDshRpc().call<Record<string, unknown>>(RPC.contractSourceGet, { args: { systemId } })
+      return {
+        systemId: String(res?.systemId ?? systemId),
+        path: String(res?.path ?? ''),
+        version: String(res?.version ?? ''),
+        text: String(res?.text ?? ''),
+        endpoints: typeof res?.endpoints === 'number' ? res.endpoints : 0,
+      }
+    },
+    contractSourceSave: async (systemId, text) => {
+      const res = await createDshRpc().call<Record<string, unknown>>(RPC.contractSourceSave, {
+        args: { systemId, text },
+      })
+      return {
+        ok: res?.ok === true,
+        version: String(res?.version ?? ''),
+        endpoints: typeof res?.endpoints === 'number' ? res.endpoints : 0,
+        previous: String(res?.previous ?? ''),
+        ...(res?.unchanged === true ? { unchanged: true as const } : {}),
+      }
     },
   }
 }

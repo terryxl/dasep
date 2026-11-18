@@ -16,7 +16,7 @@
  * DSH 聊天契约没有删除端点，removeMessage 只是本地视图过滤（removedIds Set）。
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getDefaultLogger, resolveWorkDirValue } from '@dasep-ai/common';
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { forkSessionWithTitle } from "../../services/forkSession.ts";
@@ -43,6 +43,7 @@ import {
 } from "../../store/sessionStateStore.ts";
 import { useWorkspace, syncWorkspaceToSession, toast } from '@dasep-ai/component'
 import type { ProjectionEvent } from "./projection/chatProjection";
+import { useChatProjection } from "./projection/useChatProjection";
 import { isToolNotFoundResult, ToolNotFoundCounter, USER_BANNER_TEXT } from "../../lib/toolNotFound";
 import { hasFormReference } from "../../lib/formRefDetect";
 
@@ -340,6 +341,12 @@ export interface ChatSession {
    *  缓存命中部分供应商单列，必须并入）。来自事件流最后一条带 usage 的 assistant/message 定稿事件；
    *  会话尚无任何带 usage 的回复时为 null（ContextMeter 据此整体不渲染）。 */
   contextTokens: number | null;
+  /**
+   * 会话里**实际使用过**的最后一个模型（`request/header` 投影），供模型按钮在
+   * 「会话没显式选过模型 + 模型目录还没加载」时兜底显示。只读展示用，不写库、
+   * 不改本轮请求模型 —— 真正的模型选择仍走 `session/selectModel`。
+   */
+  lastModel: { provider: string; model: string; reasoningEffort?: string } | null;
   hasMore: boolean;
   loadingMore: boolean;
   /** 会话调用链（每次模型交互 + 工具调用记录，按 seq 升序）。 */
@@ -2920,6 +2927,20 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     }
   }
 
+  // 会话里实际用过的最后一个模型（真源 request/header → TurnProjection.model）。
+  // 只用于模型按钮回显：历史会话可能从未显式选过模型（dasep_session_meta.model 为空），
+  // 目录又要等用户点开才拉，没有这个兜底按钮就只能一直显示「选择模型」。
+  const projection = useChatProjection(events);
+  const lastModel = useMemo(() => {
+    for (let i = projection.turns.length - 1; i >= 0; i--) {
+      const m = projection.turns[i]?.model;
+      if (m !== null && m !== undefined && m.provider !== "" && m.model !== "") {
+        return { provider: m.provider, model: m.model } as const;
+      }
+    }
+    return null;
+  }, [projection]);
+
   return {
     messages,
     sessionId: activeId,
@@ -2934,6 +2955,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
      *  （含第几次/最大次数/失败码）。供「思考执行」占位即时显示原因，避免干等或空白。 */
     retrying,
     contextTokens,
+    lastModel,
     /** 当前轮因重试耗尽而最终失败的原因（绑定到 userSeq，不污染历史轮）；供无输出轮次兜底块
      *  显示「模型限流，已重试 N 次仍无回复」。 */
     retryFailure,

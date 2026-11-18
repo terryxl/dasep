@@ -16,7 +16,7 @@ export default defineBundle({
     // 全域数映 —— 已实现（页面 + mock 随模块归位）。
     ctx.registerWorkspace({
       id: 'biz.overview',
-      caption: '全域数映',
+      caption: '业务系统',
       module: 'business',
       // icon: 'layers',
       load: () => import('./workspaces/overview'),
@@ -26,7 +26,7 @@ export default defineBundle({
     // 后端空目录时回落 mock；加载由 ReflectPage 挂载时的 loadRealCatalog() 完成）。
     ctx.registerRefSource({
       id: 'dasep.business.reflect',
-      label: '全域数映',
+      label: '业务系统',
       load: () =>
         import('./workspaces/overview/data/reflect.ts').then((mod) => ({
           search: (keyword: string) => mod.searchViews(mod.reflectSystems(), keyword),

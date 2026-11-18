@@ -5,11 +5,65 @@
  * 不把整页撑长。右侧工作区不画外边框（用户 2026-11-17 要求），只留分栏感。
  */
 
+/* ── 页签：显示设置 ｜ 契约源码 ── */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.tab,
+.tabOn {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-dim, #9aa4b2);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--fg, #e6e8ec);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+}
+
+.tabOn {
+  color: var(--fg, #e6e8ec);
+  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  border-color: var(--line, rgba(255, 255, 255, 0.14));
+  font-weight: 600;
+}
+
+/* 页签行里的返回入口：与页签同高，靠左排，别挤进右侧按钮区 */
+.tabs .backLink {
+  margin-left: 6px;
+  padding: 4px 8px;
+}
+
+/* 契约源码页签：左接口清单 + 右整份文本，同样吃满高度 */
+.wrapSource {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
 .wrap {
   display: flex;
   gap: 16px;
+  flex: 1 1 auto;
   height: 100%;
-  min-height: clamp(420px, calc(100vh - 320px), 720px);
+  min-height: 0;
 }
 
 /* ── 左侧：表单菜单 ── */
@@ -567,4 +621,241 @@
   padding: 8px 6px;
   font-size: 12px;
   color: var(--text-3, #9aa1ad);
+}
+
+/* ══════════ 契约源码页签（整份编辑 + 增删接口） ══════════ */
+
+.sourceWrap {
+  display: flex;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+/* 左侧接口清单：窄列、自己滚 */
+.sourceOps {
+  flex: 0 0 288px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  border-radius: 10px;
+  background: var(--surface-1, #1c1f26);
+  overflow: hidden;
+}
+
+.sourceOpsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  font-size: 12.5px;
+  color: var(--text-2, #c3c8d1);
+}
+
+.sourceLink {
+  border: none;
+  background: transparent;
+  color: #7fb0ff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.sourceLink:hover {
+  text-decoration: underline;
+}
+
+.addForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.addSelect,
+.addInput {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+  border-radius: 6px;
+  background: var(--surface-2, #22262e);
+  color: var(--text-1, #e6e8ec);
+  font: inherit;
+  font-size: 12px;
+}
+
+.sourceOpsList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0;
+}
+
+.opRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 12px;
+  font-size: 12px;
+}
+
+.opRow:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.opMethod {
+  flex: 0 0 46px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #8fc3ff;
+}
+
+.opPath {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2, #c3c8d1);
+}
+
+.opDel {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #8b93a1;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.opDel:hover {
+  background: rgba(255, 92, 92, 0.18);
+  color: #ff9b9b;
+}
+
+/* 右侧：标题行 + 路径 + 整份文本域 */
+.sourceMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dirtyTag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 170, 60, 0.16);
+  color: #ffc46b;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.sourceArea {
+  flex: 1 1 auto;
+  min-height: 320px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  padding: 10px 12px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: var(--surface-1, #16191e);
+  color: var(--text-2, #d7dbe3);
+  font-family: 'Cascadia Code', Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  outline: none;
+}
+
+.sourceArea:focus {
+  border-color: rgba(76, 141, 255, 0.5);
+}
+/* 源码正文容器：预览（CodeBlock，同聊天页右侧分屏）与编辑（textarea）共用同一块高度 */
+.sourceBody {
+  flex: 1 1 auto;
+  min-height: 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 只读预览：分屏那个 CodeBlock（simple）自己撑满 100%、内部滚动，这里不再加边框与圆角 */
+.sourceCode {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+/* 左侧表单行的「显示 / 隐藏」开关：显示中点 ✕（收起来）、已隐藏点 ✓（放回来） */
+.visToggleOff {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3, #9aa3ad);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.visToggleOff:hover {
+  background: rgba(255, 120, 120, 0.14);
+  color: #ff8f8f;
+}
+
+.visToggleOn {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(80, 200, 140, 0.12);
+  color: #4ecb8d;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.visToggleOn:hover {
+  background: rgba(80, 200, 140, 0.22);
+}
+
+/* 右侧「页面功能按钮」卡片的能力标签（新增 / 修改 / 删除） */
+.opKind {
+  flex: 0 0 auto;
+  min-width: 36px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(76, 141, 255, 0.14);
+  color: #86b6ff;
+  font-size: 11px;
+  text-align: center;
+}
+/* 字段名 + 显示名合成一列：一个格子里「灰字字段名 + 可改的显示名输入」 */
+.fieldCell {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

@@ -862,3 +862,26 @@ export function projectChat(
   // 渲染层按 turn 分流，同一次压缩不会显示两遍。
   return { turns, runningIndex, compactions };
 }
+
+/**
+ * 某条正文是不是**中间输出**（2026-11-18 补强）。
+ *
+ * 原来的判据只有 `hasToolCalls`（assistant/message 内容块里有没有 tool-call），
+ * 但 DSH 插件可能把工具调用压成 markdown 文本、或把 tool-call 放到独立事件里，
+ * 这时内容块里看不到工具调用，中间输出就会被当成最终答复冒成正文气泡。
+ *
+ * 更稳的判据是**轮内位置**：一轮里只有最后一条带正文的 assistant-step 才有资格当
+ * 最终答复；它前面所有正文都必然是「边说边做」的中间输出。最后那条仍带工具调用
+ * （或本轮在工具调用后结束）则整轮没有最终答复，它也按中间输出处理。
+ * 这样不依赖工具事件的具体形态，纯看轮内顺序。
+ */
+export function isIntermediateReplySeq(turn: TurnProjection | null | undefined, seq: number | null): boolean {
+  if (turn === null || turn === undefined || seq === null) return false;
+  const textSteps = turn.nodes.filter(
+    (n): n is AssistantStepNode => n.kind === "assistant-step" && n.text.trim().length > 0,
+  );
+  const idx = textSteps.findIndex((n) => n.seq === seq);
+  if (idx < 0) return false;
+  if (idx < textSteps.length - 1) return true;
+  return textSteps[idx].hasToolCalls;
+}
