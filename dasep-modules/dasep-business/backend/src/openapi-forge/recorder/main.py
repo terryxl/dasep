@@ -448,6 +448,42 @@ DOM_META_JS = """
     name: el.getAttribute('name') || el.getAttribute('id') || '',
     options: Array.from(el.options || []).slice(0, 200).map((o) => ({ value: o.value, text: txt(o) })),
   })).filter((s) => s.name && s.options.length > 0);
+
+  // 自定义下拉（Element / Ant / 自研组件）：页面上没有 <select>，选项只在**弹层打开时**存在。
+  // 只认可访问性语义（role=listbox / role=option），不认任何 class 名 —— 换一家 UI 库也照样能认。
+  const labelOf = (el) => {
+    if (!el) return '';
+    const by = el.getAttribute('aria-labelledby') || '';
+    if (by) {
+      const joined = by.split(/\\s+/)
+        .map((id) => { const n = id ? document.getElementById(id) : null; return n ? txt(n) : ''; })
+        .filter(Boolean).join(' ');
+      if (joined) return cleanupLabel(joined);
+    }
+    return cleanupLabel(el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
+  };
+  const active = document.activeElement;
+  const listboxes = [];
+  for (const lb of Array.from(document.querySelectorAll('[role="listbox"]')).slice(0, 20)) {
+    const options = Array.from(lb.querySelectorAll('[role="option"], li')).slice(0, 200)
+      .map((el) => txt(el)).filter((t) => t && t.length <= 40);
+    if (options.length < 2) continue;
+    // 触发者：先按 aria-controls 反查，再退到当前焦点（刚点开的那个），最后退到页面上唯一的 combobox
+    const lbId = lb.getAttribute('id') || '';
+    let trigger = null;
+    if (lbId) {
+      for (const el of Array.from(document.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"]'))) {
+        if ((el.getAttribute('aria-controls') || '').split(/\\s+/).includes(lbId)) { trigger = el; break; }
+      }
+    }
+    if (!trigger && active && (active.getAttribute('role') === 'combobox' || active.getAttribute('aria-haspopup') === 'listbox' || active.tagName === 'INPUT')) trigger = active;
+    if (!trigger) trigger = document.querySelector('[role="combobox"], [aria-haspopup="listbox"]');
+    listboxes.push({
+      trigger: labelOf(trigger),
+      name: (trigger && (trigger.getAttribute('name') || trigger.getAttribute('id') || '')) || '',
+      options,
+    });
+  }
   const heading = txt(document.querySelector('h1, .page-title, .el-page-header__content, .title'));
   // 输入框原始属性：字段对不上时靠它判断"是页面没渲染完，还是页面本来就没写 name"
   const inputs = Array.from(document.querySelectorAll('input, textarea, select')).slice(0, 20).map((el) => ({
@@ -463,6 +499,7 @@ DOM_META_JS = """
     fields: fields.slice(0, 160),
     buttons,
     selects,
+    listboxes,
     inputs,
   };
 }
@@ -559,6 +596,8 @@ async def _harvest(page: Any, attempts: int = 3) -> None:
         "buttons": meta.get("buttons") or [],
         # 下拉选项（name → [{value,text}]）：关联字段能否还原成「选公司」就看它
         "selects": meta.get("selects") or [],
+        # 自定义下拉弹层（role=listbox）的可见选项：没有原生 select 的 UI 库走这里
+        "listboxes": meta.get("listboxes") or [],
         "inputs": meta.get("inputs") or [],
     }
     S.append("page-meta.ndjson", row)
@@ -577,7 +616,7 @@ async def _watch_dialog_meta(page: Any) -> None:
     """
     while not S.stop.is_set():
         try:
-            await asyncio.sleep(3)
+            await asyncio.sleep(1.2)
         except Exception:
             return
         try:
@@ -588,11 +627,21 @@ async def _watch_dialog_meta(page: Any) -> None:
             continue
         fields = meta.get("fields") or []
         columns = meta.get("columns") or []
-        # 没有表单字段的页面交给 `_harvest`（列表页 / 首页），这里只补「弹窗形态」
-        if len(fields) < 2:
+        selects = meta.get("selects") or []
+        listboxes = meta.get("listboxes") or []
+        # 判「弹窗形态」不再要求 ≥2 个字段：单字段弹窗、只有下拉的弹窗也要记。
+        # 列表页有表头（columns）而没有表单控件时交给 `_harvest`，这里不重复写。
+        if len(fields) == 0 and len(selects) == 0 and len(listboxes) == 0:
+            continue
+        if len(columns) > 0 and len(fields) == 0:
             continue
         url = page.url
-        sig = _norm_url(url) + "|" + "|".join(sorted(str((f or {}).get("name") or "") for f in fields))
+        sig = (
+            _norm_url(url)
+            + "|f:" + "|".join(sorted(str((f or {}).get("name") or "") for f in fields))
+            + "|s:" + "|".join(sorted(str((s or {}).get("name") or "") for s in selects))
+            + "|l:" + "|".join(sorted(str(len((lb or {}).get("options") or [])) + "@" + str((lb or {}).get("name") or (lb or {}).get("trigger") or "") for lb in listboxes))
+        )
         if sig in S.meta_seen:
             continue
         S.meta_seen.add(sig)
@@ -623,6 +672,7 @@ async def _watch_dialog_meta(page: Any) -> None:
                 "fields": out_fields,
                 "buttons": meta.get("buttons") or [],
                 "selects": meta.get("selects") or [],
+                "listboxes": meta.get("listboxes") or [],
                 "inputs": meta.get("inputs") or [],
                 "form": True,
             },

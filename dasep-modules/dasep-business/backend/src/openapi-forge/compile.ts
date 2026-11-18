@@ -473,6 +473,8 @@ export interface PageMeta {
   /** 下拉的选项（`name` → `[{value,text}]`）：`value` 是主键、`text` 是给人看的名字，
    *  有了它才能把「company_id 那种裸 id」还原成一次选择，而不是凭名字猜关联。 */
   selects?: Array<{ name?: string; options?: Array<{ value?: string; text?: string }> }>
+  /** 自定义下拉弹层（`role=listbox`）：只有文字选项，字段靠 `name` / 触发控件的中文标签认。 */
+  listboxes?: Array<{ name?: string; trigger?: string; options?: string[] }>
   /** `true` = 弹窗 / 表单形态的一行（`_watch_dialog_meta` 补抓的），列表页那一行没有这个键。 */
   form?: boolean
   /** 输入框原始属性，字段对不上时用来判断"没渲染完"还是"页面本来就没写 name"。 */
@@ -546,11 +548,86 @@ function matchSelectRef(
   options: readonly { value?: string; text?: string }[],
   exchanges: readonly Exchange[],
   pagePath: string,
-): RefHint | undefined {
+): { hint: RefHint; loose: boolean } | undefined {
   const opts = options
     .map((o) => ({ value: String(o.value ?? '').trim(), text: String(o.text ?? '').trim() }))
     .filter((o) => o.value !== '' && o.text !== '')
-  if (opts.length < 2) return undefined
+  if (opts.length === 0) return undefined
+
+  // 同一页面里往往有好几个 GET 的数组都能"对上"（比如工厂列表里也带了公司名）。
+  // 不取第一个，取**最贴近选项条数**的那个：数据源通常就是那个「只装这些选项」的接口。
+  let best: { hint: RefHint; loose: boolean; size: number } | undefined
+  for (const ex of exchanges) {
+    if ((ex.method ?? '').toUpperCase() !== 'GET') continue
+    if ((ex.status ?? 200) >= 400) continue
+    const pageOfEx = ex.page !== undefined && ex.page !== '' ? splitPath(ex.page).path : ''
+    if (pageOfEx !== pagePath) continue
+    for (const rows of rowArraysOf(ex.responseBody)) {
+      // 只有一条选项时，要求响应也只返回一条：一对一才叫证据，否则就是碰巧对上
+      if (opts.length === 1 && rows.length !== 1) continue
+      const keys = Object.keys(rows[0] ?? {})
+      const path = templateizeGroup([splitPath(ex.url ?? '').path]).template
+      let valueField = ''
+      let labelField = ''
+      for (const key of keys) {
+        // 注意：`some()` 返回 boolean，别再套 `String()` —— 那会把 false 变成真值，
+        // 于是任何字段都会被误判成命中
+        if (valueField === '' && opts.every((o) => rows.some((r) => String(r[key] ?? '') === o.value))) valueField = key
+        if (labelField === '' && opts.every((o) => rows.some((r) => String(r[key] ?? '') === o.text))) labelField = key
+      }
+      if (valueField !== '' && labelField !== '' && valueField !== labelField) {
+        const cand = { hint: { path, method: 'GET', valueField, labelField, source: 'select-options' }, loose: false, size: rows.length }
+        if (best === undefined || cand.size < best.size) best = cand
+        continue
+      }
+
+      // ② 宽松证据：value 逐条命中，文本只是互相包含（前端会加“- 编码”这类后缀）
+      labelField = ''
+      for (const key of keys) {
+        if (key === valueField) continue
+        const hits = opts.map((o) => {
+          let best: 'none' | 'exact' | 'loose' = 'none'
+          for (const r of rows) {
+            const cell = String(r[key] ?? '').trim()
+            if (cell === o.text) {
+              best = 'exact'
+              break
+            }
+            if (best === 'none' && cell.length >= 2 && (cell.includes(o.text) || o.text.includes(cell))) best = 'loose'
+          }
+          return best
+        })
+        if (hits.every((h) => h !== 'none') && hits.some((h) => h === 'loose')) {
+          labelField = key
+          break
+        }
+      }
+      if (valueField !== '' && labelField !== '') {
+        const cand = { hint: { path, method: 'GET', valueField, labelField, source: 'select-options-loose' }, loose: true, size: rows.length }
+        // 宽松证据只在没有强证据时采用
+        if (best === undefined || (best.loose && cand.size < best.size)) best = cand
+        continue
+      }
+    }
+  }
+  if (best === undefined) return undefined
+  return { hint: best.hint, loose: best.loose }
+}
+
+/**
+ * 只有文本、没有 value 的下拉（自定义组件弹层：`role=listbox` 里就是一堆文字）。
+ *
+ * 不猜值字段：只有当响应里存在「每条都非空、且全部唯一、条数与选项数一致」的字段时，
+ * 才认为它是 value 字段，并标 `listbox-labels`；一个都没有就返回 `undefined`
+ * （该字段保持普通输入框，绝不凭想象补关系）。
+ */
+function matchListboxRef(
+  optionTexts: readonly string[],
+  exchanges: readonly Exchange[],
+  pagePath: string,
+): RefHint | undefined {
+  const texts = optionTexts.map((t) => String(t ?? '').trim()).filter((t) => t !== '')
+  if (texts.length === 0) return undefined
 
   for (const ex of exchanges) {
     if ((ex.method ?? '').toUpperCase() !== 'GET') continue
@@ -558,21 +635,28 @@ function matchSelectRef(
     const pageOfEx = ex.page !== undefined && ex.page !== '' ? splitPath(ex.page).path : ''
     if (pageOfEx !== pagePath) continue
     for (const rows of rowArraysOf(ex.responseBody)) {
+      if (rows.length < texts.length) continue
       const keys = Object.keys(rows[0] ?? {})
-      let valueField = ''
       let labelField = ''
       for (const key of keys) {
-        if (valueField === '' && opts.every((o) => String(rows.some((r) => String(r[key] ?? '') === o.value)))) valueField = key
-        if (labelField === '' && opts.every((o) => String(rows.some((r) => String(r[key] ?? '') === o.text)))) labelField = key
-      }
-      if (valueField !== '' && labelField !== '' && valueField !== labelField) {
-        return {
-          path: templateizeGroup([splitPath(ex.url ?? '').path]).template,
-          method: 'GET',
-          valueField,
-          labelField,
-          source: 'select-options',
+        if (texts.every((t) => rows.some((r) => String(r[key] ?? '').trim() === t))) {
+          labelField = key
+          break
         }
+      }
+      if (labelField === '') continue
+      const valueField = keys.find((key) => {
+        if (key === labelField) return false
+        const vals = rows.map((r) => String(r[key] ?? '').trim()).filter((v) => v !== '')
+        return vals.length === rows.length && new Set(vals).size === vals.length
+      })
+      if (valueField === undefined) continue
+      return {
+        path: templateizeGroup([splitPath(ex.url ?? '').path]).template,
+        method: 'GET',
+        valueField,
+        labelField,
+        source: 'listbox-labels',
       }
     }
   }
@@ -1123,7 +1207,12 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
        * 没有 DOM 证据则保持样本推断，也标出来源 —— 两种来源不能混着看。
        */
       const domRequired = (() => {
-        const formMeta = pagePath !== '' ? metas.find((m) => isFormMeta(m) && splitPath(m.url ?? '').path === pagePath) : undefined
+        // 先按页面精确匹配；租户里只有一份表单证据（且没有别的页面也能对上）时，允许唯一回退 ——
+        // SPA 的「页面地址」和弹窗来源页经常不同（比如从列表页弹窗、请求 page 记成列表页），
+        // 严格相等会让真必填证据永远用不上。多份表单证据时不回退（那样就分不清是谁的字段了）。
+        const exact = metas.find((m) => isFormMeta(m) && splitPath(m.url ?? '').path === pagePath)
+        const forms = metas.filter((m) => isFormMeta(m))
+        const formMeta = exact ?? (forms.length === 1 ? forms[0] : undefined)
         if (!formMeta) return undefined
         const marked = (formMeta.fields ?? []).filter((f) => (f as { required?: boolean }).required === true)
         if (marked.length === 0) return undefined
@@ -1156,16 +1245,51 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
        * 该字段保持普通输入框（宁可难看，也不编造关系）。
        */
       const refs: Record<string, RefHint> = {}
-      for (const meta of metas) {
-        if (!isFormMeta(meta) || pagePath === '' || splitPath(meta.url ?? '').path !== pagePath) continue
+      const formMetas = (() => {
+        const exact = metas.filter((m) => isFormMeta(m) && pagePath !== '' && splitPath(m.url ?? '').path === pagePath)
+        if (exact.length > 0) return exact
+        // 页面地址对不上（SPA 路由 / 弹窗来源页不同）：只有一份表单证据时允许唯一回退，
+        // 多份时宁可不用 —— 分不清是谁的字段就不写，避免张冠李戴。
+        const all = metas.filter((m) => isFormMeta(m))
+        return all.length === 1 ? all : []
+      })()
+      // 选项只在**同一页面**触发、GET / 200 的交换里找；回退时用该表单自己的页面
+      const refPagePath = formMetas.length > 0 && pagePath === '' ? splitPath(formMetas[0]?.url ?? '').path : pagePath
+      for (const meta of formMetas) {
+        // ① 原生 select：value + text 都有，最强
         for (const sel of meta.selects ?? []) {
           const field = String(sel.name ?? '').trim()
           if (field === '') continue
-          const hit = matchSelectRef(sel.options ?? [], exchanges, pagePath)
+          const hit = matchSelectRef(sel.options ?? [], exchanges, refPagePath)
+          if (hit !== undefined && refs[field] === undefined) refs[field] = hit.hint
+        }
+        // ② 自定义下拉弹层（role=listbox）：只有文字，字段名优先取触发控件的 name，
+        //    没有 name 就用触发控件的中文标签反查契约里的字段（labels 是上面按 op 算出来的）
+        for (const lb of meta.listboxes ?? []) {
+          const name = String(lb.name ?? '').trim()
+          const trigger = String(lb.trigger ?? '').trim()
+          const field =
+            name !== ''
+              ? name
+              : trigger !== ''
+                ? Object.keys(labels).find((k) => String(labels[k] ?? '').trim() === trigger) ?? ''
+                : ''
+          if (field === '' || refs[field] !== undefined) continue
+          const hit = matchListboxRef(lb.options ?? [], exchanges, refPagePath)
           if (hit !== undefined) refs[field] = hit
         }
       }
-      if (Object.keys(refs).length > 0) op['x-refs'] = refs
+      if (Object.keys(refs).length > 0) {
+        // 只保留当前接口请求体里真有的字段：证据对上的是别的接口的字段时，不许挂过来。
+        // 没有请求体（纯查询接口）就不挂 —— 关联字段只在表单上有意义。
+        const props = ((op as Record<string, unknown>)['requestBody'] as Record<string, unknown> | undefined)
+          ?.content as Record<string, { schema?: { properties?: Record<string, unknown> } }> | undefined
+        const allowed = props ? Object.values(props)[0]?.schema?.properties : undefined
+        const filtered = Object.fromEntries(
+          Object.entries(refs).filter(([field]) => allowed !== undefined && field in allowed),
+        )
+        if (Object.keys(filtered).length > 0) op['x-refs'] = filtered
+      }
 
       /**
        * 把中文写进 schema 本身（property 的 `title`），并按页面表头顺序重排 properties：

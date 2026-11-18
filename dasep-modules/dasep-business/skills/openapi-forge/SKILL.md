@@ -47,7 +47,8 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    Two modes:
    - **manual (default)**: you log in and click through the flows; the sidecar only listens.
    - **`autoCrawl: true`**: after `crawlWaitLoginSec` (default 20s, min 10s) the sidecar takes the window and walks the system: same-origin links breadth-first, **then the sidebar menu** — SPA menus are click targets, not `a[href]`, so link-only crawling reports "crawling" while the window never moves (`crawlMaxPages`, default 60). Add pages the user pasted via `extraUrls`. It **never clicks any button** — auto mode only turns pages; login/logout pages and file downloads are skipped. Anything behind a button (修改 / 删除 / 保存 …) is only captured in **manual** mode, where the user clicks it themselves and every xhr/fetch is recorded regardless of method (`crawlActions` is deprecated and ignored).
-   Either way every visited page also yields a `page-meta.ndjson` row (title, breadcrumb, table headers, `label`/`placeholder` field names, button texts) — evidence for field labels, not a place to invent text.
+   **Say manual mode explicitly when you report progress.** Auto mode turns pages and nothing else: it never opens 新增/修改 dialogs, never opens a dropdown, so no form evidence exists afterwards. In manual mode tell the user exactly three things to do — open one 新增 and one 修改 dialog, and open at least one 下拉 so its options render — otherwise the contract cannot know required marks or which field is a relation.
+   Either way every visited page also yields a `page-meta.ndjson` row (title, breadcrumb, table headers, `label`/`placeholder` field names, button texts) — evidence for field labels, not a place to invent text. Dialog rows (`form: true`) additionally carry `fields[].required`, native `<select>` options, and `role=listbox` option texts for custom dropdowns (Element / Ant style, where no `<select>` exists).
 
    **Two things the recording message must say out loud** (same words in the chat line and in the 录制进度 question card's description — the user has asked for this twice):
    1. 自动遍历只翻页面、点左侧菜单，**绝不点任何按钮**；
@@ -59,6 +60,10 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    When topping up coverage, pass earlier corpus dirs via `corpusDirs` (new recordings append to the same dir by default, so a plain rebuild usually suffices).
    Check template normalization (`/order/12345` → `/order/{id}`); everything downstream inherits its errors.
    Field labels: when `page-meta.ndjson` exists, parameters / body / response properties whose name matches a DOM field name (`plant_id` ↔ `plantId`) get `x-field-labels: {plant_id: "工厂"}`, plus `x-page-title` and `x-page-columns` from the page that fired the request. A DOM control with no `name`/`id` gives no label — no match, no label, never guess.
+   Form evidence (only from `form: true` dialog rows; a plain list page proves nothing):
+   - `x-required-source: "dom-form"` → `required` comes from the dialog (`required` / `aria-required` / a `*` in the label) and overrides the request-sample guess. Without dialog evidence it stays `"request-sample"`, which only means "every recorded submit carried this field" — it is **not** a required mark.
+   - `x-refs: { 字段: {path, method, valueField, labelField, source} }` → the field's options come from that recorded GET. **Only the endpoint is stored, never the option snapshot**, so records created later still appear. `source` says how strong the match is: `select-options` (value and text both matched one field each), `select-options-loose` (text only matched by containment — front end decorated it), `listbox-labels` (custom dropdown, text matched and the value field is the only unique-and-complete one). A one-option dropdown is accepted only when the response returns exactly one row.
+   - No match → nothing is written and the field stays a plain input. Never invent a relation, a required mark, or an endpoint to fill a gap.
    Also fills `x-mcp-tool-name` (rule-generated, globally unique), Chinese `summary`/`description`, `x-mcp-depends`, `x-desc-source` (`rule`/`llm`). The model only rewrites: invented paths, params or dependency targets are dropped and counted in `enhanceRejected`.
 5. **`openapi_coverage_report`** — **always run; no report means no delivery.** Two modes:
    - `har`: numbers come from real traffic. Gaps = pages visited with zero requests in the attribution window; read them back to the user page by page.
@@ -70,6 +75,16 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 - The contract covers what is navigable-and-walked (or spec-declared), **not the whole system's API**.
 - No page triggers it, no recording observes it. Gaps are in `coverage-report.md`.
 - `x-risk-level` is a **suggestion**; humans confirm it (`x-risk-reasons` says why).
+
+## Traps we already hit (check these before blaming the data)
+
+- **401 after a good recording**: the caller's auth header kind was unknown. `basic` / `bearer` / `apikey` / `login` (token obtained by a login call) are the supported kinds; a raw token in `authorization` without the scheme fails.
+- **"视图找不到所属业务系统"**: two id spellings exist for one view (`openapi:sys-…` from the system row, `openapi:oas-…` from the reflected catalog). Match by the trailing `api_…` segment, not by the whole id.
+- **Empty button list**: a list-only capture produces a `ResourceSpec` with just `list`. Write buttons come from ops that share the list path's prefix (`…/company/` + POST/PUT/DELETE); reading only `spec.ops` of the list entry always yields zero.
+- **Required looks wrong**: request samples mark every field they always carry (including `id`, `modify_time`). Only `dom-form` evidence is real.
+- **Relation fields never resolve**: they need a dialog row. Re-record in manual mode, open the dialog, open the dropdown — a rebuild on old corpus cannot invent the evidence.
+- **Rebuild wipes hand edits**: manual names / order survive only when marked as manual in display evidence; machine evidence always wins otherwise. Say so before recompiling.
+- **Version history explodes**: one delta file per rebuild is wrong. Keep a single `history/changes.json` with added/removed/changed node names, and skip the write entirely when the fingerprint is unchanged.
 
 ## Safety (hard rules)
 
@@ -83,5 +98,7 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 
 - `contract/draft.json` loads in a parser (OpenAPI 3.x)
 - every endpoint has a globally unique `x-mcp-tool-name`; `x-desc-source` separates rule output from model rewrites
+- every field that can be a relation carries `x-refs` pointing at an **endpoint** (no option snapshot), and every `required` says where it came from (`dom-form` / `request-sample`)
+- fields with no evidence stay plain inputs — no invented relations, required marks or endpoints
 - `contract-manifest.json` carries `specHash` / `corpusHash` / risk distribution / coverage summary (with `coverage.mode`)
 - `coverage-report.md` is non-empty and lists gaps one by one (write "none" when there are none)
