@@ -70,3 +70,23 @@ test('buildFieldLabels：表头的 data-col key 也能对上（组件库的唯�
 test('没有采集到 DOM 时：空字典，不是报错', () => {
   assert.deepEqual(matchFieldLabels(['plant_id'], buildFieldLabels([])), {})
 })
+
+test('无 name/id 的表单字段（只有中文 label）不进标签表，也不污染空键', () => {
+  // 永逊MES 实测：102 个输入框 0 个 name、0 个 id，字段只有 label。
+  // 这类字段不能凭空变成「字段名=中文」，只能留作必填/结构的证据。
+  const metas: PageMeta[] = [
+    {
+      url: '/archive/plant',
+      form: true,
+      fields: [
+        { name: '', label: '工厂代码', source: 'form-item', control: 'input', required: true },
+        { name: '', label: '工厂名称', source: 'form-item', control: 'input', required: true },
+        { name: 'plant_notice', label: '宣导事项' },
+      ],
+    },
+  ]
+  const map = buildFieldLabels(metas)
+  assert.equal(map.has(''), false, '空 name 不上键')
+  assert.equal(map.has('工厂代码'), false, '中文 label 不能当成字段名')
+  assert.equal(map.get('plantnotice'), '宣导事项', '有 name 的那条照常入表')
+})

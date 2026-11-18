@@ -468,7 +468,7 @@ export interface PageMeta {
   breadcrumb?: string[]
   /** 表头：`label` 是用户看到的文字，`key` 是组件库里写的列 key（可能为空）。 */
   columns?: Array<{ key?: string; label?: string } | string>
-  fields?: Array<{ name?: string; label?: string; source?: string; required?: boolean }>
+  fields?: Array<{ name?: string; label?: string; source?: string; required?: boolean; control?: string }>
   buttons?: string[]
   /** 下拉的选项（`name` → `[{value,text}]`）：`value` 是主键、`text` 是给人看的名字，
    *  有了它才能把「company_id 那种裸 id」还原成一次选择，而不是凭名字猜关联。 */
@@ -1206,6 +1206,15 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
        * 只读/技术字段一起标成必填。有 DOM 证据就以 DOM 为准，并标出来源；
        * 没有 DOM 证据则保持样本推断，也标出来源 —— 两种来源不能混着看。
        */
+      const bodySchema = (() => {
+        const content = (op.requestBody as Record<string, unknown> | undefined)?.content as
+          | Record<string, { schema?: Record<string, unknown> }>
+          | undefined
+        if (content === undefined) return undefined
+        const first = Object.values(content)[0]
+        return first?.schema
+      })()
+      const bodyProps = ((bodySchema?.properties ?? {}) as Record<string, unknown>)
       const domRequired = (() => {
         // 先按页面精确匹配；租户里只有一份表单证据（且没有别的页面也能对上）时，允许唯一回退 ——
         // SPA 的「页面地址」和弹窗来源页经常不同（比如从列表页弹窗、请求 page 记成列表页），
@@ -1216,19 +1225,35 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
         if (!formMeta) return undefined
         const marked = (formMeta.fields ?? []).filter((f) => (f as { required?: boolean }).required === true)
         if (marked.length === 0) return undefined
-        return marked.map((f) => String((f as { name?: string }).name ?? '')).filter((n) => n !== '')
-      })()
-      const bodySchema = (() => {
-        const content = (op.requestBody as Record<string, unknown> | undefined)?.content as
-          | Record<string, { schema?: Record<string, unknown> }>
-          | undefined
-        if (content === undefined) return undefined
-        const first = Object.values(content)[0]
-        return first?.schema
+        /**
+         * 字段名的两种来源：
+         *  ① 控件自带 name/id —— 直接对 body 属性；
+         *  ② 控件没有 name/id（永逊MES 就是这种，102 个输入框 0 个 name），
+         *     只有中文 label —— 只在**该 label 能唯一对上一个 body 属性**时才认领：
+         *     先用本 op 已有的 `x-field-labels` 反查（label 是页面原文，不是猜的），
+         *     同一 label 对到多个属性、或对不上任何属性，就**不写**，保持无必填。
+         */
+        const labelToProp = new Map<string, string>()
+        for (const propName of Object.keys(bodyProps)) {
+          const lb = (labels as Record<string, string>)[propName]
+          if (typeof lb === 'string' && lb !== '' && !labelToProp.has(lb)) labelToProp.set(lb, propName)
+          else if (typeof lb === 'string' && lb !== '') labelToProp.set(lb, '') // 撞名 → 标成不可用
+        }
+        const out: string[] = []
+        for (const f of marked) {
+          const nm = String((f as { name?: string }).name ?? '').trim()
+          if (nm !== '') {
+            if (nm in bodyProps) out.push(nm)
+            continue
+          }
+          const lb = String((f as { label?: string }).label ?? '').trim()
+          const prop = labelToProp.get(lb)
+          if (prop !== undefined && prop !== '' && prop in bodyProps) out.push(prop)
+        }
+        return out.length > 0 ? out : undefined
       })()
       if (domRequired !== undefined && bodySchema !== undefined) {
-        const props = (bodySchema.properties ?? {}) as Record<string, unknown>
-        const required = domRequired.filter((n) => n in props)
+        const required = domRequired.filter((n) => n in bodyProps)
         if (required.length > 0) bodySchema.required = required
         else delete bodySchema.required
         op['x-required-source'] = 'dom-form'

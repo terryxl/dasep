@@ -245,10 +245,10 @@ export function createRpcClient(): BusinessClient {
         ...(args.id !== undefined ? { id: args.id } : {}),
         ...(args.body !== undefined ? { body: args.body } : {}),
       }
+      // ★ 顶层只放 `args`：DSH 的 RPC 信封会把 `payload.args` 摘出来交给 handler，
+      //   写在顶层的 `viewId` / `kind` 到不了后端（会退化成「收到 id,body」→ 缺少写操作类型）
       const res = await createDshRpc().call<Record<string, unknown>>(RPC.reflectCall, {
-        viewId,
-        kind,
-        args: inner,
+        args: { viewId, kind, args: inner },
       })
       return {
         ok: res?.ok === true,

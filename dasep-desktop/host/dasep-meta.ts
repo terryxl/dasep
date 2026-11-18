@@ -30,7 +30,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ensureDigitalEmployeeSchema, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
 import { createAppDbAt, ensureMetaSchema, createSessionMetaStore, createMessageMetaStore, readDesktopConfig } from '@dasep-ai/storage'
 import { type IEmployeeSessionStore, type EmployeeSession } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
-import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, addSessionSkillRef, resetSessionSkillRefs } from '@dasep-ai/common'
+import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, applySkillRefTurn } from '@dasep-ai/common'
 import { parseSkillRefFromText } from './dasep-skill-pack-index.ts'
 
 export const name = 'dasep-meta'
@@ -685,30 +685,36 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 return { sessionId, active }
             }
             /**
-             * 「本轮显式 `/技能` 引用」前置写入会话技能激活集（进程内镜像，不入库）。
+             * 「用户手动启用技能」写进会话激活集（进程内镜像，不入库）。
              *
-             * 与 setFormRef 同款时序：前端在 `prompt()` 之前算一次写进来。技能工具注册时挂的
-             * `when` 准入条件在本轮 `tools.resolve` 准入阶段实时读这份镜像 —— 前置写入后当轮
-             * admitted 快照即包含已引用技能的工具，不必等到下一轮 resolve 重建。
-             * 优先显式 skillId；否则从本轮文本解析 `/<skill-id>` 或 slash 短名；未命中 → no-op。
+             * ★ 2026-11-18 用户选定「粘性激活」口径：**不再每轮无条件 reset**。
+             *   旧行为是每条消息先清空再看本轮文本，于是「录制到一半下一轮没敲 `/`」时
+             *   `openapi_record_stop` 直接从 wire 消失 —— 用户还在录却停不下来；紧接着的
+             *   `openapi_build_spec` 也被准入拒绝（16:20 那次实机事故）。
+             *   现在的语义：显式启用一次 → 本会话内保持，直到
+             *     ① 文本命中 {@link isSkillCancelText}（`/关闭技能` 等）或 `clear: true`；
+             *     ② 会话删除（`forgetSessionSkillRefs`）；③ 进程重启（内存即失）。
+             *   放宽的只是「工具可见性」：每次真实调用仍走宿主逐次审批，写权限没变。
+             *
+             * 与 setFormRef 同款时序：前端在 `prompt()` 之前写进来，本轮 `tools.resolve`
+             * 准入阶段实时读这份镜像。
              */
             case 'setSkillRef': {
                 const sessionId = argString(args, 'sessionId')
-                // ★ 本轮语义（2026-11-14 用户口径）：每轮提交都是一次全新判定，先清掉
-                // 上一轮（含历史 /技能 残留），再按本轮文本登记。前端每轮都调本方法，
-                // 无引用时 skillId 为空 → 清空后保持空集 → 技能工具全部不进 wire。
-                resetSessionSkillRefs(sessionId)
-                let skillId = typeof args.skillId === 'string' ? args.skillId.trim() : ''
-                if (skillId === '') {
-                    skillId = parseSkillRefFromText(typeof args.text === 'string' ? args.text : '') ?? ''
-                }
-                if (skillId !== '') addSessionSkillRef(sessionId, skillId)
-                log().info('技能引用状态已更新', {
+                // 全部判定收在 common 的 applySkillRefTurn（粘性激活的唯一实现，可单测）：
+                // 关闭命令 → 清空；本轮有 `/<skill>` → 追加；都没有 → 保持上一次激活。
+                const result = applySkillRefTurn(sessionId, {
+                    skillId: typeof args.skillId === 'string' ? args.skillId : '',
+                    text: typeof args.text === 'string' ? args.text : '',
+                    clear: args.clear === true,
+                    resolveFromText: (text) => parseSkillRefFromText(text) ?? undefined,
+                })
+                log().info('技能引用状态已更新（会话级粘性）', {
                     ...WHERE,
                     fn: 'sessionMeta/setSkillRef',
-                    fields: { sessionId, skillId: skillId || null },
+                    fields: { sessionId, skillId: result.skillId, cancel: result.cancel, activated: result.activated },
                 })
-                return { sessionId, skillId: skillId || null }
+                return { sessionId, ...result }
             }
             case 'setTitle': {
                 const title = args.userTitle

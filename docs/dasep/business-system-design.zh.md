@@ -149,7 +149,7 @@ CREATE TABLE dasep_business_system_openapi (
 
 ## 6. 工具面（迁移后）
 
-openapi-forge 技能维持 10 个工具（6 契约生成 + 4 本地连接器闭环），语义不变，仅归属从 host 插件改为模块 backend 注册：
+openapi-forge 技能维持 11 个工具（7 契约生成（含 openapi_import_contract 导入生效） + 4 本地连接器闭环），语义不变，仅归属从 host 插件改为模块 backend 注册：
 
 - 契约生成：`openapi_probe_source` / `openapi_record_start` / `openapi_record_stop` / `openapi_build_spec` / `openapi_coverage_report` / `openapi_write_contract`
 - 业务系统 + 连接器闭环：`openapi_deploy_local_connector` / `openapi_set_local_credential` / `openapi_list_local_connectors` / `openapi_remove_local_connector`
@@ -204,3 +204,4 @@ openapi-forge 技能维持 10 个工具（6 契约生成 + 4 本地连接器闭�
 | 密钥库 | `~/.dasep/openapi-forge/secrets.json` | AES-256-GCM vault |
 | 本地 MCP server | `tools/openapi-forge/local-mcp-server.mjs` | 零依赖子进程 |
 | 全域数映 | `dasep-business` 的 `biz.overview` 工作区 | 消费者，当前 mock |
+

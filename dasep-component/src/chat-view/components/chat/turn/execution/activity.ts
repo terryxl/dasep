@@ -168,7 +168,7 @@ export function normalizeDetail(text: string): string {
 
 /** DSH `LIVE_TOOL_DETAIL_KEYS` 与 processGroups.SUMMARY_FIELD_ORDER 同一份优先级。 */
 export const DETAIL_KEYS: readonly string[] = [
-  "title", "description", "objective", "task", "task_name", "name", "question", "questions",
+  "title", "header", "description", "objective", "task", "task_name", "name", "question", "questions",
   "prompt", "message", "command", "cmd", "queries", "query", "pattern", "url", "uri",
   "file_path", "path", "target", "action", "status",
 ];
@@ -193,7 +193,8 @@ function streamingField(argsRaw: string, keys: readonly string[] = DETAIL_KEYS):
 
 function isCompleteJson(argsRaw: string): boolean {
   const t = argsRaw.trim();
-  if (!t.startsWith("{")) return false;
+  // 数组参数同样算「完整 JSON」（问题卡片这类工具的 args 是 `[{...}]`）
+  if (!t.startsWith("{") && !t.startsWith("[")) return false;
   try {
     JSON.parse(t);
     return true;
@@ -234,7 +235,22 @@ export function liveToolDetail(argsRaw: string, kind?: ActivityKind): string {
   }
   const partial = normalizeDetail(streamingField(argsRaw));
   if (partial !== "") return partial;
-  return normalizeDetail(summarizeToolArgs(argsRaw));
+  const fallback = normalizeDetail(summarizeToolArgs(argsRaw));
+  return looksLikeJson(fallback) ? "" : fallback;
+}
+
+/**
+ * 头行的 detail 是一句人话，不是数据。
+ *
+ * 2026-11-18 用户截图：头行变成「思考执行 · 共用时 37s · [{"header":"下一步操作",…}]」——
+ * 半截 JSON 的兜底路径把参数原文整段拼了上去。凡是像 JSON 的一律不显示，
+ * 让头行回到干净的「思考执行 · 共用时 X」。
+ */
+function looksLikeJson(text: string): boolean {
+  const t = text.trim();
+  if (t === "") return false;
+  if (t.startsWith("{") || t.startsWith("[")) return true;
+  return /"[^"]{1,40}"\s*:/.test(t);
 }
 
 /** 按空行分段、从后往前找第一个非空段（对齐 DSH `liveReasoningDetail`）。 */

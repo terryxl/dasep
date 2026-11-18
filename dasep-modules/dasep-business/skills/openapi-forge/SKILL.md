@@ -2,12 +2,11 @@
 name: openapi-forge
 description: OpenAPI contract producer. From one system address, probe for a native OpenAPI/Swagger spec (compile it if found), otherwise fall back to passive browser recording, and emit a draft OpenAPI 3.x contract (normalized path templates, redaction, risk hints, coverage report). Read-only observation, never types credentials, never uploads data.
 triggers: [/openapi]
-allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, openapi_build_spec, openapi_coverage_report, openapi_write_contract, openapi_deploy_local_connector, openapi_set_local_credential, openapi_list_local_connectors, openapi_remove_local_connector]
+allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, openapi_build_spec, openapi_coverage_report, openapi_write_contract, openapi_import_contract, openapi_deploy_local_connector, openapi_set_local_credential, openapi_list_local_connectors, openapi_remove_local_connector]
 permission: workspace-write
 risk: high
 write_ops: true
 output_format: contract/draft.json + contract-manifest.json + coverage-report.md
-disable-model-invocation: true
 ---
 
 # openapi-forge
@@ -36,11 +35,12 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 
 `unknown` is not `reverse`. A failed probe is not "no spec"; treating a fault as a finding invents a whole recording session.
 
-## The six steps
+## The seven steps
 
 1. **`openapi_probe_source`** — `baseUrl` only. `native` → step 4; `reverse` → step 2; `unknown` → stop and ask.
    Detection is by content, not path: `/openapi.json` returning YAML still counts; never make the user convert first.
 2. **`openapi_record_start`** — only when the probe missed. Opens a browser; **the user may log in themselves**, or `autoLogin: true` fills the form from the credential saved for that business system and clicks login.
+   - `systemId` here is only the **workspace folder name** (and it is fine if it looks like a URL, e.g. `localhost-3000`): system ownership is normalized at steps 6–7 against the registered rows. Never ask the user to create a second business system because of such an identifier.
    - **Credential matching is deterministic**: `systemId` → `system_code` → same-origin as `targetUrl` (system `base_url`). Never try one system's password against another, and stop with an explicit error when nothing matches.
    - Credentials travel from the vault to the recorder **in memory only** — never into the corpus, logs or the returned session; the reply carries just a masked username.
    - Captcha / SMS / MFA: filling stops and the user takes over.
@@ -61,14 +61,32 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    Check template normalization (`/order/12345` → `/order/{id}`); everything downstream inherits its errors.
    Field labels: when `page-meta.ndjson` exists, parameters / body / response properties whose name matches a DOM field name (`plant_id` ↔ `plantId`) get `x-field-labels: {plant_id: "工厂"}`, plus `x-page-title` and `x-page-columns` from the page that fired the request. A DOM control with no `name`/`id` gives no label — no match, no label, never guess.
    Form evidence (only from `form: true` dialog rows; a plain list page proves nothing):
-   - `x-required-source: "dom-form"` → `required` comes from the dialog (`required` / `aria-required` / a `*` in the label) and overrides the request-sample guess. Without dialog evidence it stays `"request-sample"`, which only means "every recorded submit carried this field" — it is **not** a required mark.
+   - The recorder scopes dialog rows to the **dialog subtree** (`role=dialog` / `aria-modal`, then modal-like containers), so the list page's search boxes never leak into the edit form. A control with no `name`/`id` is still recorded — `name: ''` + the container's label text + `control` (input / select / textarea / combobox) + `required`. That matters: 永逊MES has 102 inputs and not one `name` or `id`.
+   - `x-required-source: "dom-form"` → `required` comes from the dialog (`required` / `aria-required` / a `*` in the label) and overrides the request-sample guess. A field with no `name` is attached **only** when its label uniquely equals the label already recorded for one body property; otherwise it is left out — a name is never invented from a label. Without dialog evidence it stays `"request-sample"`, which only means "every recorded submit carried this field" — it is **not** a required mark.
    - `x-refs: { 字段: {path, method, valueField, labelField, source} }` → the field's options come from that recorded GET. **Only the endpoint is stored, never the option snapshot**, so records created later still appear. `source` says how strong the match is: `select-options` (value and text both matched one field each), `select-options-loose` (text only matched by containment — front end decorated it), `listbox-labels` (custom dropdown, text matched and the value field is the only unique-and-complete one). A one-option dropdown is accepted only when the response returns exactly one row.
    - No match → nothing is written and the field stays a plain input. Never invent a relation, a required mark, or an endpoint to fill a gap.
    Also fills `x-mcp-tool-name` (rule-generated, globally unique), Chinese `summary`/`description`, `x-mcp-depends`, `x-desc-source` (`rule`/`llm`). The model only rewrites: invented paths, params or dependency targets are dropped and counted in `enhanceRejected`.
 5. **`openapi_coverage_report`** — **always run; no report means no delivery.** Two modes:
    - `har`: numbers come from real traffic. Gaps = pages visited with zero requests in the attribution window; read them back to the user page by page.
    - `native`: no corpus. **Never fabricate a coverage percentage** (`mode:"native"`, `ratio:0` means "unmeasurable"). Report one gap: the endpoints prove the spec *declares* them, not that the implementation *serves* them.
-6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `<workspace>/openapi-forge/<systemId>/contract/` (`draft.json` — the **single** contract file shared by the local connector, the settings-page import and commit; plus `contract-manifest.json` and version history). Never write a second `draft.yaml` copy: one contract, one file. `<workspace>` is **the working space the user selected for this conversation** (e.g. `dasepWorkSpace`), not the code repository and not Settings' `workspaceDir`. Everything this skill writes (corpus, build, coverage, draft, temp profiles) stays under it. Only when the user imports the contract in **Settings · Business systems** is a copy placed in `~/.dasep/openapi-forge/contracts/` and made live.
+6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `<workspace>/openapi-forge/<systemId>/contract/` (`draft.json` — the **single** contract file shared by the local connector, the settings-page import and commit; plus `contract-manifest.json` and version history). Never write a second `draft.yaml` copy: one contract, one file. `<workspace>` is **the working space the user selected for this conversation** (e.g. `dasepWorkSpace`), not the code repository and not Settings' `workspaceDir`. Everything this skill writes (corpus, build, coverage, draft, temp profiles) stays under it. A draft is **not** live yet: it only becomes the system's real contract at step 7.
+7. **`openapi_import_contract`** — make it live, in one call (the same code path as the settings-page 提交 button): merge `draft.json` into the system's **single** official contract `~/.dasep/openapi-forge/contracts/<system>/contract.json`, flip the ledger row to `committed`, and retire that system's other committed rows to `superseded` (several 「已提交」rows are always resolved to the newest one).
+   - **Which system, deterministically** (never guessing, never trying one by one): id → `system_code` → site origin (`baseUrl`) → the site address's `host-port` form (`http://localhost:3000` → `localhost-3000`). A `host-port` key only wins when exactly one registered system maps to it; ambiguity is reported, not resolved.
+   - `systemId` may be the plain **forge identifier you used for recording** (e.g. `localhost-3000`); ownership is folded onto the real system row by the above rules. `baseUrl` narrows it further, and `forgeSystemId` names the workspace draft dir when they differ.
+   - No draft row yet (the contract was generated while the identifier could not be folded)? The tool **adopts** the workspace `contract/draft.json` into that system and then commits — no regeneration needed.
+   - Nothing matches → the error lists every registered system (`name｜id｜code｜address`). Show that list to the user and ask which one; **never** tell them to register a duplicate system just because the identifier looks like a URL.
+   - After importing, 生成工具 is the existing `openapi_deploy_local_connector` (contract → ops → deployment manifest → op tools registered).
+
+## After step 6 — always ask, never assume
+
+Writing `draft.json` finishes the *analysis*, not the delivery. **Every time `openapi_write_contract` succeeds, the reply must end with one question asking whether to import and generate**, with what will happen spelled out. Do not import, and do not deploy, without the user saying yes — importing overwrites the system's official contract file.
+
+Say it in the user's language, short and concrete. For example:
+
+> 契约已经生成：`contract/draft.json`（N 个接口，M 个表单字段，覆盖报告也出了）。
+> 要不要我现在**导入并生成工具**？导入会把它合并进这个系统的正式契约（`~/.dasep/openapi-forge/contracts/<系统>/contract.json`，原有的接口会保留、同名以这次为准），然后把接口注册成可调用的工具。也可以只看不动 —— 你先看契约源码，确认了再说。
+
+If the user already said "导入并生成" before the run started, skip the question and just report both results. If they decline, say plainly that the contract is still a draft and not live, and that nothing was written outside the workspace.
 
 ## Three sentences the delivery must state
 
@@ -84,9 +102,13 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 - **Required looks wrong**: request samples mark every field they always carry (including `id`, `modify_time`). Only `dom-form` evidence is real.
 - **Relation fields never resolve**: they need a dialog row. Re-record in manual mode, open the dialog, open the dropdown — a rebuild on old corpus cannot invent the evidence.
 - **Rebuild wipes hand edits**: manual names / order survive only when marked as manual in display evidence; machine evidence always wins otherwise. Say so before recompiling.
+- **Identifier looks like a URL** (`localhost-3000`) and the import says "系统未登记": the identifier is a workspace key, not a system code. Do not register a duplicate system — pass the system's `systemId`/`system_code` (or `baseUrl`) and the tool folds ownership onto the existing row, adopting the already-generated draft.
 - **Version history explodes**: one delta file per rebuild is wrong. Keep a single `history/changes.json` with added/removed/changed node names, and skip the write entirely when the fingerprint is unchanged.
 
 ## Safety (hard rules)
+
+- **Model activation is allowed on purpose** (the old `disable-model-invocation: true` was removed on 2026-11-18): users say "再录一次" in plain words, and a session that needs `/openapi-forge` every turn ends up with the stop tool out of reach mid-recording. Every tool still goes through the host's per-call approval gate; activation only controls *visibility*.
+- While a recording session is open, `openapi_record_start` / `openapi_record_stop` stay visible **even without the skill being re-referenced** — never tell the user "先激活技能再停止" while a recorder is running; call the stop tool.
 
 - Credentials are typed only when `autoLogin` is explicitly on; they are read from the vault, passed in memory, never persisted by this skill. No credential is ever tried against a system it does not belong to.
 - No login state kept: temporary profile, deleted on stop. Users who want persistence enable "keep login" in Settings · Contract generation themselves.
@@ -102,3 +124,4 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 - fields with no evidence stay plain inputs — no invented relations, required marks or endpoints
 - `contract-manifest.json` carries `specHash` / `corpusHash` / risk distribution / coverage summary (with `coverage.mode`)
 - `coverage-report.md` is non-empty and lists gaps one by one (write "none" when there are none)
+- the reply ends with the import-and-generate question (or reports an import the user asked for up front)

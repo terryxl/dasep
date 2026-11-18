@@ -9,7 +9,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { textOutput, READ_TIMEOUT_MS, FORGE_LONG_TIMEOUT_MS, type ForgeToolDefinition } from './types.ts'
+import { textOutput, READ_TIMEOUT_MS, FORGE_LONG_TIMEOUT_MS, type ForgeToolDefinition, type ForgeToolExec } from './types.ts'
 import { resolveSourceEntry, fetchSpecText } from './source.ts'
 import { startRecording, stopRecording } from './session.ts'
 import { compile, countOperations } from './compile.ts'
@@ -18,6 +18,8 @@ import { enhance } from './llm.ts'
 import { buildCoverageReport } from './coverage.ts'
 import { summarizeCorpus } from './corpus.ts'
 import { writeDraft, forgeBaseDir } from './contract.ts'
+import { forgeContractDir } from './paths.ts'
+import { commitDraftContract, readManifest } from './contract-commit.ts'
 import { getForgeConfig } from './config.ts'
 import { forgeConnectorTools, getForgeDb } from './connector.ts'
 import { BusinessSystemStore } from './schema.ts'
@@ -172,6 +174,44 @@ const recordStartTool: ForgeToolDefinition = {
 }
 
 /**
+ * 契约里的**真实入口地址**：首个 op 的 `x-origin` → `servers[0].url`（都没有返回 ''）。
+ *
+ * 用途：把契约归到已登记系统时的第三依据（同源）。取的是契约自己写下的地址，
+ * 不是用户口头说的、也不是 URL 里猜的。
+ */
+export function originOfSpec(spec: Record<string, unknown>): string {
+  const servers = spec.servers
+  if (Array.isArray(servers)) {
+    for (const s of servers) {
+      if (s !== null && typeof s === 'object' && typeof (s as { url?: unknown }).url === 'string') {
+        const url = (s as { url: string }).url.trim()
+        if (url !== '') return url
+      }
+    }
+  }
+  const paths = spec.paths
+  if (paths !== null && typeof paths === 'object') {
+    for (const item of Object.values(paths as Record<string, unknown>)) {
+      if (item === null || typeof item !== 'object') continue
+      for (const op of Object.values(item as Record<string, unknown>)) {
+        if (op === null || typeof op !== 'object') continue
+        const origin = (op as { 'x-origin'?: unknown })['x-origin']
+        if (typeof origin === 'string' && origin.trim() !== '') return origin.trim()
+      }
+    }
+  }
+  return ''
+}
+
+/** 把已登记系统列成一行可读清单（报错时说清"有哪些可选"，别让用户去翻设置页）。 */
+export function describeSystems(rows: readonly { id: string; name: string; system_code: string; base_url: string }[]): string {
+  if (rows.length === 0) return '（当前一条都没有，请先去「设置 → 业务系统」登记）'
+  return rows
+    .map((r) => `${r.name}｜id=${r.id}｜编码=${r.system_code || '-'}｜地址=${r.base_url || '-'}`)
+    .join('；')
+}
+
+/**
  * 按 systemId → system_code → 入口地址 origin 的顺序找业务系统行，找不到返回 null。
  *
  * ★ 纯函数（不碰库），便于单测；也把「为什么不逐个试」这条口径钉在代码里：
@@ -189,10 +229,25 @@ export function matchBusinessSystem<T extends { id: string; system_code: string;
       return ''
     }
   }
+  /** 站点地址的 `host-port` 形态（`http://localhost:3000` → `localhost-3000`）：
+   *  录制期常把地址当成「系统标识」，这是把那种标识折回真实系统行的确定性依据。 */
+  const slugOf = (url: string): string => {
+    try {
+      return new URL(url).host.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/g, '')
+    } catch {
+      return ''
+    }
+  }
   const byId = rows.find((r) => r.id === input.systemId)
   if (byId !== undefined) return byId
   const byCode = rows.find((r) => r.system_code === input.systemId)
   if (byCode !== undefined) return byCode
+  const keySlug = input.systemId.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/g, '')
+  if (keySlug !== '') {
+    const bySlug = rows.filter((r) => r.base_url !== '' && slugOf(r.base_url) === keySlug)
+    // 只认唯一命中：两个系统地址撞成同一个标识时宁可报歧义，也不替用户挑
+    if (bySlug.length === 1) return bySlug[0] as T
+  }
   const targetOrigin = originOf(input.targetUrl)
   if (targetOrigin === '') return null
   return rows.find((r) => r.base_url !== '' && originOf(r.base_url) === targetOrigin) ?? null
@@ -431,7 +486,7 @@ const writeContractTool: ForgeToolDefinition = {
   parameters: {
     type: 'object',
     properties: {
-      systemId: str('系统标识'),
+      systemId: str('系统标识（决定工作区目录；也可以直接填已登记系统的 id 或 system_code，例如 sys-mwin3zks-27t / yx-mes —— 系统归属按 id → 编码 → 站点地址同源 → 站点地址的 host-port 标识自动归一）'),
       systemName: str('可选：系统中文名，写入契约 info.title'),
       moduleScope: str('可选：模块作用域（分模块多次生成时用，如 auth / crm；缺省 = default）'),
     },
@@ -500,23 +555,22 @@ const writeContractTool: ForgeToolDefinition = {
     if (!result.ok || !result.manifest) return result
 
     // ★ P1 挂接点：draft 落盘成功 → 自动登记到 dasep_business_system_openapi（status=draft）。
-    //   系统归属解析：id 精确命中 → systemCode 命中（forge 的 systemId 常等于业务系统编码）；
-    //   都没有则跳过登记（不替用户凭空造系统行），并在结果里如实说明。
+    //   系统归属解析：id 精确 → system_code → **契约里真实的入口 origin 与已登记系统 base_url 同源**
+    //   （`matchBusinessSystem` 的三种确定性依据，无"挨个试"分支）。
+    //   ★ 2026-11-18：第三条以前没接上，导致「系统标识」被按 URL 捏成 `localhost-3000` 时
+    //     契约落盘却登记不上，导入时还得回头找系统。现在同源唯一命中就自动归到真实系统行。
+    //   三条都不中则跳过登记（不替用户凭空造系统行），并在结果里如实说明。
     const moduleScope = (a.moduleScope ?? '').trim()
     const db = getForgeDb()
     if (db !== null) {
       try {
         const store = new BusinessSystemStore(db)
-        let systemId: string | null = null
-        if ((await store.getSystem(a.systemId)) !== null) {
-          systemId = a.systemId
-        } else {
-          const byCode = (await store.listSystems()).find((r) => r.system_code === a.systemId)
-          if (byCode !== undefined) systemId = byCode.id
-        }
-        if (systemId !== null) {
+        const rows = await store.listSystems()
+        const specOrigin = originOfSpec(build.spec)
+        const hit = matchBusinessSystem(rows, { systemId: a.systemId, targetUrl: specOrigin })
+        if (hit !== null) {
           await store.recordDraftOpenApi({
-            systemId,
+            systemId: hit.id,
             moduleScope,
             version: result.manifest.version,
             draftPath: result.dir !== undefined ? join(result.dir, 'draft.json') : '',
@@ -525,12 +579,25 @@ const writeContractTool: ForgeToolDefinition = {
             coverageRatio: coverage?.ratio ?? 0,
             coverageGaps: coverage?.gaps ?? 0,
           })
-          return { ...result, recorded: true, recordedSystemId: systemId, moduleScope }
+          const folded = hit.id !== a.systemId && hit.system_code !== a.systemId
+          return {
+            ...result,
+            recorded: true,
+            recordedSystemId: hit.id,
+            moduleScope,
+            ...(folded
+              ? {
+                  recordNote: `标识「${a.systemId}」不对应已登记系统，已按契约入口地址 ${specOrigin} 同源归到系统「${hit.name}」（${hit.id} / 编码 ${hit.system_code}）`,
+                }
+              : {}),
+          }
         }
         return {
           ...result,
           recorded: false,
-          recordNote: `没找到 id 或编码为「${a.systemId}」的业务系统，契约未登记到系统上（请先在「设置 → 业务系统」登记该系统，再重新导出契约）`,
+          recordNote:
+            `没找到标识为「${a.systemId}」、也没有 entry ${specOrigin || '(契约无 servers/origin)'} 同源的业务系统，契约未登记到系统上。` +
+            `已登记的系统：${describeSystems(rows)}`,
         }
       } catch (err) {
         // 登记失败不吞契约本身：draft 已落盘，仅提示
@@ -545,15 +612,161 @@ const writeContractTool: ForgeToolDefinition = {
   },
 }
 
-/** 契约生产端 6 个工具（顺序稳定，供注册与文档对照）。 */
-export function forgeTools(): ForgeToolDefinition[] {
-  return [probeTool, recordStartTool, recordStopTool, buildSpecTool, coverageTool, writeContractTool]
+/**
+ * ⑦ 导入契约（draft → committed）：让刚生成的契约**真的生效**。
+ *
+ * ★ 2026-11-18 用户要求：「生成完别让我回设置页点导入」。
+ *   与设置页「提交」按钮共用 `contract-commit.ts#commitDraftContract`，
+ *   合并策略 / 归档 / 取最新口径完全一致，不存在第二条实现。
+ */
+const importContractTool: ForgeToolDefinition = {
+  name: 'openapi_import_contract',
+  description:
+    '把刚生成的契约导入为**正式生效**的契约（等价于设置页「系统接入 → 契约 → 提交」）：' +
+    '读工作区 contract/draft.json，与该系统已有的正式契约合并成一份 ' +
+    '`~/.dasep/openapi-forge/contracts/<系统>/contract.json`，台账里置 committed，' +
+    '并把该系统其它「已提交」行退成 superseded（多条只认最新）。' +
+    '只在用户明确表示要导入/生效时调用；执行前应先用一句话说明「会写入正式契约文件」。' +
+    '系统归属只认四种确定性依据：id 精确 → system_code 精确 → 站点地址同源（`baseUrl`）→ 站点地址的 host-port 标识（如 `localhost-3000`）；' +
+    '四条都不中就把已登记系统列出来让用户指认，绝不自己造系统行、绝不逐个试。' +
+    '找不到 draft 时会尝试把工作区里已生成但没登记上的 draft 补登记再提交。',
+  parameters: {
+    type: 'object',
+    properties: {
+      systemId: str('业务系统 id 或 system_code（如 sys-mwin3zks-27t / yx-mes）；不确定时可留空并给 baseUrl'),
+      baseUrl: str('该系统的入口地址（如 http://localhost:3000）；systemId 对不上时按同源唯一命中定系统'),
+      forgeSystemId: str('录制/编译时用的 forge 标识（如 localhost-3000）；用它找工作区里的 draft 目录'),
+      moduleScope: str('可选：只提交某个模块作用域的 draft（缺省 = 取最新一条 draft）'),
+    },
+  },
+  output: textOutput(),
+  timeoutMs: READ_TIMEOUT_MS,
+  execute: async (args, exec) => {
+    const a = args as { systemId?: string; baseUrl?: string; forgeSystemId?: string; moduleScope?: string }
+    const db = getForgeDb()
+    if (db === null) return { ok: false, error: '业务库未注入（模块 backend 未完成 apply），无法导入契约' }
+    const store = new BusinessSystemStore(db)
+    const key = (a.systemId ?? '').trim()
+    const baseUrl = (a.baseUrl ?? '').trim()
+    if (key === '' && baseUrl === '') return { ok: false, error: '需要 systemId（id 或编码）或 baseUrl 之一才能确定系统' }
+
+    const rows = await store.listSystems()
+    let row = matchBusinessSystem(rows, { systemId: key, targetUrl: baseUrl })
+    if (row === null && key !== '') {
+      // 兼容：key 可能是录制期的 forge 标识（localhost-3000），按工作区 draft 的契约 origin 再试一次
+      const specOrigin = originFromWorkspaceDraft(exec, [key, a.forgeSystemId])
+      if (specOrigin !== '') row = matchBusinessSystem(rows, { systemId: '', targetUrl: specOrigin })
+    }
+    if (row === null) {
+      return {
+        ok: false,
+        error:
+          `按「${key || '(空)'}」${baseUrl ? ` / ${baseUrl}` : ''} 都对不上已登记的业务系统。` +
+          `已登记的系统：${describeSystems(rows)}。请告诉我要用哪一套（id 或编码即可），我不会猜。`,
+      }
+    }
+
+    const scopeOk = (r: { module_scope: string }): boolean => a.moduleScope === undefined || r.module_scope === a.moduleScope
+    let drafts = (await store.listOpenApi(row.id)).filter((r) => r.status === 'draft' && scopeOk(r))
+    let note: string | undefined
+    if (drafts.length === 0) {
+      // 生成过但没登记上的情况（systemId 是 URL 派生值时代）：把工作区的 draft 补登记一条再提交
+      const adopted = await adoptWorkspaceDraft({ store, row, exec, keys: [key, a.forgeSystemId], moduleScope: a.moduleScope })
+      if (adopted === null) {
+        return {
+          ok: false,
+          error: `系统「${row.name}」没有可导入的 draft 契约，也没在工作区找到可补登记的 draft：请先重新生成契约（openapi_write_contract），再导入`,
+        }
+      }
+      drafts = await store.listOpenApi(row.id).then((rs) => rs.filter((r) => r.status === 'draft' && scopeOk(r)))
+      note = `工作区里的 draft 之前没登记到系统上（录制标识与系统编码不一致），已按契约地址归到「${row.name}」并补登记`
+      if (drafts.length === 0) return { ok: false, error: '补登记 draft 后仍读不到 draft 行，请检查数据库写入' }
+    }
+    // listOpenApi 按 updated_at DESC：第一条就是最新草稿（用户口径：多条只认最新）
+    const draft = drafts[0]
+    try {
+      const result = await commitDraftContract(store, draft.id)
+      return {
+        ok: true,
+        systemId: row.id,
+        systemName: row.name,
+        contractId: draft.id,
+        version: result.version,
+        specHash: result.specHash,
+        committedPath: result.committedPath,
+        ...(note !== undefined ? { note } : {}),
+        ...result.merged,
+      }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  },
+}
+
+/** 从工作区某个 forge 目录里的 draft.json 取契约 origin（找不到返回 ''）。 */
+function originFromWorkspaceDraft(exec: ForgeToolExec | undefined, keys: (string | undefined)[], forgeSystemId?: string): string {
+  for (const k of [...keys, forgeSystemId]) {
+    const key = (k ?? '').trim()
+    if (key === '') continue
+    try {
+      const parsed = JSON.parse(readFileSync(join(forgeContractDir(key, exec), 'draft.json'), 'utf8')) as Record<string, unknown>
+      const origin = originOfSpec(parsed)
+      if (origin !== '') return origin
+    } catch {
+      // 该 key 下没有 draft：继续试下一个确定性候选
+    }
+  }
+  return ''
 }
 
 /**
- * 本技能对外暴露的**全部**工具 = 契约生产 6 + 连接器管理 4。
+ * 把工作区里已生成、但没登记到业务系统表上的 draft **补登记**一条。
+ * 返回登记结果（找不到 draft.json 或 manifest 时返回 null）。
+ */
+async function adoptWorkspaceDraft(input: {
+  store: BusinessSystemStore
+  row: { id: string; system_code: string }
+  exec: ForgeToolExec | undefined
+  keys: (string | undefined)[]
+  moduleScope?: string
+}): Promise<string | null> {
+  const candidates = [...input.keys, input.row.id, input.row.system_code]
+    .map((k) => (k ?? '').trim())
+    .filter((k) => k !== '')
+  for (const key of new Set(candidates)) {
+    const dir = forgeContractDir(key, input.exec)
+    const draftPath = join(dir, 'draft.json')
+    if (!existsSync(draftPath)) continue
+    try {
+      const spec = JSON.parse(readFileSync(draftPath, 'utf8')) as Record<string, unknown>
+      const manifest = readManifest(dir)
+      await input.store.recordDraftOpenApi({
+        systemId: input.row.id,
+        moduleScope: (input.moduleScope ?? '').trim(),
+        version: (manifest?.version ?? '').trim() || 'v1',
+        draftPath,
+        specHash: (manifest?.specHash ?? '').trim(),
+        endpoints: countOperations(spec),
+        coverageRatio: manifest?.coverage?.ratio ?? 0,
+        coverageGaps: manifest?.coverage?.gaps ?? 0,
+      })
+      return key
+    } catch {
+      // 该候选目录读不出来：继续下一个候选
+    }
+  }
+  return null
+}
+
+/** 契约生产端 6 个工具（顺序稳定，供注册与文档对照）。 */
+export function forgeTools(): ForgeToolDefinition[] {
+  return [probeTool, recordStartTool, recordStopTool, buildSpecTool, coverageTool, writeContractTool, importContractTool]
+}
+
+/**
+ * 本技能对外暴露的**全部**工具 = 契约生产 7 + 连接器管理 4。
  *
- * ★ 装配口径（用户明确要求）：技能被使用时十个工具必须**一起上**，
+ * ★ 装配口径（用户明确要求）：技能被使用时这批工具必须**一起上**，
  *   少一个就一个都不上（校验在 `register.ts`）。所以这里只有一个入口，
  *   不允许调用方自行挑一半 —— 之前「只装配 forgeTools() 的 6 个」就是这种漏配。
  */
@@ -565,9 +778,10 @@ export function forgeAllTools(): ForgeToolDefinition[] {
 export const forgeToolGroups: Record<string, ForgeToolDefinition[]> = {
   probe: [probeTool],
   record: [recordStartTool, recordStopTool],
-  build: [buildSpecTool, writeContractTool],
+  build: [buildSpecTool, writeContractTool, importContractTool],
   coverage: [coverageTool],
   connector: forgeConnectorTools(),
 }
 
 export type { ForgeToolDefinition } from './types.ts'
+

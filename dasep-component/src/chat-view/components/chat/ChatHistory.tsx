@@ -35,7 +35,7 @@ import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thin
 import { useModelDisplayName } from "../../hooks/useModelCatalog";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
-import { findAbortReasonIn, listAbortReasons } from "../../store/abortReasonStore";
+import { findAbortReasonForTurn, listAbortReasons, MANUAL_STOP_REASON } from "../../store/abortReasonStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
@@ -111,6 +111,8 @@ export default function ChatHistory({
   loadingMore,
   onLoadMore,
   onRetryOpen,
+  retryableText,
+  onRetryLastMessage,
   // onDelete, // 暂时禁用删除（删除功能整体下线）
   onQuote,
   onLocateReflect,
@@ -663,7 +665,19 @@ export default function ChatHistory({
     const turnPt = projectTurnOf(turn);
     const turnAbortReason =
       (id === lastViewTurnId ? abortReason ?? null : null) ??
-      (turnPt?.status === "aborted" ? findAbortReasonIn(abortReasonEntries, turnPt.endAt ?? null) : null);
+      // 2026-11-18 用户硬要求：**只在确实异常收尾、且原因真的存过**的轮上显示原因。
+      // 判据一：轮状态 ∈ {error, interrupted, aborted}（正常 completed 不取留痕任何内容）；
+      // 判据二：按该轮 userSeq 精确命中留痕；旧留痕（无 turnSeq）才退回 60s 时间匹配。
+      // 都没有 → null，界面保持中性「回复中断」，绝不用推测补位。
+      ((turnPt?.status === "error" ||
+        turnPt?.status === "interrupted" ||
+        turnPt?.status === "aborted")
+        ? findAbortReasonForTurn(
+            abortReasonEntries,
+            turn.userMsg?.seq ?? null,
+            turnPt?.endAt ?? turn.aiMsg?.at?.getTime() ?? null,
+          )
+        : null);
     const turnCompactions = compactionsByTurn.map.get(id);
     return (
             <Boundary key={id} label={id}>
@@ -758,8 +772,17 @@ export default function ChatHistory({
                         {ICONS["stop"]}
                         回复失败：
                         {retryFailure.code === "RATE_LIMIT"
-                          ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复，请稍后重试或更换模型`
-                          : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ""}`}
+                          ? `模型限流（429），已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍无回复`
+                          : `已自动重试 ${retryFailure.attempt}/${retryFailure.max} 次仍失败${retryFailure.message ? `：${retryFailure.message}` : ""}。可稍后重试或更换模型`}
+                        {retryableText && onRetryLastMessage && (
+                          <button
+                            type="button"
+                            className={chat.noReplyRetry}
+                            onClick={() => onRetryLastMessage()}
+                          >
+                            重试
+                          </button>
+                        )}
                       </div>
                     )}
                     {/* 2026-11-06 用户定版：
@@ -768,10 +791,16 @@ export default function ChatHistory({
                         - error（模型报错）→ 红色「回复失败：原因」，无原因给通用提示 */}
                     {!turn.active && !retryFailed && pt !== undefined && pt.status === "aborted" && (
                       turnAbortReason ? (
-                        // 客户端自动停止（首帧超时 / 静默看门狗）：DSH 只记 aborted(user)，
-                        // 原因来自 turnAbortReason，必须写在气泡上而不是只闪一下 toast。
+                        // 客户端自动停止（首帧超时 / 静默看门狗）或用户手动停止：DSH 只记
+                        // aborted(user)，原因来自 turnAbortReason，必须写在气泡上而不是只闪
+                        // 一下 toast。手动停止是**事实陈述**，用中性灰；只有系统侧的异常
+                        // 原因才标红。
                         <div
-                          className={`${chat.noReplyTip} ${chat.noReplyTipError}`}
+                          className={
+                            turnAbortReason === MANUAL_STOP_REASON
+                              ? chat.noReplyTip
+                              : `${chat.noReplyTip} ${chat.noReplyTipError}`
+                          }
                           aria-label="回复中断"
                           title={turnAbortReason}
                         >
@@ -811,7 +840,10 @@ export default function ChatHistory({
                         turn/end reason=error，0 秒结束）——此时 turnError 是唯一的原因来源，
                         必须上屏，否则用户只看到「回复中断」完全不知道发生了什么。 */}
                     {!turn.active && !retryFailed && pt?.status !== "aborted" && pt?.status !== "interrupted" && pt?.status !== "error" && (() => {
-                      const reason = turnAbortReason ?? turnError ?? null;
+                      // 原因优先级：客户端中断原因 → turn/end 报错文案 → **投影里的 endMessage**
+                      // （2026-11-18 补：限流轮 turnError 常为 null，endMessage 才是唯一带原因的那份，
+                      //  只认 turnError 会让「回复中断」四个字孤零零上屏，用户不知道发生了什么）
+                      const reason = turnAbortReason ?? turnError ?? pt?.endMessage ?? null;
                       return (
                         <div
                           className={reason ? `${chat.noReplyTip} ${chat.noReplyTipError}` : chat.noReplyTip}
@@ -2320,7 +2352,15 @@ const MessageRow = memo(function MessageRow({
           mode={processMode ?? "standard"}
           usage={usage}
           modelName={modelLabelOf(pt?.model)}
-          keepOpen={noFinalReply}
+          keepOpen={
+            noFinalReply &&
+            // 2026-11-18 用户反馈「只有这个会话的思考执行默认展开了」：异常收尾的轮
+            // （报错 / 中断 / 主动停止）不该靠展开块去承载说明——它们下方有专门的终态行，
+            // 过程块应和其它轮一样默认折叠，否则失败的轮次看起来最"重"。
+            pt?.status !== "error" &&
+            pt?.status !== "interrupted" &&
+            pt?.status !== "aborted"
+          }
         />
         {/* 2026-11-07 四次定版：只有「最终答复」的流式正文进气泡（streamingFinal），
             执行块折成头行；中间输出（已声明 tool-call 块）不进气泡，正文作为执行块内
@@ -2354,9 +2394,15 @@ const MessageRow = memo(function MessageRow({
           // 有原因就走「红色 + 原因」，没原因才是用户自己点停止的中性样式。
           const autoStopReason = isAborted ? abortReason ?? null : null;
           if (autoStopReason) {
+            // 手动停止是事实陈述（灰），系统侧异常原因才标红。
+            const manual = autoStopReason === MANUAL_STOP_REASON;
             return (
               <div
-                className={`${chat.interruptedBody} ${chat.interruptedBodyError}`}
+                className={
+                  manual
+                    ? chat.interruptedBody
+                    : `${chat.interruptedBody} ${chat.interruptedBodyError}`
+                }
                 aria-label="回复中断"
                 title={autoStopReason}
               >
@@ -2386,6 +2432,25 @@ const MessageRow = memo(function MessageRow({
             >
               {ICONS["stop"]}
               <span>回复中断：{suffix}</span>
+            </div>
+          );
+        })()}
+        {/* 2026-11-18 补：本轮**报错收尾**（turn/end reason=error，典型是模型 429 重试耗尽）
+            但气泡里已经有过程/思考文本 → 上面的 interruptedBody 判据（aborted / interrupted /
+            半截正文）不成立，终态说明整块消失，用户只看到工具调用行后就断了。这里给 error
+            轮补同一款说明行，原因取 turnError → 投影 endMessage → 本地留痕，必有其一。
+            2026-11-18 用户定版：**只写真实来源里的原因原文，不追加任何建议/承诺**
+            （"换模型""进度还在，不必重做"这类都属于未经证实的断言，一律不写）。 */}
+        {!interruptedBody && !active && (pt?.status === "error" || (pt === undefined && turnError != null)) && (() => {
+          const reason = turnError ?? pt?.endMessage ?? abortReason ?? null;
+          return (
+            <div
+              className={`${chat.interruptedBody} ${chat.interruptedBodyError}`}
+              aria-label="回复失败"
+              title={reason ?? "发生未知错误，请稍后重试"}
+            >
+              {ICONS["stop"]}
+              <span>回复失败：{reason ?? "发生未知错误，请稍后重试"}</span>
             </div>
           );
         })()}

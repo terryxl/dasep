@@ -17,11 +17,11 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getDefaultLogger, resolveWorkDirValue } from '@dasep-ai/common';
+import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getDefaultLogger, resolveWorkDirValue, SKILL_CANCEL_COMMANDS } from '@dasep-ai/common';
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { forkSessionWithTitle } from "../../services/forkSession.ts";
 import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
-import { rememberAbortReason } from "../../store/abortReasonStore";
+import { MANUAL_STOP_REASON, rememberAbortReason } from "../../store/abortReasonStore";
 import { errorFields } from "../../services/log.ts"
 import { refreshSessionList } from "../../store/sessionListStore";
 import { describeModelError, friendlyModelError } from "../../services/modelProfile";
@@ -78,12 +78,13 @@ async function syncFormRefToSession(sid: string, text: string): Promise<void> {
 }
 
 /**
- * 把「本轮显式 `/技能` 引用」前置写入 DSH 进程内镜像（`sessionMeta/setSkillRef`）。
+ * 把「用户手动启用技能」写进 DSH 进程内镜像（`sessionMeta/setSkillRef`）。
  *
- * ★ **每轮都必须下发，不能只在文本以 `/` 开头时才推**（2026-11-14 用户口径：
- *   「所有技能及技能的工具，用户没有手动使用技能，严禁加到上下文」）。后端 `setSkillRef`
- *   会先清空上一轮登记再按本轮文本重新解析；若这里 early-return，上一轮激活过的技能
- *   就会永久留在镜像里，后续普通消息（「你好」）仍带着整批技能工具进 wire。
+ * ★ **每轮仍要下发，但后端不再清空**（2026-11-18 用户选定「粘性激活」口径）：
+ *   - 本轮文本首段是 `/<skill-id>` → 追加激活，本轮 `when` 准入立即生效；
+ *   - 普通文本（「继续」「再录一遍」）→ 后端保持上一次的激活，技能工具继续留在 wire；
+ *   - 只有 `/关闭技能` 这类关闭命令才清空（见 {@link SKILL_CANCEL_COMMANDS}）。
+ *   旧实现是每轮先 reset，导致录制到一半下一轮没敲 `/` 就「停不下来」（16:20 实机事故）。
  *
  * 与 syncFormRefToSession 同款时序：必须在 `prompt()` 之前 await。`when` 准入条件在本轮
  * `tools.resolve` 阶段实时读这份镜像；失败只 warn、不阻断发送（多给/少给都不误伤其它能力）。
@@ -1249,6 +1250,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           setError(friendly);
           setErrorKind("error");
           setRetryableText(lastUserTextRef.current);
+          // 2026-11-18：错误原因同样落盘留痕。DSH 的 turn/end error 只在本次事件里带原因，
+          // 刷新 / 切会话回来后投影里往往拿不到（限流轮的 `turnError` 更是 null）→
+          // 气泡上又变成一句没有原因的「回复中断」。与自动停止共用同一份本地留痕。
+          rememberAbortReason(activeIdRef.current, friendly, Date.now(), currentTurnSeqRef.current);
           log.error("模型回合报错结束", {
             op: "turn-error",
             where: "useChatSession.ts#applyEvent",
@@ -1265,6 +1270,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           setError(friendly);
           setErrorKind("max-tokens");
           setRetryableText(lastUserTextRef.current);
+          // 同上：截断原因也要在刷新后仍可见。
+          rememberAbortReason(activeIdRef.current, friendly, Date.now(), currentTurnSeqRef.current);
           log.warn("模型输出达到 max-tokens 上限", {
             op: "turn-max-tokens",
             where: "useChatSession.ts#applyEvent",
@@ -1921,10 +1928,11 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setErrorKind("error");
     // 文案必须自带「看门狗」标识：DSH 的 turn/end 只记 aborted，历史里与用户手动停止
     // 完全同形，用户无法分辨「我自己停的」还是「系统兜底停的」（P0 可区分性）。
-    const abortMsg = `本轮超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出（模型服务卡住或网络中断），已由「静默看门狗」自动停止，非手动停止`;
+    const abortMsg = `本轮超过 ${String(Math.round(timeout / 1000))} 秒没有任何模型输出，已由「静默看门狗」自动停止（非手动停止）。模型侧未返回具体原因`;
     setAbortReason(abortMsg);
     // 落盘留痕：刷新 / 切会话回来仍能看到原因（DSH 侧只记 aborted，投影里没有 endMessage）。
-    rememberAbortReason(sid, abortMsg);
+    // 带 turnSeq：渲染时按轮精确取回，不按时间猜。
+    rememberAbortReason(sid, abortMsg, Date.now(), currentTurnSeqRef.current);
     setRetryableText(lastUserTextRef.current);
     touchActivity();
   }, [clearPending, touchActivity]);
@@ -2287,6 +2295,28 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       //   说明这是技能 `/<skill-id>` 引用（如 /doc-summary）或未登记 slash，不能吞掉，
       //   交回下方普通 prompt 路径发给模型（见分支内 commandId 判定）。
       if (trimmed.startsWith("/")) {
+        // ★ `/关闭技能`：粘性激活的退场口（2026-11-18）。清空本会话的技能激活集并提示，
+        //   这条命令**不发给模型**（否则模型会回一句「好的」污染会话）。后端同样识别这批
+        //   命令（`isSkillCancelText`），这里只是省掉一次 prompt 与噪音。
+        //   会话还不存在时不必新建 —— 没有会话就没有登记，直接提示即可。
+        if (SKILL_CANCEL_COMMANDS.includes(trimmed.split(/\s+/)[0] ?? trimmed)) {
+          if (!sid) {
+            toast("当前还没有会话，没有需要关闭的技能", { kind: "info" });
+            return true;
+          }
+          try {
+            await client.setSessionSkillRef(sid, trimmed);
+            toast("已关闭本会话的技能（技能工具不再参与后续提问）", { kind: "info" });
+          } catch (error: unknown) {
+            toast(`关闭技能失败：${describeRpcError(error)}`, { kind: "error" });
+          }
+          log.info("显式关闭技能", {
+            op: "slash-execute",
+            where: "useChatSession.ts#submit",
+            fields: { sessionId: sid, command: trimmed },
+          });
+          return true;
+        }
         if (!sid) {
           sid = await createSessionOnce();
           if (!sid) return false;
@@ -2539,9 +2569,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // （例：豆包 429 code 1305「该模型当前访问量过大」）或网络中断，而非本地配置写错。
           setError("模型未响应（30 秒内没有任何输出）：模型通道可能限流/过载或网络中断，可切换模型后点「重试本消息」");
           setErrorKind("error");
-          const abortMsg = "30 秒内没有任何模型输出（限流/过载或网络中断），客户端已自动停止本轮";
+          const abortMsg = "30 秒内没有任何模型输出，客户端已自动停止本轮。模型侧未返回具体原因";
           setAbortReason(abortMsg);
-          rememberAbortReason(sid, abortMsg);
+          rememberAbortReason(sid, abortMsg, Date.now(), currentTurnSeqRef.current);
           // 关键：超时即「后端未在 30s 内收敛」，若只设错误而不清 working，
           // ExecutionBlock 会永久停在「思考执行」扫描态（active 持续为真），
           // Composer 也卡在停止按钮、无法发送/重试。主动清零执行态，让卡片折叠、恢复可交互。
@@ -2590,6 +2620,10 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     clearPending();
     // 用户主动停止 = 中性语义（气泡只显示「已停止」），清掉自动停止原因。
     setAbortReason(null);
+    // 2026-11-18 用户定版：手动停止也要在历史里留下一句**事实陈述**——
+    // 「你手动停止了本轮对话」。它只记录"谁做的、做了什么"（本地点击行为，不经猜测），
+    // 不解释成"模型有问题"；按 turnSeq 落盘，刷新 / 切会话回来仍在。
+    rememberAbortReason(sid, MANUAL_STOP_REASON, Date.now(), currentTurnSeqRef.current);
     // 乐观清零执行态：即便后端卡死、永远不回 turn/end，点击「停止」也能立即解冻
     // （折叠执行块、Composer 恢复可发送），不必傻等 30s 超时兜底。
     setWorking(false);

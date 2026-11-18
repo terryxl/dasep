@@ -377,6 +377,7 @@
 .noReplyTip {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   margin: 2px 0 6px;
   padding: 0 4px;
@@ -396,6 +397,23 @@
 .noReplyTipError {
   opacity: 0.6;
   color: inherit;
+}
+
+// 终态说明行里的「重试」按钮（2026-11-18）：失败轮不给一句正文就结束，
+// 至少把原因和下一步动作放在同一条行内，用户不必自己翻输入框重发。
+.noReplyRetry {
+  margin-left: 6px;
+  padding: 0 8px;
+  height: 22px;
+  border: 1px solid var(--dasep-border, rgba(0, 0, 0, 0.12));
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+  cursor: pointer;
+  opacity: 0.9;
+  &:hover {
+    opacity: 1;
+  }
 }
 // 本轮结束但无文字回复：中性提示，不留空白气泡。
 .noReplyBody {
@@ -1214,12 +1232,9 @@
 /* 思考执行折叠块（内联在 AI 消息正文上方） */
 .execBlock {
   margin: 2px 0 6px;
-  /* 2026-11-18 用户定版：执行过程做成独立卡片，与裸文本答复区分。 */
-  box-sizing: border-box;
-  background: var(--surface);
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-  padding: 0 10px 6px;
+  /* 2026-11-18 用户撤回卡片化：不要外框、不要圆角、不要底色 —— 与正文同底色平铺，
+     只有头行那条虚线做分隔（卡片版本是 708904b 加的，同日晚些时候按用户要求改回）。 */
+  background: transparent;
   width: 100%; // 占满整个消息列宽，不固定宽度
 }
 .execHead {

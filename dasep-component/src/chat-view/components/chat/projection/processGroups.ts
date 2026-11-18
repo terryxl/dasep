@@ -195,6 +195,7 @@ export function toolCategory(name: string): ToolCategory {
 
 const SUMMARY_FIELD_ORDER: readonly string[] = [
   "title",
+  "header",
   "description",
   "objective",
   "task",
@@ -227,20 +228,26 @@ export function summarizeToolArgs(argsRaw: string): string {
   } catch {
     parsed = null;
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    // 非对象参数（raw 文本）：直接取前 N 字。
-    const raw = argsRaw.trim().replace(/\s+/g, " ");
-    return raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
+  if (parsed !== null && typeof parsed === "object") {
+    const obj = Array.isArray(parsed) ? (parsed[0] as unknown) : parsed;
+    if (obj !== null && typeof obj === "object") {
+      const rec = obj as Record<string, unknown>;
+      for (const field of SUMMARY_FIELD_ORDER) {
+        const v = rec[field];
+        if (v === undefined || v === null) continue;
+        const s = typeof v === "string" ? v : safeStringify(v);
+        const merged = s.replace(/\s+/g, " ").trim();
+        if (merged) return merged;
+      }
+    }
   }
-  const obj = parsed as Record<string, unknown>;
-  for (const field of SUMMARY_FIELD_ORDER) {
-    const v = obj[field];
-    if (v === undefined || v === null) continue;
-    const s = typeof v === "string" ? v : safeStringify(v);
-    const merged = s.replace(/\s+/g, " ").trim();
-    if (merged) return merged;
-  }
-  return "";
+  // 非对象参数（纯文本）才回退原文；**参数是 JSON 但取不出人话字段时返回空**，
+  // 绝不能把 `[{...}]` 这种结构原样塞进「思考执行 · 共用时 … · xxx」的头行
+  // （2026-11-18 用户截图：头行显示了一整段 JSON）。
+  if (parsed !== null) return "";
+  const raw = argsRaw.trim().replace(/\s+/g, " ");
+  if (raw.startsWith("{") || raw.startsWith("[")) return "";
+  return raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
 }
 
 function safeStringify(v: unknown): string {

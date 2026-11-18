@@ -188,10 +188,14 @@ class State:
             "crawlErrors": 0,
             # DOM 元信息采集：用于给字段补中文标签
             "pageMeta": 0,
+            # 弹窗抽取脚本自身的报错次数（>0 说明是脚本失败，不是"用户没开弹窗"）
+            "metaErrors": 0,
         }
         self.page_seen: set[str] = set()
         # DOM 元信息按归一化 URL 去重（同一页被反复打开只取一次）
         self.meta_seen: set[str] = set()
+        # 弹窗抽取脚本的报错计数（见 counts["metaErrors"]）
+        self.meta_errors = 0
         self.crawl_running = False
         # 是否保留登录态（决定 note 里怎么写 profile 的去留）
         self.keep_profile = False
@@ -400,7 +404,49 @@ DOM_META_JS = """
     label: txt(el),
   })).filter((c) => c.label && c.label.length <= 30).slice(0, 60);
   const fields = [];
-  for (const lab of Array.from(document.querySelectorAll('label'))) {
+  /**
+   * 弹窗根：先认 ARIA 语义（role=dialog / aria-modal=true），再退到组件库常见容器类名。
+   * 有弹窗时**字段只从弹窗里取** —— 底下列表页的搜索框不该混进编辑表单，
+   * 否则「必填」会挂到筛选框上，字段顺序也全乱。
+   */
+  const dialogRoot = (() => {
+    /**
+     * 可见性判定**不能用 `offsetParent`**：`position: fixed` 的元素（弹层、Modal、drawer）
+     * 的 offsetParent 恒为 null，于是「固定定位的弹窗」会被判成不可见 —— 2026-11-18 实测
+     * 由此导致弹窗证据一条都没落（页面上明明点了新增/修改/删除，`form: true` 仍是 0）。
+     */
+    const visible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+      return true;
+    };
+    const byAria = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+      .filter((el) => visible(el) && txt(el));
+    if (byAria.length > 0) return byAria[byAria.length - 1];
+    const byClass = Array.from(document.querySelectorAll('[class*="dialog"], [class*="modal"]'))
+      .filter((el) => visible(el) && el.querySelector('input, textarea, select, [role="combobox"]'));
+    if (byClass.length > 0) return byClass[byClass.length - 1];
+    /**
+     * 第三档兜底：没有 aria、类名也不带 dialog/modal 的自研弹层。
+     * 只认「浮层 + 面积够大 + 至少 2 个控件 + 至少 1 个 label」，避免把列表页的搜索栏
+     * 当成表单（那会给出错误的必填证据）。
+     */
+    const overlays = Array.from(document.querySelectorAll('div, section, aside, form')).filter((el) => {
+      if (!visible(el)) return false;
+      const cs = getComputedStyle(el);
+      if (cs.position !== 'fixed' && cs.position !== 'absolute') return false;
+      const r = el.getBoundingClientRect();
+      if (r.width * r.height < innerWidth * innerHeight * 0.08) return false;
+      if (el.querySelectorAll('input, textarea, select, [role="combobox"]').length < 2) return false;
+      return el.querySelectorAll('label').length >= 1;
+    });
+    return overlays.length > 0 ? overlays[overlays.length - 1] : null;
+  })();
+  const scope = dialogRoot || document;
+  for (const lab of Array.from(scope.querySelectorAll('label'))) {
     const forId = lab.getAttribute('for') || '';
     const label = cleanupLabel(txt(lab));
     if (!label || label.length > 24) continue;
@@ -415,7 +461,7 @@ DOM_META_JS = """
       }
     }
   }
-  for (const el of Array.from(document.querySelectorAll('input, textarea, select'))) {
+  for (const el of Array.from(scope.querySelectorAll('input, textarea, select'))) {
     const name = el.getAttribute('name') || el.getAttribute('id') || '';
     const label = cleanupLabel(el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
     if (name && label) fields.push({ name, label, source: 'placeholder' });
@@ -431,7 +477,7 @@ DOM_META_JS = """
     return !!(lab && /[*＊]/.test((lab.innerText || lab.textContent) || ''));
   };
   for (const f of fields) f.required = false;
-  for (const el of Array.from(document.querySelectorAll('input, textarea, select'))) {
+  for (const el of Array.from(scope.querySelectorAll('input, textarea, select'))) {
     const name = el.getAttribute('name') || el.getAttribute('id') || '';
     if (!name) continue;
     const req = requiredOf(el);
@@ -440,11 +486,42 @@ DOM_META_JS = """
     if (hit) hit.required = true;
     else fields.push({ name, label: cleanupLabel(el.getAttribute('aria-label') || ''), source: 'required', required: true });
   }
+
+  // ── 结构兜底：控件没有 name / id 时，靠「容器里的 label 文本」认字段 ────────────
+  // 实测（永逊MES）：102 个输入框 0 个 name、0 个 id，上面两条规则一条都对不上，
+  // 于是弹窗里一个字段都记不到，必填也就永远没有 dom 证据。这里不猜字段名：
+  // name 如实留空，label 记原文，另外标 control（input / select / textarea / combobox），
+  // 必填取「label 文本里有 *」或 required / aria-required —— 只记 DOM 上有的事实。
+  const labelBoxOf = (el) => {
+    let node = el.parentElement;
+    for (let i = 0; node && i < 3; i += 1) {
+      const lab = node.querySelector('label');
+      if (lab && txt(lab)) return { box: node, label: txt(lab) };
+      node = node.parentElement;
+    }
+    return null;
+  };
+  const allControls = Array.from(scope.querySelectorAll('input, textarea, select, [role="combobox"]'));
+  for (const el of allControls) {
+    const type = el.getAttribute('type') || '';
+    if (type === 'hidden' || type === 'password') continue;
+    const name = el.getAttribute('name') || el.getAttribute('id') || el.getAttribute('data-field') || '';
+    if (name) continue; // 有名有姓的上面已经收了，这里只补"没有 name/id"的
+    const found = labelBoxOf(el);
+    const rawLabel = found ? found.label : '';
+    const label = cleanupLabel(rawLabel);
+    if (!label || label.length > 24) continue;
+    const control = el.getAttribute('role') === 'combobox' ? 'combobox' : (el.tagName || '').toLowerCase();
+    const required = requiredOf(el) || /[*＊]/.test(rawLabel);
+    const entry = { name: '', label, source: 'form-item', control, required: !!required };
+    if (!fields.some((f) => f.name === '' && f.label === label && (f.control || '') === control)) fields.push(entry);
+  }
+
   const buttons = uniq(Array.from(document.querySelectorAll('button, [role="button"], .el-button, a.el-button'))
     .map(txt)).filter(t => t && t.length <= 16).slice(0, 40);
   // 下拉的选项：`text` 是给人看的名字（如公司名），`value` 是主键 ——
   // 有它才能把「company_id 那个裸 id」还原成「选公司」，没有就只能是普通输入框。
-  const selects = Array.from(document.querySelectorAll('select')).slice(0, 30).map((el) => ({
+  const selects = Array.from(scope.querySelectorAll('select')).slice(0, 30).map((el) => ({
     name: el.getAttribute('name') || el.getAttribute('id') || '',
     options: Array.from(el.options || []).slice(0, 200).map((o) => ({ value: o.value, text: txt(o) })),
   })).filter((s) => s.name && s.options.length > 0);
@@ -464,6 +541,7 @@ DOM_META_JS = """
   };
   const active = document.activeElement;
   const listboxes = [];
+  // 弹层终端在 body 上（Element / Ant 的 popper 都会 teleport 出去），所以这里仍扫整页
   for (const lb of Array.from(document.querySelectorAll('[role="listbox"]')).slice(0, 20)) {
     const options = Array.from(lb.querySelectorAll('[role="option"], li')).slice(0, 200)
       .map((el) => txt(el)).filter((t) => t && t.length <= 40);
@@ -486,7 +564,7 @@ DOM_META_JS = """
   }
   const heading = txt(document.querySelector('h1, .page-title, .el-page-header__content, .title'));
   // 输入框原始属性：字段对不上时靠它判断"是页面没渲染完，还是页面本来就没写 name"
-  const inputs = Array.from(document.querySelectorAll('input, textarea, select')).slice(0, 20).map((el) => ({
+  const inputs = Array.from(scope.querySelectorAll('input, textarea, select')).slice(0, 20).map((el) => ({
     name: el.getAttribute('name') || '', id: el.getAttribute('id') || '',
     type: el.getAttribute('type') || el.tagName.toLowerCase(),
     placeholder: el.getAttribute('placeholder') || '', ariaLabel: el.getAttribute('aria-label') || '',
@@ -497,6 +575,10 @@ DOM_META_JS = """
     breadcrumb,
     columns,
     fields: fields.slice(0, 160),
+    /** 无名控件补出来的字段数：`_watch_dialog_meta` 靠它判断"弹窗确实开了"，不再要求有 name。 */
+    formCount: fields.filter((f) => f.control).length,
+    /** 本次是否处在弹窗里（有弹窗时字段只来自弹窗子树）。 */
+    dialog: dialogRoot !== null,
     buttons,
     selects,
     listboxes,
@@ -621,7 +703,23 @@ async def _watch_dialog_meta(page: Any) -> None:
             return
         try:
             meta = await page.evaluate(DOM_META_JS)
-        except Exception:
+        except Exception as err:
+            # 过去这里静默 continue，弹窗证据一条没落也无从判断是「没开弹窗」还是「抽取脚本报错」。
+            # 现在留一条可查的痕迹（不中断录制、只记第一次）。
+            S.meta_errors += 1
+            if S.meta_errors == 1:
+                try:
+                    S.append(
+                        "recorder-warnings.ndjson",
+                        {
+                            "ts": int(time.time() * 1000),
+                            "where": "watch_dialog_meta",
+                            "url": page.url,
+                            "error": f"{type(err).__name__}: {err}"[:400],
+                        },
+                    )
+                except Exception:
+                    pass
             continue
         if not isinstance(meta, dict):
             continue
@@ -629,16 +727,25 @@ async def _watch_dialog_meta(page: Any) -> None:
         columns = meta.get("columns") or []
         selects = meta.get("selects") or []
         listboxes = meta.get("listboxes") or []
-        # 判「弹窗形态」不再要求 ≥2 个字段：单字段弹窗、只有下拉的弹窗也要记。
-        # 列表页有表头（columns）而没有表单控件时交给 `_harvest`，这里不重复写。
+        in_dialog = meta.get("dialog") is True
+        # 判「弹窗形态」不再要求有 name/id：MES 这类输入框既无 name 也无 id，
+        # 字段只能靠「容器里的 label」认（fields 里 name 留空、label 记原文）。
+        # 列表页的搜索框也会产生这种字段，所以只在**弹窗里**（或整页没有表头）才记。
         if len(fields) == 0 and len(selects) == 0 and len(listboxes) == 0:
             continue
-        if len(columns) > 0 and len(fields) == 0:
+        if not in_dialog and len(columns) > 0:
+            continue
+        if not in_dialog and not any((f or {}).get("control") for f in fields):
             continue
         url = page.url
+        # 指纹用 name + label + control：无 name 的字段（MES 这类）只能靠 label 区分，
+        # 否则同一页面上「编辑工厂」和「新增公司」会被判成同一份表单而漏掉一份。
         sig = (
             _norm_url(url)
-            + "|f:" + "|".join(sorted(str((f or {}).get("name") or "") for f in fields))
+            + "|f:" + "|".join(sorted(
+                (str((f or {}).get("name") or "") + "@" + str((f or {}).get("label") or "") + "@" + str((f or {}).get("control") or ""))
+                for f in fields
+            ))
             + "|s:" + "|".join(sorted(str((s or {}).get("name") or "") for s in selects))
             + "|l:" + "|".join(sorted(str(len((lb or {}).get("options") or [])) + "@" + str((lb or {}).get("name") or (lb or {}).get("trigger") or "") for lb in listboxes))
         )
@@ -649,14 +756,20 @@ async def _watch_dialog_meta(page: Any) -> None:
         out_fields: list[dict[str, Any]] = []
         for f in fields:
             name = str((f or {}).get("name") or "").strip()
-            if not name or name.lower() in seen:
+            label = str((f or {}).get("label") or "").strip()
+            control = str((f or {}).get("control") or "").strip()
+            # 有 name 的去重看 name；没有 name 的去重看 label+control（label 是唯一线索）
+            key = name.lower() if name else ("label:" + label + ":" + control)
+            if key == "label::" or key in seen:
                 continue
-            seen.add(name.lower())
+            seen.add(key)
             entry: dict[str, Any] = {
                 "name": name,
-                "label": str(f.get("label") or ""),
+                "label": label,
                 "source": str(f.get("source") or ""),
             }
+            if control:
+                entry["control"] = control
             if (f or {}).get("required") is True:
                 entry["required"] = True
             out_fields.append(entry)

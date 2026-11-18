@@ -123,7 +123,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     //    ModuleRpcContext 是结构化最小类型，按 DasepContext 投给桥接（与桌面 host 同款调用）。
     registerConnectorTools(ctx as unknown as DasepContext, ACTIONS, { request_timeout_ms: 15000 })
 
-    // ⑥ openapi-forge 工具面：契约生产 6 工具 + 连接器管理 4 工具（绑 openapi-forge 技能 when 准入），
+    // ⑥ openapi-forge 工具面：契约生产 7 工具 + 连接器管理 4 工具（绑 openapi-forge 技能 when 准入），
     //    并恢复已部署系统的 op 工具（DSH 重启后无需重新部署）。ctx.tools 已由顶层 inject 就绪。
     registerForgeModuleTools(ctx as unknown as { tools?: ToolRegistry })
 
@@ -144,3 +144,4 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         await db.close()
     }
 }
+

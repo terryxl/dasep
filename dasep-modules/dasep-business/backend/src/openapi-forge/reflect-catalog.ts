@@ -207,31 +207,130 @@ function opPathScore(op: { target?: { path?: string } } | undefined): number {
   return 1
 }
 
-/** 合并同标题的 spec（保留首个 spec 的 id / 字段 / 标题，ops 按能力择优补齐）。 */
-export function mergeDerivedSpecs(list: readonly ResourceSpec[]): ResourceSpec[] {  const out: ResourceSpec[] = []
-  const byTitle = new Map<string, ResourceSpec>()
-  for (const rs of list) {
-    if (isInfraSpec(rs)) continue
-    const title = (rs.title ?? '').trim()
-    if (title === '') {
-      out.push(rs)
+/**
+ * 路径末段的「动词」——`/api/archive/company/getlist`、`.../update`、`.../delete/{id}`
+ * 后面那段不是资源名，是动作名。合并资源时要把它剥掉，才能认出这几条是同一张表单。
+ */
+const OP_TAIL_VERBS = new Set([
+  'get', 'getlist', 'getlistbypage', 'getbyid', 'getbykey', 'list', 'page', 'paged', 'query', 'search',
+  'add', 'create', 'save', 'insert', 'update', 'edit', 'modify', 'submit', 'delete', 'del', 'remove',
+  'export', 'import', 'detail', 'info', 'tree', 'options', 'batch', 'getpage',
+])
+
+/** spec 的代表路径：优先列表接口，其次详情 / 写接口。 */
+function specPathOf(rs: ResourceSpec): string {
+  const ops = rs.ops as Partial<Record<string, { target?: { path?: string } }>>
+  for (const kind of ['list', 'get', 'create', 'update', 'delete']) {
+    const path = String(ops[kind as keyof typeof ops]?.target?.path ?? '')
+    if (path !== '') return path
+  }
+  return ''
+}
+
+/**
+ * 资源分组键 = 去掉动词末段与 `{param}` 段后的路径。
+ *
+ *   `/api/archive/company/getlist`      → `api/archive/company`
+ *   `/api/archive/company/update`       → `api/archive/company`
+ *   `/api/archive/company/delete/{id}`  → `api/archive/company`
+ *
+ * ★ 2026-11-18 用户实报：契约把每个 op 编译成独立 spec（`Getlist` / `Add` / `Update` 三条），
+ *   左树列表那条只有 `list`，于是**编辑页根本建不出来**，而按钮清单又是按路径前缀扫出来的
+ *   ⇒ 点「修改」没有任何反应、点「新增」直接拿默认值提交。按前缀合并成一张表单才是对的。
+ * 只剥「明确的动词末段」，不认识的段一律保留，避免把 `.../company` 和 `.../company/import`
+ * 这类真有子资源的路径误并。
+ */
+export function groupKeyOf(rs: ResourceSpec): string {
+  const path = specPathOf(rs)
+  if (path === '') return ''
+  const segs = path.split('/').filter((seg) => seg !== '')
+  while (segs.length > 0) {
+    const last = segs[segs.length - 1]
+    if (last.startsWith('{') || OP_TAIL_VERBS.has(last.toLowerCase())) {
+      segs.pop()
       continue
     }
-    const prev = byTitle.get(title)
+    break
+  }
+  return segs.join('/')
+}
+
+/** 把其他 spec 里多出来的字段并进来（同名以先到的为准，只补缺）。 */
+function unionFields(base: ResourceSpec, extra: ResourceSpec): ResourceSpec {
+  const known = new Set(base.fields.map((field) => field.name))
+  const added = extra.fields.filter((field) => !known.has(field.name))
+  if (added.length === 0) return base
+  return { ...base, fields: [...base.fields, ...added] }
+}
+
+/**
+ * 按路径动词把 POST 的写接口重新归类：`/update` → `update`、`/delete/{id}` → `delete`。
+ *
+ * ★ 编译侧（`derive-openapi.ts`）把 POST 一律当 `create`（`add` 与 `update` 都是 POST，
+ *   光看 method 分不出来）。合并资源时必须按动词改判，否则一张表单只有「新增」能力：
+ *   左树看得到「修改 / 删除」按钮（按部署清单扫出来的），但契约里没有对应 op，
+ *   编辑页和删除链路都建不出来。
+ */
+function reclassifyWriteOps(rs: ResourceSpec): ResourceSpec {
+  const ops = rs.ops as Record<string, { target?: { path?: string } } | undefined>
+  const moved: Record<string, unknown> = { ...ops }
+  for (const [cap, op] of Object.entries(ops)) {
+    if (cap !== 'create' || op === undefined) continue
+    const path = String(op?.target?.path ?? '')
+    if (path === '') continue
+    const segs = path.split('/').filter((seg) => seg !== '' && !seg.startsWith('{'))
+    const verb = (segs[segs.length - 1] ?? '').toLowerCase()
+    const nextCap = verb === 'update' || verb === 'edit' || verb === 'modify'
+      ? 'update'
+      : verb === 'delete' || verb === 'del' || verb === 'remove'
+        ? 'delete'
+        : ''
+    if (nextCap === '') continue
+    if (moved[nextCap] === undefined) moved[nextCap] = op
+    delete moved.create
+  }
+  return { ...rs, ops: moved as ResourceSpec['ops'] }
+}
+
+/** 把 `extra` 的能力 op 并进 `base`（同能力按 `opPathScore` 择优，缺的补上），返回新 spec。 */
+function absorbSpec(base: ResourceSpec, extra: ResourceSpec): ResourceSpec {
+  const merged = unionFields(base, extra)
+  const prevOps = merged.ops as Record<string, { target?: { path?: string } } | undefined>
+  const nextOps = extra.ops as Record<string, { target?: { path?: string } } | undefined>
+  const outOps: Record<string, unknown> = { ...prevOps }
+  for (const [cap, next] of Object.entries(nextOps)) {
+    if (next === undefined) continue
+    const cur = outOps[cap] as { target?: { path?: string } } | undefined
+    if (cur === undefined || opPathScore(next) > opPathScore(cur)) outOps[cap] = next
+  }
+  return { ...merged, ops: outOps as ResourceSpec['ops'] }
+}
+
+/** 合并同一资源（同路径前缀）的 spec（保留列表那条的 id / 字段 / 标题，ops 按能力择优补齐）。 */
+export function mergeDerivedSpecs(list: readonly ResourceSpec[]): ResourceSpec[] {
+  const byKey = new Map<string, ResourceSpec>()
+  /** 分组顺序（先出现的组排在前面，与契约顺序一致） */
+  const order: string[] = []
+  for (const raw of list) {
+    if (isInfraSpec(raw)) continue
+    const rs = reclassifyWriteOps(raw)
+    const key = groupKeyOf(rs) || `title:${(rs.title ?? '').trim() || rs.id}`
+    const prev = byKey.get(key)
     if (prev === undefined) {
-      byTitle.set(title, rs)
-      out.push(rs)
+      byKey.set(key, rs)
+      order.push(key)
       continue
     }
-    const prevOps = prev.ops as Partial<Record<string, { target?: { path?: string } }>>
-    const nextOps = rs.ops as Partial<Record<string, { target?: { path?: string } }>>
-    for (const [cap, next] of Object.entries(nextOps)) {
-      const cur = prevOps[cap]
-      if (next === undefined) continue
-      if (cur === undefined || opPathScore(next) > opPathScore(cur)) {
-        ;(prevOps as Record<string, unknown>)[cap] = next
-      }
-    }
+    // 基准始终是「有 list」的那条（左树点开就是它，id / 标题不能变）；两边都有就把已有能力并过去
+    const preferNew = rs.ops.list !== undefined && prev.ops.list === undefined
+    const base = preferNew ? rs : prev
+    const extra = preferNew ? prev : rs
+    byKey.set(key, absorbSpec(base, extra))
+  }
+  const out: ResourceSpec[] = []
+  for (const key of order) {
+    const spec = byKey.get(key)
+    if (spec !== undefined) out.push(spec)
   }
   return out.map(promoteQueryCreate)
 }
@@ -731,6 +830,31 @@ function contractOpMeta(
  * 与取数同一条链路（已部署连接器的 baseUrl + 凭据；鉴权 401 会自动重登），
  * 但**只允许契约里真实存在的 op**：清单里没有的 kind 一律拒绝，不做猜测性调用。
  */
+/**
+ * 写操作该打哪个地址：同一个系统常常「页面一个端口、接口另一个端口」
+ * （MES：页面 3000 / API 7011）。只认 deployment 顶层的 `baseUrl` 会打到前端页面上，
+ * 回来的是一段 Next.js 的 404 HTML —— 看着像接口不存在，其实是地址错了。
+ *
+ * 依次取：部署清单里同 path+method 那条 op 自带的 `baseUrl`
+ *      → 契约里该 op 的 `x-origin`（录制时记下的真实 origin）
+ *      → deployment 顶层 `baseUrl`（最后兜底）。
+ */
+function originForWrite(
+  dep: { baseUrl: string; ops?: ReadonlyArray<{ op?: { method?: string; path?: string; baseUrl?: string } }> },
+  doc: unknown,
+  path: string,
+  method: string,
+): string {
+  const m = method.toUpperCase()
+  const hit = (dep.ops ?? []).find((o) => (o.op?.method ?? '').toUpperCase() === m && o.op?.path === path)
+  const own = typeof hit?.op?.baseUrl === 'string' ? hit.op.baseUrl.trim() : ''
+  if (own !== '') return own.replace(/\/+$/, '')
+  const node = ((doc as { paths?: Record<string, Record<string, Record<string, unknown>>> } | undefined)?.paths ?? {})[path]?.[method.toLowerCase()]
+  const origin = node?.['x-origin']
+  if (typeof origin === 'string' && origin !== '') return origin.replace(/\/+$/, '')
+  return dep.baseUrl
+}
+
 export async function callReflectView(
   store: BusinessSystemStore,
   args: { viewId: string; kind: 'create' | 'update' | 'delete'; args?: Record<string, unknown> },
@@ -787,7 +911,7 @@ export async function callReflectView(
   }
 
   const text = await callForgeOp({
-    baseUrl: dep.baseUrl,
+    baseUrl: originForWrite(dep, doc, found.path, found.method),
     op: {
       kind,
       method: op.method,

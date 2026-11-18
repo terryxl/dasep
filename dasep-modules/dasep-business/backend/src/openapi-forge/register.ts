@@ -2,7 +2,7 @@
  * openapi-forge 工具注册（dasep-business 模块版）。
  *
  * 替代桌面 `dasep-desktop/host/dasep-openapi-forge-tools.ts`：
- * 把「契约生产 6 工具 + 连接器管理 4 工具」直接注册进 DSH `ctx.tools`，并在启动时
+ * 把「契约生产 7 工具 + 连接器管理 4 工具」直接注册进 DSH `ctx.tools`，并在启动时
  * 恢复已部署系统的 op 工具（restoreForgeOpTools）。不再走 skill-pack 排除判断 /
  * syncMcpPatchFile 子进程那套桌面专属逻辑——技能随模块自动注册（dasep-module-skills），
  * 工具准入用 `when`（仅 openapi-forge 技能在该会话激活时才 admitted，与桌面语义一致）。
@@ -17,12 +17,13 @@ import { getDefaultLogger, getSessionSkillRefs, logCatch } from '@dasep-ai/commo
 import { readForgeConfig } from '@dasep-ai/storage'
 import { forgeAllTools } from './index.ts'
 import { restoreForgeOpTools, setForgeToolRegistry, setOpToolGate, type ToolRegistry } from './connector.ts'
+import { activeSession } from './session.ts'
 import { applyForgeConfig } from './config.ts'
 import { type ForgeToolDefinition } from './types.ts'
 
 const WHERE = { file: 'dasep-business/backend/src/openapi-forge/register.ts', fn: 'registerForgeModuleTools' }
-/** 技能对外承诺的工具数：契约生产 6 + 连接器管理 4。改工具集必须同步改这里。 */
-const EXPECTED_TOOL_COUNT = 10
+/** 技能对外承诺的工具数：契约生产 7（含导入）+ 连接器管理 4。改工具集必须同步改这里。 */
+const EXPECTED_TOOL_COUNT = 11
 const log = () => getDefaultLogger('dasep-business-forge-tools')
 
 /** 审计日志路径：~/.dasep/logs/openapi-forge-audit.log（append-only，随目录自动建）。 */
@@ -104,6 +105,19 @@ function skillToolWhen(skillId: string): (context: { agent?: unknown }) => boole
   }
 }
 
+/**
+ * 录制闸门：正常要技能准入，但**只要场上还有录制会话没关**就放行。
+ *
+ * ★ 2026-11-18 实机事故：录制中途某一轮没有显式 `/openapi-forge`（或那轮被上游限流打断），
+ *   技能引用就丢了，`openapi_record_stop` 从模型可见清单里消失 —— 用户明明还在录，却「停不下来」，
+ *   最后只能人关浏览器，录制器僵在后台占着会话。录制开始/停止这两件事必须永远够得着。
+ *   其它工具（含已部署系统的 op 工具）仍只认技能准入，不放宽。
+ */
+function recordGateWhen(skillId: string): (context: { agent?: unknown }) => boolean {
+  const bySkill = skillToolWhen(skillId)
+  return (context: { agent?: unknown }): boolean => bySkill(context) || activeSession() !== undefined
+}
+
 /** 每次执行前热读配置（设置页改了即时生效，不缓存不监听）。 */
 function refreshForgeConfig(): void {
   try {
@@ -135,7 +149,7 @@ function withConfig(tool: ForgeToolDefinition): ForgeToolDefinition {
 
 /**
  * 装配前校验：不合格的工具集**一个都不注册**。
- * 返回问题清单（空 = 可装配）。抽成纯函数是为了能单测这条「十件或零件」的口径。
+ * 返回问题清单（空 = 可装配）。抽成纯函数是为了能单测这条「十一件或零件」的口径。
  */
 export function validateForgeToolSet(tools: ForgeToolDefinition[]): string[] {
   const problems: string[] = []
@@ -152,7 +166,7 @@ export function validateForgeToolSet(tools: ForgeToolDefinition[]): string[] {
 }
 
 /**
- * 注册全部 openapi-forge 工具 —— **十件一起上，或一个都不上**。
+ * 注册全部 openapi-forge 工具 —— **十一件一起上，或一个都不上**。
  *
  * 为什么要求原子装配：`openapi_build_spec` 产出的契约要靠连接器四件套
  * （deploy / credential / list / remove）才能真正变成可用的 DSH 工具。
@@ -190,14 +204,17 @@ export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
   setForgeToolRegistry(registry)
 
   const when = skillToolWhen('openapi-forge')
+  const whenRecording = recordGateWhen('openapi-forge')
   // ★ 恢复出来的 op 工具必须与上面这批工具共用同一个准入闸门：部署过连接器后
   //   「没手动使用技能却常驻 wire」是用户口径明令禁止的（2026-11-14）。
   setOpToolGate(when)
 
   let registered = 0
   for (const tool of tools) {
+    // 录制开始 / 停止这两个入口在录制进行中必须永远可见（见 recordGateWhen 的注释）
+    const gate = tool.name === 'openapi_record_start' || tool.name === 'openapi_record_stop' ? whenRecording : when
     try {
-      registry.register(withAudit(withConfig(tool)), { when })
+      registry.register(withAudit(withConfig(tool)), { when: gate })
       registered += 1
     } catch (error) {
       // registry 无撤销接口：中途失败无法回滚，只能把「装配不完整」喊出来，别让用户以为齐了
@@ -215,7 +232,8 @@ export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
     logCatch(log(), { ...WHERE, fn: 'restoreForgeOpTools' }, error)
   }
 
-  log().info(`openapi-forge tools: 已注册 ${registered}/${tools.length} 个工具（契约生产 6 + 连接器管理 4，另含已部署 op 工具恢复）`, {
+  log().info(`openapi-forge tools: 已注册 ${registered}/${tools.length} 个工具（契约生产 7 + 连接器管理 4，另含已部署 op 工具恢复）`, {
     where: `${WHERE.file}#registerForgeModuleTools`,
   })
 }
+

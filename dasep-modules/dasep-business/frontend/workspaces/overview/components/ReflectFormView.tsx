@@ -216,12 +216,48 @@ export default function ReflectFormView({
      * 列顺序 / 列名改在「设置 · 业务系统 · 显示设置」里调（写回契约），
      * 本页每次都吃目录里的最新口径（`ReflectPage` 挂载时重拉目录）。
      */
+    const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
+    /** 取数提示（真实目录未部署 / 请求失败时给一句人话；空 = 正常）。 */
+    const [loadNote, setLoadNote] = useState("")
+    /** 写操作提交中（防重复点） */
+    const [saving, setSaving] = useState(false)
+    /** 重拉列表的令牌：写成功 / 手工刷新后自增 */
+    const [reloadToken, setReloadToken] = useState(0)
+    const reload = () => setReloadToken((v) => v + 1)
+    /** 非空 = 等用户确认删除（真实契约模式） */
+    const [pendingDelete, setPendingDelete] = useState<string | number | null>(null)
+
+    /** 本表单的 mock 表格坐标（`<connectorId>.<entity>`）—— 真实目录没有这一层，为 `undefined`。 */
+    const table = useMemo(() => {
+        const meta = viewOfBusiness(fixture.businessId)
+        return meta === undefined ? undefined : `${meta.connectorId}.${meta.entity ?? meta.businessId}`
+    }, [fixture.businessId])
+
+    /**
+     * 行数据以 **DSH 进程**为准（fixture 只作首帧占位，避免闪空白）。
+     *
+     * 两条取数路径（`services/client.ts` 注释有对照表）：
+     * - mock 目录：`tableQuery('<connectorId>.<entity>')`；
+     * - 真实目录（已提交契约）：`reflectQuery(viewId)` —— 后端按 viewId 找回 list op，
+     *   用已部署连接器的 baseUrl / 凭据真发一次请求；未部署时给「先去生成工具」的提示。
+     *
+     * 两个重拉条件：切表单（`viewId` / `table` 变）、业务数据版本变（审批通过 / 其它写入后
+     * `bumpTableData()`）。取不到就保留当前行 —— 取数失败不该让页面白屏。
+     */
+    const dataVersion = useTableDataVersion()
+
+    /** 真实契约模式（没有 mock 表格坐标）：写操作要打到真实接口，而不是改内存行。 */
+    const realMode = table === undefined
+
     /**
      * 关联字段的实时选项（`company_id` → 公司列表）。
      *
      * 契约里只有「这个字段的选项来自哪个接口」（`x-refs`，录制时用下拉选项对上的），
      * 表单每次打开都重新问后端要一次 → 业务系统里新建的公司立刻出现在下拉里。
      * 拿不到就保持普通输入框（不编关系、不用录制快照冒充）。
+     *
+     * ★ 必须排在 `realMode` 之后：依赖数组在渲染时求值，声明在前的 `const` 会撞 TDZ
+     *   （`Cannot access 'realMode' before initialization`），页面直接白屏。
      */
     const [refEnums, setRefEnums] = useState<Record<string, readonly { value: string; label: string }[]>>({})
     useEffect(() => {
@@ -262,39 +298,6 @@ export default function ReflectFormView({
                   }
         return { spec: withRefs, view: compose(withRefs, fixtureToViewConfig(fixture, withRefs.id, access)) }
     }, [fixture, viewId, access, refEnums])
-
-    const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
-    /** 取数提示（真实目录未部署 / 请求失败时给一句人话；空 = 正常）。 */
-    const [loadNote, setLoadNote] = useState("")
-    /** 写操作提交中（防重复点） */
-    const [saving, setSaving] = useState(false)
-    /** 重拉列表的令牌：写成功 / 手工刷新后自增 */
-    const [reloadToken, setReloadToken] = useState(0)
-    const reload = () => setReloadToken((v) => v + 1)
-    /** 非空 = 等用户确认删除（真实契约模式） */
-    const [pendingDelete, setPendingDelete] = useState<string | number | null>(null)
-
-    /** 本表单的 mock 表格坐标（`<connectorId>.<entity>`）—— 真实目录没有这一层，为 `undefined`。 */
-    const table = useMemo(() => {
-        const meta = viewOfBusiness(fixture.businessId)
-        return meta === undefined ? undefined : `${meta.connectorId}.${meta.entity ?? meta.businessId}`
-    }, [fixture.businessId])
-
-    /**
-     * 行数据以 **DSH 进程**为准（fixture 只作首帧占位，避免闪空白）。
-     *
-     * 两条取数路径（`services/client.ts` 注释有对照表）：
-     * - mock 目录：`tableQuery('<connectorId>.<entity>')`；
-     * - 真实目录（已提交契约）：`reflectQuery(viewId)` —— 后端按 viewId 找回 list op，
-     *   用已部署连接器的 baseUrl / 凭据真发一次请求；未部署时给「先去生成工具」的提示。
-     *
-     * 两个重拉条件：切表单（`viewId` / `table` 变）、业务数据版本变（审批通过 / 其它写入后
-     * `bumpTableData()`）。取不到就保留当前行 —— 取数失败不该让页面白屏。
-     */
-    const dataVersion = useTableDataVersion()
-
-    /** 真实契约模式（没有 mock 表格坐标）：写操作要打到真实接口，而不是改内存行。 */
-    const realMode = table === undefined
     /** 契约里的页面功能按钮（新增 / 修改 / 删除）——没有的不会出现在列表上。 */
     const [actions, setActions] = useState<ReflectActionDto[]>([])
     useEffect(() => {
@@ -318,6 +321,13 @@ export default function ReflectFormView({
     const createEnabled = actions.some((a) => a.kind === 'create' && !a.hidden)
     const updateEnabled = actions.some((a) => a.kind === 'update' && !a.hidden)
     const deleteEnabled = actions.some((a) => a.kind === 'delete' && !a.hidden)
+    /**
+     * ★ 2026-11-18：按钮清单来自部署清单（按路径前缀扫写接口），编辑表单来自契约里的
+     * `create/update` op —— 两者可以不一致。表单建不出来时**必须**挡住入口：
+     * 否则点「修改」只是把 `form` 设上、页面却渲染不出表单（看着「没反应」），
+     * 而再点一次「新增 / 修改」就会拿默认值或原值直接提交给业务系统。
+     */
+    const formReady = compiled?.view.form !== undefined
     /**
      * 是否要显示「保存后需提交审核」那句提示。
      *
@@ -433,20 +443,37 @@ export default function ReflectFormView({
         // 真实契约模式：把契约里真有的写能力挂到工具栏 / 行尾（缺哪个就不出哪个）
         if (!realMode) return built
         const toolbar = [...built.toolbar]
+        /** 表单建不出来时按钮照旧出，但明确置灰 + 写明原因，别让用户点了像「没反应」。 */
+        const noFormReason = '这份契约没有生成编辑表单：录制时没采到弹窗字段，重录一次即可'
         if (createEnabled && !toolbar.some((a) => a.intent.kind === 'create')) {
-            toolbar.unshift({ id: 'create', label: '新增', intent: { kind: 'create' }, variant: 'primary', disabled: false })
+            toolbar.unshift({
+                id: 'create',
+                label: '新增',
+                intent: { kind: 'create' },
+                variant: 'primary',
+                disabled: !formReady,
+                ...(formReady ? {} : { disabledReason: noFormReason }),
+            })
         } else if (!createEnabled) {
             for (let i = toolbar.length - 1; i >= 0; i -= 1) if (toolbar[i].intent.kind === 'create') toolbar.splice(i, 1)
         }
         const rowActions = [...built.rowActions]
         if (updateEnabled && !rowActions.some((a) => a.id === 'edit')) {
-            rowActions.push({ id: 'edit', label: '修改', intent: { kind: 'update' }, variant: 'default', bind: 'record', disabled: false })
+            rowActions.push({
+                id: 'edit',
+                label: '修改',
+                intent: { kind: 'update' },
+                variant: 'default',
+                bind: 'record',
+                disabled: !formReady,
+                ...(formReady ? {} : { disabledReason: noFormReason }),
+            })
         }
         if (deleteEnabled && !rowActions.some((a) => a.id === 'delete')) {
             rowActions.push({ id: 'delete', label: '删除', intent: { kind: 'delete' }, variant: 'danger', bind: 'record', disabled: false })
         }
         return { ...built, toolbar, rowActions }
-    }, [compiled, rows, state, realMode, createEnabled, updateEnabled, deleteEnabled])
+    }, [compiled, rows, state, realMode, createEnabled, updateEnabled, deleteEnabled, formReady])
 
     /** 查看页模型：有选中的记录、且该资源有 detail 视图时才建（否则 buildDetailView 会抛）。 */
     const detailModel = useMemo(() => {
@@ -462,6 +489,21 @@ export default function ReflectFormView({
             dirty: form.dirty,
         })
     }, [compiled, form])
+
+    /**
+     * 自愈：`form` 有值但表单视图建不出来（契约缺 create/update）时，界面其实还停在列表页，
+     * 这时再点「新增 / 修改」就会拿默认值或原值直接提交 —— 一律清掉，让状态和界面回到一致。
+     */
+    useEffect(() => {
+        if (form !== null && formModel === undefined) {
+            log.warn('表单状态存在但视图建不出来，已清空', {
+                op: 'form.reset',
+                where: 'ReflectFormView#effect',
+                fields: { viewId, mode: form.mode },
+            })
+            setForm(null)
+        }
+    }, [form, formModel, viewId])
 
     // ★ 授权里没有 `list` 闸门 ⇒ 不渲染列表页（正常情况这种表单根本不出现在左树里）
     if (!access.capabilities.includes('list')) {
@@ -520,12 +562,30 @@ export default function ReflectFormView({
 
     /** 打开「编辑」：值来自当前行；取消时回到该行的查看页。 */
     const openEdit = (record: Readonly<Record<string, unknown>>) => {
+        if (!formReady) {
+            log.warn('契约里没有编辑表单，忽略行内「修改」', {
+                op: 'form.missing',
+                where: 'ReflectFormView#openEdit',
+                fields: { viewId },
+            })
+            toast('这份契约没有生成编辑表单（录制时没采到弹窗字段，重录一次即可）', { kind: 'error' })
+            return
+        }
         setViewing(null)
         setForm({ mode: 'edit', recordId: asId(record[primaryKey]), record, values: { ...record }, dirty: false })
     }
 
     /** 打开「新建」：值取各字段默认值（缺省为空）。 */
     const openCreate = () => {
+        if (!formReady) {
+            log.warn('契约里没有新建表单，忽略「新增」', {
+                op: 'form.missing',
+                where: 'ReflectFormView#openCreate',
+                fields: { viewId },
+            })
+            toast('这份契约没有生成新建表单（录制时没采到弹窗字段，重录一次即可）', { kind: 'error' })
+            return
+        }
         setViewing(null)
         setForm({ mode: 'create', values: defaultsOf(compiled.view), dirty: false })
     }
@@ -534,6 +594,8 @@ export default function ReflectFormView({
     const submitEdit = (values: Record<string, unknown>) => {
         const key = form?.recordId
         if (key === undefined) return
+        // 没有表单视图就不该走到提交（防「状态还在、界面渲染不出来时被误提交」）
+        if (!formReady) return
         if (realMode && updateEnabled) {
             void (async () => {
                 try {
@@ -564,6 +626,7 @@ export default function ReflectFormView({
 
     /** 保存「新建」：真实契约模式调 add/create；mock 模式补一个临时 id。 */
     const submitCreate = (values: Record<string, unknown>) => {
+        if (!formReady) return
         if (realMode && createEnabled) {
             void (async () => {
                 try {
@@ -687,15 +750,29 @@ export default function ReflectFormView({
                 break
             }
             case 'update':
-                if (form) {
-                    // 表单「保存」：编辑态提交
-                    submitEdit(form.values)
+                /**
+                 * ⚠️ 用「有没有 `context.record`」区分行内动作和表单动作，别用 `form` 是否存在：
+                 * 编辑表单开着的时候再点一次行内「修改」，曾经会被当成「保存」直接提交 ——
+                 * 用户只是想把编辑页打开，结果什么都没改就写进业务系统了。
+                 * 行内 / 查看页的「编辑」永远只负责打开表单；只有表单自己的「保存」才提交。
+                 */
+                if (context.record !== undefined) {
+                    // 编辑页已经开着：这次点击忽略（既不能提交，也不能拿原值把正在改的内容覆盖掉）
+                    if (form !== null) {
+                        log.info('编辑页已打开，忽略重复的行内「修改」', {
+                            op: 'intent.ignore',
+                            where: 'ReflectFormView#handleIntent',
+                            fields: { mode: form.mode, recordId: String(form.recordId ?? '') },
+                        })
+                        break
+                    }
+                    openEdit(context.record)
+                } else if (form) {
+                    if (!saving) submitEdit(form.values)
                 } else {
-                    // 行内 / 查看页「编辑」：打开编辑表单
                     const target = intent.id ?? asId(context.record?.[primaryKey])
                     const record =
-                        context.record ??
-                        (target !== undefined ? rows.find((row) => String(row[primaryKey]) === String(target)) : undefined)
+                        target !== undefined ? rows.find((row) => String(row[primaryKey]) === String(target)) : undefined
                     if (record) openEdit(record)
                 }
                 break

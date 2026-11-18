@@ -50,7 +50,7 @@ export default defineBundle({
     // 系统与契约属同一件事（系统 → 契约 → 可用工具），故收成一层（结构同壳的「系统管理」页）。
     // ★「业务审批」二级页只在 SaaS 部署出现（本地单机不做人工审批），由页内按
     //   `business/deployment` 决定是否渲染 —— 注册项的副标题因此不提审批（两模式都成立）。
-    // 随模块启停：dasep-business 不注入 → 本页连同 openapi-forge 的 10 个工具一起消失。
+    // 随模块启停：dasep-business 不注入 → 本页连同 openapi-forge 的 11 个工具一起消失。
     ctx.registerSetting({
       id: 'business-system',
       label: '业务系统',
@@ -60,3 +60,4 @@ export default defineBundle({
     })
   },
 })
+

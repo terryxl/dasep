@@ -47,6 +47,11 @@ export * from '../plugins/index.ts'
 // 与数字员工 settings 共用同一形状的配置类型 / 默认值 / 逐字段清洗。壳与模块前端经裸名
 // 'dasep-common'（vite alias → dist/ui）取用；node 端经 main 入口 / './long-conversation' 取用。
 export * from '../long-conversation/index.ts'
+// 「显式关闭技能」命令表（纯常量 + 纯函数，无进程内状态，浏览器安全）：
+// 聊天输入框要用它拦截 `/关闭技能`，不把这条命令发给模型。⚠️ 只导这个无状态文件，
+// **不要**把 `types/skill-ref-store.ts` 拉进 UI 入口 —— 那份 Map 是宿主进程的真源，
+// 进浏览器包只会多一份永远为空的副本，还容易让人误以为两边共享。
+export * from '../types/skill-cancel.ts'
 // ⚠️ 「用户已配置的 LLM」投影（原 digital-employee/configuredLlm）**不在这里**：
 // 那是数字员工向导专用的纯函数，2026-10-29 随整个员工领域层收回模块内
 // （`dasep-modules/dasep-employee/backend/src/domain/configuredLlm.ts`）。
