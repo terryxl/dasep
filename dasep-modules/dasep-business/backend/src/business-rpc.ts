@@ -49,7 +49,13 @@ import {
   listLocalConnectors,
   removeLocalConnector,
 } from './openapi-forge/connector.ts'
-import { buildReflectCatalog, callReflectView, queryReflectView, readReflectActions } from './openapi-forge/reflect-catalog.ts'
+import {
+  buildReflectCatalog,
+  callReflectView,
+  queryReflectView,
+  readReflectActions,
+  readReflectRefOptions,
+} from './openapi-forge/reflect-catalog.ts'
 import { listViewLayouts, readViewLayout, saveViewLayout, systemIdOfView } from './openapi-forge/view-layout.ts'
 import { readContractSource, saveContractSource } from './openapi-forge/contract-source.ts'
 import { hashContent } from './openapi-forge/contract.ts'
@@ -852,22 +858,41 @@ export function businessChannelMethods(): ModuleRpcMethods {
     },
 
     // 这张表单在契约里具备的「页面功能按钮」（新增 / 修改 / 删除）+ 各自的显隐
+    // ⚠️ 入参兼容 `{viewId}` 与 `{args:{viewId}}`：前端早期两种写法都出现过，
+    //    只认一种就会出现「按钮清单永远为空、还以为是契约没录到」的假象。
     'business/reflectActions': async (args) => {
-      const a = (args ?? {}) as Record<string, unknown>
+      const raw = (args ?? {}) as Record<string, unknown>
+      const nested = raw.args !== null && typeof raw.args === 'object' ? (raw.args as Record<string, unknown>) : undefined
+      const a = typeof nested?.viewId === 'string' ? nested : raw
       const viewId = typeof a.viewId === 'string' ? a.viewId : ''
       return readReflectActions(requireStore(), { viewId })
     },
 
     // 执行一次真实写操作（新增 / 修改 / 删除）：只认契约里真有的 op，缺接口明确拒绝
     'business/reflectCall': async (args) => {
-      const a = (args ?? {}) as Record<string, unknown>
+      const raw = (args ?? {}) as Record<string, unknown>
+      const nested = raw.args !== null && typeof raw.args === 'object' ? (raw.args as Record<string, unknown>) : undefined
+      // 只当 `args` 里真的带着 viewId 才把它当成上一层容器；否则 `args` 就是写操作自己的参数
+      const a = typeof nested?.viewId === 'string' ? nested : raw
       const viewId = typeof a.viewId === 'string' ? a.viewId : ''
-      const kind = a.kind
+      const kind = raw.kind ?? a.kind
       if (kind !== 'create' && kind !== 'update' && kind !== 'delete') throw new Error('缺少写操作类型')
-      return callReflectView(requireStore(), {
+      const callArgs = typeof nested?.viewId === 'string'
+        ? ((nested.args ?? {}) as Record<string, unknown>)
+        : (nested ?? {})
+      return callReflectView(requireStore(), { viewId, kind, args: callArgs })
+    },
+
+    // 关联字段的**实时选项**（`company_id` → 公司列表）：契约 `x-refs` 指向哪个接口就查哪个，
+    // 每次打开表单都重查，所以业务系统里新建的记录立刻能选到（不是录制快照）。
+    'business/reflectRefOptions': async (args) => {
+      const raw = (args ?? {}) as Record<string, unknown>
+      const nested = raw.args !== null && typeof raw.args === 'object' ? (raw.args as Record<string, unknown>) : undefined
+      const a = typeof nested?.viewId === 'string' ? nested : raw
+      const viewId = typeof a.viewId === 'string' ? a.viewId : ''
+      return readReflectRefOptions(requireStore(), {
         viewId,
-        kind,
-        args: (a.args !== null && typeof a.args === 'object' ? a.args : {}) as Record<string, unknown>,
+        ...(typeof a.size === 'number' ? { size: a.size } : {}),
       })
     },
 

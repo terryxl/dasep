@@ -468,10 +468,115 @@ export interface PageMeta {
   breadcrumb?: string[]
   /** 表头：`label` 是用户看到的文字，`key` 是组件库里写的列 key（可能为空）。 */
   columns?: Array<{ key?: string; label?: string } | string>
-  fields?: Array<{ name?: string; label?: string; source?: string }>
+  fields?: Array<{ name?: string; label?: string; source?: string; required?: boolean }>
   buttons?: string[]
+  /** 下拉的选项（`name` → `[{value,text}]`）：`value` 是主键、`text` 是给人看的名字，
+   *  有了它才能把「company_id 那种裸 id」还原成一次选择，而不是凭名字猜关联。 */
+  selects?: Array<{ name?: string; options?: Array<{ value?: string; text?: string }> }>
+  /** `true` = 弹窗 / 表单形态的一行（`_watch_dialog_meta` 补抓的），列表页那一行没有这个键。 */
+  form?: boolean
   /** 输入框原始属性，字段对不上时用来判断"没渲染完"还是"页面本来就没写 name"。 */
   inputs?: Array<{ name?: string; id?: string; placeholder?: string; ariaLabel?: string; type?: string }>
+}
+
+/** 这一行元信息是不是弹窗表单形态（`_watch_dialog_meta` 写的行）。 */
+function isFormMeta(meta: PageMeta): boolean {
+  return (meta as { form?: boolean }).form === true
+}
+
+/**
+ * 把响应体里的「浅层对象数组」找出来（`[...]`、`{data:[...]}`、`{data:{rows:[...]}}` 都算）。
+ *
+ * 只用于**认领下拉数据源**：拿下拉的 value/text 去对数组里的字段，对得上才认定
+ * 「这个下拉的选项就是这个接口喂的」。对不上就什么都不写，不猜接口。
+ */
+function rowArraysOf(body: unknown): Record<string, unknown>[][] {
+  const out: Record<string, unknown>[][] = []
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > 3 || node === null || node === undefined) return
+    if (Array.isArray(node)) {
+      if (node.length > 0 && node.every((x) => x !== null && typeof x === 'object' && !Array.isArray(x))) {
+        out.push(node as Record<string, unknown>[])
+      }
+      return
+    }
+    if (typeof node === 'string') {
+      const t = node.trim()
+      if (t.startsWith('[') || t.startsWith('{')) {
+        try {
+          walk(JSON.parse(t), depth + 1)
+        } catch {
+          /* 不是 JSON 就当普通文本 */
+        }
+      }
+      return
+    }
+    if (typeof node === 'object') {
+      for (const value of Object.values(node as Record<string, unknown>)) walk(value, depth + 1)
+    }
+  }
+  walk(body, 0)
+  return out
+}
+
+/** 一条「这个字段的选项来自哪个接口」的证据。 */
+interface RefHint {
+  /** 取选项的接口路径模板（相对调用方 baseUrl） */
+  path: string
+  method: string
+  /** 选项的 value 取自响应里哪个字段 */
+  valueField: string
+  /** 选项的 label 取自响应里哪个字段 */
+  labelField: string
+  /** 证据来源：`select-options`（下拉选项与某次 GET 响应逐条对上） */
+  source: string
+}
+
+/**
+ * 用 DOM 里抓到的下拉选项，去认它对应哪个已录的 GET 接口。
+ *
+ * 规则（强证据，不对就返回 `undefined`）：
+ * - 只在**同一页面**（`exchange.page` 与该页 path 相同）且 GET / 200 的交换里找；
+ * - 选项的每个 `value` 都能在该响应某字段里找到，且每个 `text` 都能在另一个字段里找到；
+ * - 选项条数少于 2 时证据太弱，不认（一条选项对不上任何东西）。
+ *
+ * 这样「公司新建之后能不能看到」就有了答案：契约里存的是**接口**，不是当时的名单。
+ */
+function matchSelectRef(
+  options: readonly { value?: string; text?: string }[],
+  exchanges: readonly Exchange[],
+  pagePath: string,
+): RefHint | undefined {
+  const opts = options
+    .map((o) => ({ value: String(o.value ?? '').trim(), text: String(o.text ?? '').trim() }))
+    .filter((o) => o.value !== '' && o.text !== '')
+  if (opts.length < 2) return undefined
+
+  for (const ex of exchanges) {
+    if ((ex.method ?? '').toUpperCase() !== 'GET') continue
+    if ((ex.status ?? 200) >= 400) continue
+    const pageOfEx = ex.page !== undefined && ex.page !== '' ? splitPath(ex.page).path : ''
+    if (pageOfEx !== pagePath) continue
+    for (const rows of rowArraysOf(ex.responseBody)) {
+      const keys = Object.keys(rows[0] ?? {})
+      let valueField = ''
+      let labelField = ''
+      for (const key of keys) {
+        if (valueField === '' && opts.every((o) => String(rows.some((r) => String(r[key] ?? '') === o.value)))) valueField = key
+        if (labelField === '' && opts.every((o) => String(rows.some((r) => String(r[key] ?? '') === o.text)))) labelField = key
+      }
+      if (valueField !== '' && labelField !== '' && valueField !== labelField) {
+        return {
+          path: templateizeGroup([splitPath(ex.url ?? '').path]).template,
+          method: 'GET',
+          valueField,
+          labelField,
+          source: 'select-options',
+        }
+      }
+    }
+  }
+  return undefined
 }
 
 /** 表头统一成 `{key, label}`：老语料里可能还是纯字符串。 */
@@ -1010,6 +1115,59 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
       if (Object.keys(labels).length > 0) op['x-field-labels'] = labels
 
       /**
+       * 必填的**真证据**：录制器在弹窗表单里抓到的 `required` / `aria-required` / label 带 `*`。
+       *
+       * 之前 `required` 是「所有样本都带这个字段」推出来的（`mergeJsonSamples`），
+       * 只有一次提交样本时它等价于「这次提交带了」，会把 `id`、`modify_time` 这类
+       * 只读/技术字段一起标成必填。有 DOM 证据就以 DOM 为准，并标出来源；
+       * 没有 DOM 证据则保持样本推断，也标出来源 —— 两种来源不能混着看。
+       */
+      const domRequired = (() => {
+        const formMeta = pagePath !== '' ? metas.find((m) => isFormMeta(m) && splitPath(m.url ?? '').path === pagePath) : undefined
+        if (!formMeta) return undefined
+        const marked = (formMeta.fields ?? []).filter((f) => (f as { required?: boolean }).required === true)
+        if (marked.length === 0) return undefined
+        return marked.map((f) => String((f as { name?: string }).name ?? '')).filter((n) => n !== '')
+      })()
+      const bodySchema = (() => {
+        const content = (op.requestBody as Record<string, unknown> | undefined)?.content as
+          | Record<string, { schema?: Record<string, unknown> }>
+          | undefined
+        if (content === undefined) return undefined
+        const first = Object.values(content)[0]
+        return first?.schema
+      })()
+      if (domRequired !== undefined && bodySchema !== undefined) {
+        const props = (bodySchema.properties ?? {}) as Record<string, unknown>
+        const required = domRequired.filter((n) => n in props)
+        if (required.length > 0) bodySchema.required = required
+        else delete bodySchema.required
+        op['x-required-source'] = 'dom-form'
+      } else if (bodySchema !== undefined) {
+        op['x-required-source'] = 'request-sample'
+      }
+
+      /**
+       * 关联字段（`company_id` 这种）的**页面证据**：弹窗里那个下拉的选项逐条对上
+       * 某次已录 GET 的响应 → 写 `x-refs: { 字段: {path, value, label} }`。
+       *
+       * 存的是**接口**，不是当时的名单：契约里没有枚举快照，运行时每次打开表单都重查，
+       * 所以新建的公司立刻能出现在选项里。对不上任何接口时**什么都不写**，
+       * 该字段保持普通输入框（宁可难看，也不编造关系）。
+       */
+      const refs: Record<string, RefHint> = {}
+      for (const meta of metas) {
+        if (!isFormMeta(meta) || pagePath === '' || splitPath(meta.url ?? '').path !== pagePath) continue
+        for (const sel of meta.selects ?? []) {
+          const field = String(sel.name ?? '').trim()
+          if (field === '') continue
+          const hit = matchSelectRef(sel.options ?? [], exchanges, pagePath)
+          if (hit !== undefined) refs[field] = hit
+        }
+      }
+      if (Object.keys(refs).length > 0) op['x-refs'] = refs
+
+      /**
        * 把中文写进 schema 本身（property 的 `title`），并按页面表头顺序重排 properties：
        * `deriveFromOpenApiDocument` 会把 `title` 变成 `FieldSpec.label`、把 properties 顺序
        * 变成默认列表列顺序 —— 于是全域数映的列头直接是「工厂代码 / 工厂名称 …」而不是
@@ -1032,7 +1190,9 @@ export async function compile(input: CompileInput): Promise<CompileOutput> {
        */
       const role = operationRole(method, template)
       const formNames = (() => {
-        const meta = pagePath !== '' ? metas.find((m) => splitPath(m.url ?? '').path === pagePath) : undefined
+        // 弹窗表单（`form: true` 的行）优先：编辑/新增的字段在弹窗里，不在列表页
+        const formMeta = pagePath !== '' ? metas.find((m) => isFormMeta(m) && splitPath(m.url ?? '').path === pagePath) : undefined
+        const meta = formMeta ?? (pagePath !== '' ? metas.find((m) => splitPath(m.url ?? '').path === pagePath) : undefined)
         if (!meta) return [] as string[]
         return (meta.fields ?? []).map((f) => String(f?.name ?? '')).filter((n) => n !== '')
       })()

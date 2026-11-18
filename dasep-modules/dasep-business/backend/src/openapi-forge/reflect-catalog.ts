@@ -266,6 +266,25 @@ function tailOfView(id: string): string {
 }
 
 /**
+ * 按 viewId 找回对应 ResourceSpec。
+ *
+ * ★ 两种 id 前缀同时存在：目录/左树用 `openapi:oas-<实例>_api_…`，
+ *   显示设置的菜单来自 `viewLayoutList`（按系统 id 生成 `openapi:<系统id>_api_…`）。
+ *   同一个表单会有两个写法，只做精确匹配就会出现「视图不存在」这种假错误，
+ *   所以退化到**尾部**（`api_…`）配对。
+ */
+function sourceOf(sources: Map<string, ViewSource>, viewId: string): ViewSource | undefined {
+  const exact = sources.get(viewId)
+  if (exact !== undefined) return exact
+  const tail = tailOfView(viewId)
+  if (tail === viewId) return undefined
+  for (const [key, src] of sources) {
+    if (tailOfView(key) === tail) return src
+  }
+  return undefined
+}
+
+/**
  * 用户在「显示设置」里隐藏掉的视图（`x-dasep-view-hidden`，存与系统无关的尾部）。
  *
  * 隐藏只影响**展示**：spec 与契约都原样留着，设置页里还能再点出来恢复；
@@ -497,7 +516,7 @@ export async function queryReflectView(
   if (viewId === '') return { deployed: false, rows: [], error: '缺少 viewId' }
 
   const { sources } = await collect(store)
-  const src = sources.get(viewId)
+  const src = sourceOf(sources, viewId)
   if (src === undefined) return { deployed: false, rows: [], error: `视图不存在（契约可能已删除 / 未提交）：${viewId}` }
 
   const dep = listDeployments().find((d) => d.systemId === src.systemId)
@@ -589,12 +608,53 @@ export interface ReflectCallResult {
   path?: string
 }
 
+/** 写接口的「语义识别」：路径末段带这些词就归到对应能力（契约里没有就整条不出现）。 */
+const WRITE_HINTS: Record<'create' | 'update' | 'delete', readonly string[]> = {
+  create: ['add', 'adds', 'save', 'insert', 'create', 'new'],
+  update: ['update', 'modify', 'edit', 'set'],
+  delete: ['delete', 'remove', 'del'],
+}
+
+interface WriteOp {
+  kind: 'create' | 'update' | 'delete'
+  method: string
+  path: string
+  /** 路径里的参数名（前端只给 id 时，后端按它补位） */
+  pathParams: string[]
+}
+
 /**
- * 读某张表单在契约里具备的写能力（不猜：只有契约真有的 op 才出现在清单里）。
+ * 从契约文档里找列表接口**同一资源前缀**下的写接口。
  *
- * 用户 2026-11-18：「列表上加操作按钮」——按钮要长在列表上，就必须先知道这张表单
- * 到底有没有 create/update/delete，以及它们的中文名与风险等级。
+ * 为什么不能只看视图自己的 `spec.ops`：派生是按「路径族」切分的，
+ * `/api/archive/company/getlist`、`/company/update`、`/company/add`、`/company/delete/{deleteId}`
+ * 各成一条 ResourceSpec，列表那条里天然只有 `list`。所以这里按前缀扫整份契约。
  */
+function writeOpsOf(doc: Record<string, unknown> | null, listPath: string): WriteOp[] {
+  if (doc === null || listPath === '') return []
+  const paths = doc.paths as Record<string, Record<string, unknown> | undefined> | undefined
+  if (paths === undefined) return []
+  const segs = listPath.split('/').filter((s) => s !== '')
+  const prefix = `/${segs.slice(0, Math.max(0, segs.length - 1)).join('/')}/`
+  if (prefix === '/') return []
+  const out: WriteOp[] = []
+  for (const [path, item] of Object.entries(paths)) {
+    if (!path.startsWith(prefix) || item === null || typeof item !== 'object') continue
+    for (const method of Object.keys(item)) {
+      const upper = method.toLowerCase()
+      if (upper !== 'post' && upper !== 'put' && upper !== 'patch' && upper !== 'delete') continue
+      const tail = path.slice(prefix.length).toLowerCase()
+      const kind = (['create', 'update', 'delete'] as const).find((k) => WRITE_HINTS[k].some((h) => tail.split('/')[0] === h || tail.startsWith(`${h}/`)))
+      if (kind === undefined) continue
+      const pathParams = [...path.matchAll(/{([^}/]+)}/g)].map((m) => m[1] ?? '').filter((n) => n !== '')
+      out.push({ kind, method: method.toUpperCase(), path, pathParams })
+    }
+  }
+  // 同一能力命中多条时取路径最短的（`delete` 优先于 `deletebyid` 这类）
+  return out.sort((a, b) => a.path.length - b.path.length)
+}
+
+/** 某张表单在契约里具备的写能力（不猜：只有契约真有的 op 才出现在清单里）。 */
 export async function readReflectActions(
   store: BusinessSystemStore,
   args: { viewId: string },
@@ -602,7 +662,7 @@ export async function readReflectActions(
   const viewId = typeof args.viewId === 'string' ? args.viewId : ''
   if (viewId === '') return { deployed: false, viewId, ops: [], error: '缺少 viewId' }
   const { sources } = await collect(store)
-  const src = sources.get(viewId)
+  const src = sourceOf(sources, viewId)
   if (src === undefined) {
     return { deployed: false, viewId, ops: [], error: `视图不存在（契约可能已删除 / 未提交）：${viewId}` }
   }
@@ -612,15 +672,15 @@ export async function readReflectActions(
   }
   const doc = await currentContractDoc(store, src.systemId)
   const hiddenList = hiddenActionsOf(doc, tailOfView(viewId))
-  const ops = src.spec.ops as Record<string, { target?: { method?: string; path?: string } } | undefined>
+  const listTarget = (src.spec.ops.list as { target?: { path?: string } } | undefined)?.target
+  const listPath = typeof listTarget?.path === 'string' ? listTarget.path : ''
+  const found = writeOpsOf(doc, listPath)
   const list: ReflectActionOp[] = []
   for (const kind of ['create', 'update', 'delete'] as const) {
-    const op = ops[kind]
-    const method = op?.target?.method ?? ''
-    const path = op?.target?.path ?? ''
-    if (method === '' || path === '') continue
-    const meta = contractOpMeta(doc, path, method)
-    list.push({ kind, method, path, label: meta.label, riskLevel: meta.riskLevel, hidden: hiddenList.includes(kind) })
+    const op = found.find((w) => w.kind === kind)
+    if (op === undefined) continue
+    const meta = contractOpMeta(doc, op.path, op.method)
+    list.push({ kind, method: op.method, path: op.path, label: meta.label, riskLevel: meta.riskLevel, hidden: hiddenList.includes(kind) })
   }
   return { deployed: true, viewId, ops: list }
 }
@@ -682,19 +742,16 @@ export async function callReflectView(
     return { ok: false, status: 0, body: '', error: `不认识的写操作：${String(kind)}` }
   }
   const { sources } = await collect(store)
-  const src = sources.get(viewId)
+  const src = sourceOf(sources, viewId)
   if (src === undefined) return { ok: false, status: 0, body: '', error: `视图不存在：${viewId}` }
   const dep = listDeployments().find((d) => d.systemId === src.systemId)
   if (dep === undefined) return { ok: false, status: 0, body: '', error: '该系统还没生成工具：先点「生成工具」' }
 
-  const ops = src.spec.ops as Record<string, {
-    target: { method: string; path: string }
-    baseUrl?: string
-    paramIn?: Record<string, string>
-    idField?: string
-  } | undefined>
-  const op = ops[kind]
-  if (op === undefined || op.target === undefined) {
+ const doc = await currentContractDoc(store, src.systemId)
+  const listTarget = (src.spec.ops.list as { target?: { path?: string } } | undefined)?.target
+  const listPath = typeof listTarget?.path === 'string' ? listTarget.path : ''
+  const found = writeOpsOf(doc, listPath).find((w) => w.kind === kind)
+  if (found === undefined) {
     const cn = kind === 'create' ? '新增' : kind === 'update' ? '修改' : '删除'
     return {
       ok: false,
@@ -704,12 +761,23 @@ export async function callReflectView(
     }
   }
 
+  const listOp = src.spec.ops.list as
+    | { paramIn?: Record<string, string>; idField?: string; baseUrl?: string }
+    | undefined
+  const paramIn: Record<string, string> = {}
+  for (const name of found.pathParams) paramIn[name] = 'path'
+  const op = {
+    method: found.method,
+    path: found.path,
+    paramIn: Object.keys(paramIn).length > 0 ? paramIn : undefined,
+    idField: kind === 'create' ? undefined : (listOp?.idField ?? 'id'),
+  }
+
   // 前端只给「行主键」时，由后端按契约的路径参数名 / 主键字段自动补位（不让前端猜 deleteId 叫什么）
   const argObj: Record<string, unknown> = { ...((args.args ?? {}) as Record<string, unknown>) }
   const rowId = argObj.id
   if (rowId !== undefined && rowId !== null) {
-    const pathParams = Object.entries(op.paramIn ?? {}).filter(([, loc]) => loc === 'path')
-    for (const [name] of pathParams) if (argObj[name] === undefined) argObj[name] = rowId
+    for (const name of found.pathParams) if (argObj[name] === undefined) argObj[name] = rowId
     const body = argObj.body
     if (kind === 'update' && body !== null && typeof body === 'object' && !Array.isArray(body)) {
       const idKey = op.idField ?? ''
@@ -722,11 +790,10 @@ export async function callReflectView(
     baseUrl: dep.baseUrl,
     op: {
       kind,
-      method: op.target.method,
-      path: op.target.path,
+      method: op.method,
+      path: op.path,
       paramIn: op.paramIn,
       ...(op.idField !== undefined ? { idField: op.idField } : {}),
-      ...(op.baseUrl !== undefined && op.baseUrl !== '' ? { baseUrl: op.baseUrl } : {}),
     },
     args: argObj,
     credRef: dep.credRef,
@@ -738,7 +805,7 @@ export async function callReflectView(
   const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
   const status = statusMatch === null ? 0 : Number(statusMatch[1])
   if (head.startsWith('请求失败')) {
-    return { ok: false, status: 0, body: body.slice(0, 500), error: text.slice(0, 300), method: op.target.method, path: op.target.path }
+    return { ok: false, status: 0, body: body.slice(0, 500), error: text.slice(0, 300), method: op.method, path: op.path }
   }
   if (status >= 400 || status === 0) {
     return {
@@ -746,9 +813,115 @@ export async function callReflectView(
       status,
       body: body.slice(0, 500),
       error: `${head}：${body.slice(0, 300)}`,
-      method: op.target.method,
-      path: op.target.path,
+      method: op.method,
+      path: op.path,
     }
   }
-  return { ok: true, status, body: body.slice(0, 500), method: op.target.method, path: op.target.path }
+  return { ok: true, status, body: body.slice(0, 500), method: op.method, path: op.path }
 }
+
+/** 一个关联字段的选项（运行期实时取的，不是录制快照）。 */
+export interface ReflectRefOptions {
+  /** 字段名 → `{value,label}[]` */
+  options: Record<string, { value: string; label: string }[]>
+  /** 字段名 → 证据来源说明（界面上可以显示「选项来自哪个接口」） */
+  sources: Record<string, string>
+  /** 字段名 → 取数失败原因（有它就不出下拉，退回普通输入框） */
+  errors: Record<string, string>
+}
+
+/**
+ * 关联字段（`company_id` 这种）的**实时选项**。
+ *
+ * 契约里有 `x-refs`（录制时用下拉选项对上了某个 GET 接口才写），这里按它去真实接口取：
+ * 每次打开表单都重查 → 业务系统里新建的公司立刻出现，不依赖录制当时的名单。
+ *
+ * 没有任何 `x-refs` 就返回空 —— 该字段继续是普通输入框，不编关系。
+ */
+export async function readReflectRefOptions(
+  store: BusinessSystemStore,
+  args: { viewId: string; size?: number },
+): Promise<ReflectRefOptions> {
+  const empty: ReflectRefOptions = { options: {}, sources: {}, errors: {} }
+  const viewId = typeof args.viewId === 'string' ? args.viewId : ''
+  if (viewId === '') return { ...empty, errors: { '': '缺少 viewId' } }
+
+  const { sources } = await collect(store)
+  const src = sourceOf(sources, viewId)
+  if (src === undefined) return { ...empty, errors: { '': `视图不存在：${viewId}` } }
+  const dep = listDeployments().find((d) => d.systemId === src.systemId)
+  if (dep === undefined) return { ...empty, errors: { '': '该系统还没生成工具：先点「生成工具」' } }
+
+  const doc = await currentContractDoc(store, src.systemId)
+  const listTarget = (src.spec.ops.list as { target?: { path?: string } } | undefined)?.target
+  const listPath = typeof listTarget?.path === 'string' ? listTarget.path : ''
+  const prefix = listPath.replace(/\/[^/]+$/, '/')
+
+  // 同一资源前缀下的写接口里找 x-refs（update/add 都有就合并，同字段取先出现的）
+  const refs: Record<string, { path?: string; method?: string; valueField?: string; labelField?: string; source?: string }> = {}
+  const paths = doc?.paths
+  if (paths !== null && typeof paths === 'object') {
+    for (const [path, node] of Object.entries(paths as Record<string, unknown>)) {
+      if (prefix !== '' && !path.startsWith(prefix)) continue
+      if (node === null || typeof node !== 'object') continue
+      for (const op of Object.values(node as Record<string, unknown>)) {
+        if (op === null || typeof op !== 'object') continue
+        const hit = (op as Record<string, unknown>)['x-refs']
+        if (hit === null || typeof hit !== 'object' || Array.isArray(hit)) continue
+        for (const [field, ref] of Object.entries(hit as Record<string, unknown>)) {
+          if (refs[field] !== undefined || ref === null || typeof ref !== 'object') continue
+          refs[field] = ref as Record<string, string>
+        }
+      }
+    }
+  }
+  if (Object.keys(refs).length === 0) return empty
+
+  const size = typeof args.size === 'number' && args.size > 0 ? Math.min(args.size, 500) : 200
+  for (const [field, ref] of Object.entries(refs)) {
+    const path = typeof ref.path === 'string' ? ref.path : ''
+    const valueField = typeof ref.valueField === 'string' ? ref.valueField : ''
+    const labelField = typeof ref.labelField === 'string' ? ref.labelField : ''
+    if (path === '' || valueField === '' || labelField === '') {
+      empty.errors[field] = '契约里的 x-refs 不完整（缺 path / value / label）'
+      continue
+    }
+    const text = await callForgeOp({
+      baseUrl: dep.baseUrl,
+      op: { kind: 'list', method: typeof ref.method === 'string' && ref.method !== '' ? ref.method : 'GET', path, resultPath: undefined },
+      args: {},
+      credRef: dep.credRef,
+    })
+    const nl = text.indexOf('\n')
+    const head = nl === -1 ? text : text.slice(0, nl)
+    const body = nl === -1 ? '' : text.slice(nl + 1).replace(/^-{3,}\r?\n/, '')
+    const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
+    const status = statusMatch === null ? 0 : Number(statusMatch[1])
+    if (head.startsWith('请求失败') || status >= 400 || status === 0) {
+      empty.errors[field] = `${head}：${body.slice(0, 200)}`
+      continue
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      empty.errors[field] = `响应不是 JSON：${body.slice(0, 150)}`
+      continue
+    }
+    const rows = extractRows(parsed)
+    const options: { value: string; label: string }[] = []
+    const seen = new Set<string>()
+    for (const row of rows.slice(0, size)) {
+      if (row === null || typeof row !== 'object') continue
+      const obj = row as Record<string, unknown>
+      const value = String(obj[valueField] ?? '')
+      if (value === '' || seen.has(value)) continue
+      seen.add(value)
+      options.push({ value, label: String(obj[labelField] ?? value) })
+    }
+    empty.options[field] = options
+    empty.sources[field] = `GET ${path}（${valueField} → ${labelField}）`
+  }
+  return empty
+}
+

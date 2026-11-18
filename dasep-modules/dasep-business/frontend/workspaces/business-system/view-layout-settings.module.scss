@@ -537,17 +537,15 @@
 .labelInput {
   flex: 1 1 auto;
   min-width: 0;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
-  background: var(--surface-2, #23272f);
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
   color: var(--text-1, #e8eaee);
   font-size: 12px;
 
   &:focus {
     outline: none;
-    border-color: var(--accent, #4c8dff);
   }
 }
 
@@ -858,4 +856,98 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* 一行内容只占一列：格子外框 + 内部「可编辑文字 + 灰字字段名 / 小按钮」 */
+.fieldBox {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  background: var(--surface-2, #23272f);
+}
+
+.fieldText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-2, #c3c8d1);
+}
+
+.fieldTag {
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--text-3, #9aa1ad);
+}
+/* 同一张卡里的第二段小标题（「接口里还有的字段」） */
+.paneSplit {
+  margin: 10px 0 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2, #c3c8d1);
+}
+
+/* 合并后的第一张卡给多一点宽度（列 + 其余字段都在里面） */
+.paneWide {
+  flex: 1.4 1 0;
+}
+/* 一整条列表容器：字段与功能按钮都在同一条里，只有小标题、没有卡片边框 */
+.flow {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.flowHead {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 6px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2, #c3c8d1);
+}
+.flowHeadSub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-3, #9aa1ad);
+}
+
+/* 还没加进列表的字段行：和已显示的列同一行样式，左侧留出抓手位置 */
+.rowRest {
+  color: var(--text-3, #9aa1ad);
+}
+.gripOff {
+  flex: 0 0 14px;
+}
+/* 功能按钮行里的接口名：占满中间，把 ✕ 顶到最右（和列行右对齐一致） */
+.fieldGrow {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  color: var(--text-2, #c3c8d1);
 }

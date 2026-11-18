@@ -216,11 +216,52 @@ export default function ReflectFormView({
      * 列顺序 / 列名改在「设置 · 业务系统 · 显示设置」里调（写回契约），
      * 本页每次都吃目录里的最新口径（`ReflectPage` 挂载时重拉目录）。
      */
+    /**
+     * 关联字段的实时选项（`company_id` → 公司列表）。
+     *
+     * 契约里只有「这个字段的选项来自哪个接口」（`x-refs`，录制时用下拉选项对上的），
+     * 表单每次打开都重新问后端要一次 → 业务系统里新建的公司立刻出现在下拉里。
+     * 拿不到就保持普通输入框（不编关系、不用录制快照冒充）。
+     */
+    const [refEnums, setRefEnums] = useState<Record<string, readonly { value: string; label: string }[]>>({})
+    useEffect(() => {
+        if (!realMode) {
+            setRefEnums({})
+            return
+        }
+        let alive = true
+        void (async () => {
+            try {
+                const res = await client.reflectRefOptions(viewId)
+                if (!alive) return
+                setRefEnums(res.options)
+            } catch {
+                if (alive) setRefEnums({})
+            }
+        })()
+        return () => {
+            alive = false
+        }
+    }, [realMode, viewId])
+
     const compiled = useMemo(() => {
-        const spec = specOfViewId(viewId)
-        if (spec === undefined) return undefined
-        return { spec, view: compose(spec, fixtureToViewConfig(fixture, spec.id, access)) }
-    }, [fixture, viewId, access])
+        const base = specOfViewId(viewId)
+        if (base === undefined) return undefined
+        // 有关联字段的选项就把它当成枚举塞进 spec：`compose` 会据此把它渲染成下拉
+        const withRefs =
+            Object.keys(refEnums).length === 0
+                ? base
+                : {
+                      ...base,
+                      fields: base.fields.map((field) => {
+                          const options = refEnums[field.name]
+                          return options === undefined || options.length === 0
+                              ? field
+                              : { ...field, enum: options.map((o) => ({ value: o.value, label: o.label })) }
+                      }),
+                  }
+        return { spec: withRefs, view: compose(withRefs, fixtureToViewConfig(fixture, withRefs.id, access)) }
+    }, [fixture, viewId, access, refEnums])
 
     const [rows, setRows] = useState<readonly Readonly<Record<string, unknown>>[]>(() => fixture.rows)
     /** 取数提示（真实目录未部署 / 请求失败时给一句人话；空 = 正常）。 */
@@ -277,6 +318,28 @@ export default function ReflectFormView({
     const createEnabled = actions.some((a) => a.kind === 'create' && !a.hidden)
     const updateEnabled = actions.some((a) => a.kind === 'update' && !a.hidden)
     const deleteEnabled = actions.some((a) => a.kind === 'delete' && !a.hidden)
+    /**
+     * 是否要显示「保存后需提交审核」那句提示。
+     *
+     * 本地模式整条审批链路直接放行（`backend/src/approval/dispatch.ts`：非 saas 部署
+     * 一律 `verdict: 'allow'`，不建单也不裁决），所以本地压根不会有审核态——继续挂着那句
+     * 话就是骗人。只有 `saas` 部署才显示。
+     */
+    const [reviewGated, setReviewGated] = useState(false)
+    useEffect(() => {
+        let alive = true
+        void (async () => {
+            try {
+                const mode = await client.deploymentMode()
+                if (alive) setReviewGated(mode === 'saas')
+            } catch {
+                if (alive) setReviewGated(false)
+            }
+        })()
+        return () => {
+            alive = false
+        }
+    }, [])
     /** 取数失败弹 toast：同一表单同一句话 6 秒内只弹一次（切表单 / 数据版本变化会重复触发取数）。 */
     const noteToastRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
     const notifyFailure = (message: string): void => {
@@ -697,11 +760,14 @@ export default function ReflectFormView({
     const headContext: ViewActionContext = { selection: pageModel.selection, rowKey: pageModel.rowKey }
     const fireHead = (action: UiActionModel) => handleIntent(resolveActionIntent(action, headContext), headContext)
 
-    /** 编辑保存按钮下方的常驻高亮提示（`SchemaForm` 已按 `.form-notice` 高亮排版，只给文案）。 */
+    /** 编辑保存按钮下方的常驻高亮提示（`SchemaForm` 已按 `.form-notice` 高亮排版，只给文案）。
+     *  本地模式没有审批，不显示（会按部署形态自动判断）。 */
     const reviewNote: ReactNode =
-        form?.mode === 'edit'
-            ? '本次修改保存后需提交审核，审核通过后才会正式生效；审核期间原单据不受影响。'
-            : '保存后单据进入待审核状态，审核通过后才会正式生效。'
+        reviewGated
+            ? form?.mode === 'edit'
+                ? '本次修改保存后需提交审核，审核通过后才会正式生效；审核期间原单据不受影响。'
+                : '保存后单据进入待审核状态，审核通过后才会正式生效。'
+            : undefined
 
     return (
         <div className={styles.host} data-selectable>

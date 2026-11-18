@@ -420,8 +420,34 @@ DOM_META_JS = """
     const label = cleanupLabel(el.getAttribute('aria-label') || el.getAttribute('placeholder') || '');
     if (name && label) fields.push({ name, label, source: 'placeholder' });
   }
+  // 必填证据：DOM 上的 required / aria-required，或 label 文本里的 *（★ 只取证据，不猜）
+  const requiredOf = (el) => {
+    if (!el) return false;
+    if (el.required === true) return true;
+    const aria = (el.getAttribute('aria-required') || '').toLowerCase();
+    if (aria === 'true') return true;
+    const box = el.closest && (el.closest('.form-item, .el-form-item, .ant-form-item') || el.parentElement);
+    const lab = box ? box.querySelector('label') : null;
+    return !!(lab && /[*＊]/.test((lab.innerText || lab.textContent) || ''));
+  };
+  for (const f of fields) f.required = false;
+  for (const el of Array.from(document.querySelectorAll('input, textarea, select'))) {
+    const name = el.getAttribute('name') || el.getAttribute('id') || '';
+    if (!name) continue;
+    const req = requiredOf(el);
+    if (!req) continue;
+    const hit = fields.find((f) => f.name === name);
+    if (hit) hit.required = true;
+    else fields.push({ name, label: cleanupLabel(el.getAttribute('aria-label') || ''), source: 'required', required: true });
+  }
   const buttons = uniq(Array.from(document.querySelectorAll('button, [role="button"], .el-button, a.el-button'))
     .map(txt)).filter(t => t && t.length <= 16).slice(0, 40);
+  // 下拉的选项：`text` 是给人看的名字（如公司名），`value` 是主键 ——
+  // 有它才能把「company_id 那个裸 id」还原成「选公司」，没有就只能是普通输入框。
+  const selects = Array.from(document.querySelectorAll('select')).slice(0, 30).map((el) => ({
+    name: el.getAttribute('name') || el.getAttribute('id') || '',
+    options: Array.from(el.options || []).slice(0, 200).map((o) => ({ value: o.value, text: txt(o) })),
+  })).filter((s) => s.name && s.options.length > 0);
   const heading = txt(document.querySelector('h1, .page-title, .el-page-header__content, .title'));
   // 输入框原始属性：字段对不上时靠它判断"是页面没渲染完，还是页面本来就没写 name"
   const inputs = Array.from(document.querySelectorAll('input, textarea, select')).slice(0, 20).map((el) => ({
@@ -436,6 +462,7 @@ DOM_META_JS = """
     columns,
     fields: fields.slice(0, 160),
     buttons,
+    selects,
     inputs,
   };
 }
@@ -511,7 +538,15 @@ async def _harvest(page: Any, attempts: int = 3) -> None:
         if not name or name.lower() in seen:
             continue
         seen.add(name.lower())
-        fields.append({"name": name, "label": str(f.get("label") or ""), "source": str(f.get("source") or "")})
+        entry: dict[str, Any] = {
+            "name": name,
+            "label": str(f.get("label") or ""),
+            "source": str(f.get("source") or ""),
+        }
+        # 必填是 DOM 证据（required / aria-required / label 带 *），只留 true 的
+        if (f or {}).get("required") is True:
+            entry["required"] = True
+        fields.append(entry)
 
     row = {
         "url": url,
@@ -519,12 +554,80 @@ async def _harvest(page: Any, attempts: int = 3) -> None:
         "title": str(meta.get("title") or ""),
         "documentTitle": str(meta.get("documentTitle") or ""),
         "breadcrumb": meta.get("breadcrumb") or [],
-        "columns": meta.get("columns") or [],        "fields": fields,
+        "columns": meta.get("columns") or [],
+        "fields": fields,
         "buttons": meta.get("buttons") or [],
+        # 下拉选项（name → [{value,text}]）：关联字段能否还原成「选公司」就看它
+        "selects": meta.get("selects") or [],
         "inputs": meta.get("inputs") or [],
     }
     S.append("page-meta.ndjson", row)
     S.counts["pageMeta"] += 1
+
+
+async def _watch_dialog_meta(page: Any) -> None:
+    """手动模式下监听弹窗表单。
+
+    为什么需要它：`_harvest` 只在页面导航时抓一次 DOM，而「新增 / 修改 / 删除」
+    的字段、必填、下拉选项都在**点开后的弹窗**里——弹窗不是新地址，导航钩子不会触发，
+    所以过去 `page-meta` 的 `fields` 恒为空，必填和关联字段也就无从确认。
+
+    这里改成轮询：同一次录制里弹窗内容一变（按字段名集合做指纹）就补抓一行，
+    与已有行按「地址 + 指纹」去重。只读观察，不点击任何东西。
+    """
+    while not S.stop.is_set():
+        try:
+            await asyncio.sleep(3)
+        except Exception:
+            return
+        try:
+            meta = await page.evaluate(DOM_META_JS)
+        except Exception:
+            continue
+        if not isinstance(meta, dict):
+            continue
+        fields = meta.get("fields") or []
+        columns = meta.get("columns") or []
+        # 没有表单字段的页面交给 `_harvest`（列表页 / 首页），这里只补「弹窗形态」
+        if len(fields) < 2:
+            continue
+        url = page.url
+        sig = _norm_url(url) + "|" + "|".join(sorted(str((f or {}).get("name") or "") for f in fields))
+        if sig in S.meta_seen:
+            continue
+        S.meta_seen.add(sig)
+        seen: set[str] = set()
+        out_fields: list[dict[str, Any]] = []
+        for f in fields:
+            name = str((f or {}).get("name") or "").strip()
+            if not name or name.lower() in seen:
+                continue
+            seen.add(name.lower())
+            entry: dict[str, Any] = {
+                "name": name,
+                "label": str(f.get("label") or ""),
+                "source": str(f.get("source") or ""),
+            }
+            if (f or {}).get("required") is True:
+                entry["required"] = True
+            out_fields.append(entry)
+        S.append(
+            "page-meta.ndjson",
+            {
+                "url": url,
+                "ts": int(time.time() * 1000),
+                "title": str(meta.get("title") or ""),
+                "documentTitle": str(meta.get("documentTitle") or ""),
+                "breadcrumb": meta.get("breadcrumb") or [],
+                "columns": [],
+                "fields": out_fields,
+                "buttons": meta.get("buttons") or [],
+                "selects": meta.get("selects") or [],
+                "inputs": meta.get("inputs") or [],
+                "form": True,
+            },
+        )
+        S.counts["pageMeta"] += 1
 
 
 async def _auto_login(page: Any, login: dict[str, Any]) -> dict[str, Any]:
@@ -974,6 +1077,9 @@ async def _start_async(args: dict[str, Any]) -> dict[str, Any]:
                 + "。新增/修改/删除 这类按钮背后的接口要用户自己点一次才会被采集。"
             )
             asyncio.create_task(_crawl(page, seeds, max_pages, wait_login, actions, nav_selector))
+
+    # 弹窗表单的 DOM 证据（字段名 / 必填 / 下拉选项）：手动和自动都开着，只读不点击
+    asyncio.create_task(_watch_dialog_meta(page))
 
     return _ok(
         {

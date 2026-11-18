@@ -73,6 +73,15 @@ export interface BusinessClient {
   ): Promise<{ ok: boolean; version: string; title: string; hidden: boolean }>
   /** 读**整份契约源码**（正式文件原文，含外壳）。 */
   contractSourceGet(systemId: string): Promise<ContractSourceDto>
+  /** 当前部署形态：`saas` 才有云端审批；本地模式（`local` 等）直接放行、不建单。 */
+  deploymentMode(): Promise<string>
+  /** 关联字段（`company_id` 这种）的**实时选项**：契约 `x-refs` 指向哪个接口就查哪个，
+   *  每次打开表单都重查，所以新建的记录立刻能选到（不是录制快照）。 */
+  reflectRefOptions(viewId: string): Promise<{
+    options: Record<string, { value: string; label: string }[]>
+    sources: Record<string, string>
+    errors: Record<string, string>
+  }>
   /** 整体保存契约源码（校验不过不落盘；旧版本进 history/）。 */
   contractSourceSave(
     systemId: string,
@@ -129,6 +138,8 @@ const RPC = {
   reflectCall: 'dasep-business/business/reflectCall',
   contractSourceGet: 'dasep-business/business/contractSourceGet',
   contractSourceSave: 'dasep-business/business/contractSourceSave',
+  deployment: 'dasep-business/business/deployment',
+  reflectRefOptions: 'dasep-business/business/reflectRefOptions',
 } as const
 
 export function createRpcClient(): BusinessClient {
@@ -204,7 +215,8 @@ export function createRpcClient(): BusinessClient {
     reflectActions: async (viewId) => {
       const res = await createDshRpc().call<{ deployed?: boolean; viewId?: string; ops?: unknown[]; error?: string }>(
         RPC.reflectActions,
-        { args: { viewId } },
+        // 两种形状都带上：后端历史上有「读顶层」和「读 args」两版，谁也说不准此刻跑的是哪版。
+        { viewId, args: { viewId } },
       )
       const ops = (Array.isArray(res?.ops) ? res.ops : []).map((raw) => {
         const item = raw as Record<string, unknown>
@@ -229,15 +241,14 @@ export function createRpcClient(): BusinessClient {
       }
     },
     reflectCall: async (viewId, kind, args) => {
+      const inner = {
+        ...(args.id !== undefined ? { id: args.id } : {}),
+        ...(args.body !== undefined ? { body: args.body } : {}),
+      }
       const res = await createDshRpc().call<Record<string, unknown>>(RPC.reflectCall, {
-        args: {
-          viewId,
-          kind,
-          args: {
-            ...(args.id !== undefined ? { id: args.id } : {}),
-            ...(args.body !== undefined ? { body: args.body } : {}),
-          },
-        },
+        viewId,
+        kind,
+        args: inner,
       })
       return {
         ok: res?.ok === true,
@@ -280,6 +291,22 @@ export function createRpcClient(): BusinessClient {
         endpoints: typeof res?.endpoints === 'number' ? res.endpoints : 0,
         previous: String(res?.previous ?? ''),
         ...(res?.unchanged === true ? { unchanged: true as const } : {}),
+      }
+    },
+    deploymentMode: async () => {
+      const res = await createDshRpc().call<{ mode?: string }>(RPC.deployment, {})
+      return typeof res?.mode === 'string' ? res.mode : ''
+    },
+    reflectRefOptions: async (viewId) => {
+      const res = await createDshRpc().call<Record<string, unknown>>(RPC.reflectRefOptions, {
+        viewId,
+        args: { viewId },
+      })
+      const options = (res?.options ?? {}) as Record<string, { value: string; label: string }[]>
+      return {
+        options,
+        sources: (res?.sources ?? {}) as Record<string, string>,
+        errors: (res?.errors ?? {}) as Record<string, string>,
       }
     },
   }

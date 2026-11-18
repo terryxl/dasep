@@ -355,6 +355,8 @@ function LayoutEditor({
   const [columns, setColumns] = useState<ViewColumnDto[]>([])
   /** 这张表单的页面功能按钮（新增 / 修改 / 删除）——契约里没有就不出现在这里 */
   const [actions, setActions] = useState<ReflectActionDto[]>([])
+  /** 读按钮清单失败时的原文（读失败 ≠ 契约里没有，必须分开显示，别让用户误判） */
+  const [actionsError, setActionsError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   /** 表单显示名（改完立刻保存，不等「保存」按钮） */
@@ -362,6 +364,22 @@ function LayoutEditor({
   const [editingName, setEditingName] = useState(false)
   const dragFrom = useRef<number | null>(null)
   const dragOver = useRef<number | null>(null)
+
+  /**
+   * 目录（左树 / 全域数映）用的视图 id。
+   *
+   * 菜单这里的 `viewId` 来自 `viewLayoutList`，前缀是**系统 id**（`openapi:sys-…`），
+   * 而目录里的表单是 `openapi:oas-<实例>_…`——同一个表单两种写法。
+   * 后端 `reflectActions` 认的是目录那份，所以按「尾部 `api_…`」换成目录 id 再查按钮清单。
+   */
+  const reflectViewId = useMemo(() => {
+    const tail = tailOfView(viewId)
+    for (const system of reflectSystems()) {
+      const all = [...(system.views ?? []), ...system.modules.flatMap((m) => m.views)]
+      for (const view of all) if (tailOfView(view.viewId) === tail) return view.viewId
+    }
+    return viewId
+  }, [viewId])
 
   useEffect(() => {
     let alive = true
@@ -374,10 +392,14 @@ function LayoutEditor({
         if (res.title !== '') setName(res.title)
         // 页面功能按钮：契约里真有 create/update/delete 才出（读不到就空，不编）
         try {
-          const acts = await client.reflectActions(viewId)
-          if (alive) setActions(acts.ops)
-        } catch {
-          if (alive) setActions([])
+          const acts = await client.reflectActions(reflectViewId)
+          if (!alive) return
+          setActions(acts.ops)
+          setActionsError(acts.ops.length === 0 && acts.error !== undefined && acts.error !== '' ? acts.error : '')
+        } catch (e) {
+          if (!alive) return
+          setActions([])
+          setActionsError(String((e as Error)?.message ?? e))
         }
       } catch (e) {
         if (alive) setError(String((e as Error)?.message ?? e))
@@ -386,7 +408,7 @@ function LayoutEditor({
     return () => {
       alive = false
     }
-  }, [viewId])
+  }, [viewId, reflectViewId])
 
   const rest = useMemo(() => {
     const taken = new Set(columns.map((c) => c.field))
@@ -512,10 +534,13 @@ function LayoutEditor({
 
       {error !== '' && <div className={styles.error}>{error}</div>}
 
-      <div className={styles.panes}>
-        <div className={styles.pane}>
-          <div className={styles.paneHead}>列表显示的列（{columns.length}）</div>
-          <div className={styles.rows}>
+      {/* 一整条列表：先列已经显示的列，没用到的字段直接跟在后面，不分块、不隔断 */}
+      <div className={styles.flow}>
+        <div className={styles.flowHead}>
+          <span>列表显示的列（{columns.length}）</span>
+          <span className={styles.flowHeadSub}>接口里还有的字段（{rest.length}）</span>
+        </div>
+        <div className={styles.rows}>
             {columns.map((column, index) => (
               <div
                 key={column.field}
@@ -549,11 +574,8 @@ function LayoutEditor({
                   ⋮⋮
                 </span>
                 <span className={styles.order}>{index + 1}</span>
-                {/* 字段名与显示名合成一列：左边灰字字段名，右边可改的显示名 */}
-                <span className={styles.fieldCell}>
-                  <span className={styles.field} title={column.field}>
-                    {column.field}
-                  </span>
+                {/* 一列：同一格子里改「显示名」，字段名退成格子右侧的小灰字（不再单独占一列） */}
+                <span className={styles.fieldBox}>
                   <input
                     className={styles.labelInput}
                     value={column.label}
@@ -563,6 +585,9 @@ function LayoutEditor({
                       setColumns((prev) => prev.map((c, i) => (i === index ? { ...c, label } : c)))
                     }}
                   />
+                  <span className={styles.fieldTag} title={column.field}>
+                    {column.field}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -576,48 +601,49 @@ function LayoutEditor({
               </div>
             ))}
             {columns.length === 0 && <div className={styles.hint}>还没读到列（保存按钮此时不可用）。</div>}
-          </div>
-        </div>
-
-        <div className={styles.pane}>
-          <div className={styles.paneHead}>接口里还有的字段（{rest.length}）</div>
-          <div className={styles.rows}>
-            {rest.length === 0 && <div className={styles.hint}>接口返回的字段都已经在列表里了。</div>}
             {rest.map((item) => (
-              <div className={styles.rowAdd} key={item.field}>
-                {/* 字段名与中文名合成一列：中文名跟字段名一样就不重复写 */}
-                <span className={styles.field} title={`${item.field} ${item.label}`}>
-                  {item.field}
-                  {item.label !== '' && item.label !== item.field ? `（${item.label}）` : ''}
+              <div className={`${styles.row} ${styles.rowRest}`} key={item.field}>
+                <span className={styles.gripOff} />
+                <span className={styles.order}>—</span>
+                {/* 一列：字段名与中文名在同一个格子内，右侧是「加为列」 */}
+                <span className={styles.fieldBox}>
+                  <span className={styles.fieldText} title={`${item.field} ${item.label}`}>
+                    {item.field}
+                    {item.label !== '' && item.label !== item.field ? `（${item.label}）` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.addBtn}
+                    onClick={() => setColumns((prev) => (prev.some((c) => c.field === item.field) ? prev : [...prev, item]))}
+                  >
+                    加为列
+                  </button>
                 </span>
-                <button
-                  type="button"
-                  className={styles.addBtn}
-                  onClick={() => setColumns((prev) => (prev.some((c) => c.field === item.field) ? prev : [...prev, item]))}
-                >
-                  加为列
-                </button>
               </div>
             ))}
+            {rest.length === 0 && <div className={styles.hint}>接口返回的字段都已经在列表里了。</div>}
           </div>
-        </div>
 
-        {/* 页面功能按钮：默认全显示；点 ✕ 收起来（全域数映列表上就不再出这个按钮） */}
-        <div className={styles.pane}>
-          <div className={styles.paneHead}>页面功能按钮（{actions.length}）</div>
+          {/* 页面功能按钮：同一条列表的下一段，不单独成块；点 ✕ 收起来（全域数映列表上就不再出这个按钮） */}
+          <div className={styles.flowHead}>页面功能按钮（{actions.length}）</div>
           <div className={styles.rows}>
             {actions.length === 0 && (
-              <div className={styles.hint}>这份契约里没有新增 / 修改 / 删除接口（要补的话：重录一遍并手动点一次对应按钮）。</div>
+              <div className={styles.hint}>
+                {actionsError !== ''
+                  ? `读按钮清单失败：${actionsError}`
+                  : '这份契约里没有新增 / 修改 / 删除接口（要补的话：重录一遍并手动点一次对应按钮）。'}
+              </div>
             )}
             {actions.map((op) => (
-              <div className={styles.rowAdd} key={op.kind}>
+              <div className={`${styles.row} ${styles.rowRest}`} key={op.kind}>
+                <span className={styles.gripOff} />
                 <span className={styles.opKind}>{op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'}</span>
-                <span className={styles.field} title={`${op.method} ${op.path}`}>
+                <span className={styles.fieldGrow} title={`${op.method} ${op.path}`}>
                   {op.method} {op.path}
                 </span>
                 <button
                   type="button"
-                  className={op.hidden ? styles.visToggleOn : styles.visToggleOff}
+                  className={op.hidden ? styles.iconBtn : styles.iconBtnDanger}
                   disabled={busy}
                   title={op.hidden ? '显示：让这个按钮重新出现在列表上' : '隐藏：列表上不再出现这个按钮（随时可恢复）'}
                   onClick={() => void toggleAction(op)}
@@ -627,8 +653,8 @@ function LayoutEditor({
               </div>
             ))}
           </div>
-        </div>
       </div>
     </div>
   )
 }
+
