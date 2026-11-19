@@ -120,6 +120,71 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         return toSessionRow(row)
     }
 
+    /**
+     * 记录一条「本轮异常收尾原因」——落 `dasep_session_meta.extra.abortReasons`。
+     *
+     * 为什么放库里而不是 localStorage：前端有三个 origin（1420 dev / 18818 DSH / Tauri 壳），
+     * localStorage 各存一份、互不可见，网页版看不到桌面版记的原因（2026-11-18 用户实报
+     * 「桌面正常、网页不显示」）。放会话元数据后桌面 / 网页 / 刷新 / 换机一致。
+     *
+     * 结构：`{ abortReasons: [{ turnSeq?: number, atMs: number, reason: string }] }`
+     *  - 同 turnSeq 或 10s 内视为同一次停止（首帧超时 + 看门狗可能都写），只留最新一条；
+     *  - 上限 20 条，超出丢最旧的（只服务最近若干轮展示）。
+     */
+    async function recordAbortReason(
+        sessionId: string,
+        entry: { reason: string; turnSeq?: number; atMs: number },
+    ): Promise<SessionMetaRow> {
+        const prev = await read(sessionId)
+        let extra: Record<string, unknown> = {}
+        if (prev?.extra) {
+            try {
+                const parsed: unknown = JSON.parse(prev.extra)
+                if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                    extra = parsed as Record<string, unknown>
+                }
+            } catch {
+                extra = {}
+            }
+        }
+        const raw = Array.isArray(extra.abortReasons) ? (extra.abortReasons as unknown[]) : []
+        const kept = raw.filter((x): x is { atMs: number; reason: string; turnSeq?: number } => {
+            if (typeof x !== 'object' || x === null) return false
+            const r = x as { atMs?: unknown; reason?: unknown }
+            return typeof r.atMs === 'number' && typeof r.reason === 'string' && r.reason !== ''
+        })
+        const next = [
+            entry,
+            ...kept.filter((e) => {
+                // 同一次停止的判据：两边都有 turnSeq → 只看 turnSeq 是否相同（首帧超时与看门狗
+                // 会先后各写一次同一轮）；有一边缺 turnSeq（早期数据 / 事件流断掉）才退回
+                // 10s 时间窗。绝不把「不同轮但恰好相邻两秒」的两条合并掉 —— 那会丢真实记录。
+                if (entry.turnSeq !== undefined && e.turnSeq !== undefined) {
+                    return entry.turnSeq !== e.turnSeq
+                }
+                return Math.abs(e.atMs - entry.atMs) > 10_000
+            }),
+        ].slice(0, 20)
+        const json = JSON.stringify({ ...extra, abortReasons: next })
+        if (prev !== undefined) {
+            await db.exec(
+                `UPDATE dasep_session_meta
+                    SET extra = ?, version = version + 1, updated_at = strftime('%s','now')*1000
+                  WHERE session_id = ?`,
+                [json, sessionId],
+            )
+        } else {
+            await db.exec(
+                `INSERT INTO dasep_session_meta
+                   (session_id, extra, version, created_at, updated_at)
+                 VALUES (?, ?, 0, strftime('%s','now')*1000, strftime('%s','now')*1000)`,
+                [sessionId, json],
+            )
+        }
+        const row = (await db.query<RawSessionRow>(SESSION_SELECT, [sessionId]))[0]
+        return toSessionRow(row)
+    }
+
     return {
         get: (sessionId) => read(sessionId),
         setTitle: (sessionId, userTitle) => upsert(sessionId, { user_title: userTitle }),
@@ -128,6 +193,7 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         setWorkspace: (sessionId, workspace) => upsert(sessionId, { workspace }),
         setPermission: (sessionId, permission) => upsert(sessionId, { permission }),
         setModel: (sessionId, model) => upsert(sessionId, { model }),
+        recordAbortReason: (sessionId, entry) => recordAbortReason(sessionId, entry),
         list: async (opts) => {
             if (opts?.pinnedOnly) {
                 const rows = await db.query<RawSessionRow>(

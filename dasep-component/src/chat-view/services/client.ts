@@ -787,6 +787,15 @@ export interface DasepClient {
   /** 对话级「模型」（ModelSelection JSON 字符串；null=清除→走默认）。只影响本会话。 */
   setSessionModel(sessionId: string, model: string | null): Promise<SessionMetaRow>
   /**
+   * 记录一条「本轮异常收尾原因」（30s 首帧超时 / 静默看门狗 / turn 报错 / 用户手动停止）。
+   * 落 `dasep_session_meta.extra.abortReasons` —— 跨 origin（1420 dev / 18818 DSH / Tauri 壳）、
+   * 刷新、换机都一致，不再依赖 localStorage。
+   */
+  recordAbortReason(
+    sessionId: string,
+    entry: { reason: string; turnSeq?: number; atMs: number },
+  ): Promise<SessionMetaRow>
+  /**
    * 声明「本轮是否引用了全域数映表单」——只写 DSH 进程内镜像（不落库）。
    *
    * 业务表四工具与 `dasep:business-forms` 提示段共用这个开关：`active=false` 时
@@ -1295,6 +1304,10 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       ),
     listSessionMeta: (opts?: { pinnedOnly?: boolean }) =>
       caller.call<SessionMetaRow[]>(`${DASEP_META_CHANNEL}/sessionMeta/list`, { args: { pinnedOnly: !!opts?.pinnedOnly } }),
+    recordAbortReason: (sessionId: string, entry: { reason: string; turnSeq?: number; atMs: number }) =>
+      caller.call<SessionMetaRow>(`${DASEP_META_CHANNEL}/sessionMeta/recordAbortReason`, {
+        args: { sessionId, ...entry },
+      }),
     getMessageMeta: (sessionId: string, messageId: string) =>
       caller.call<MessageMetaRow | undefined>(`${DASEP_META_CHANNEL}/messageMeta/get`, { args: { sessionId, messageId } }),
     listMessageMetaBySession: (sessionId: string) =>

@@ -21,7 +21,7 @@ import { type DshFollowFrame, type DshJsonValue, type DshPromptContentPart, getD
 import { createRpcClient, type RpcClient } from "../../services/client.ts";
 import { forkSessionWithTitle } from "../../services/forkSession.ts";
 import { autoTitleFromFirstQuestion } from "../../store/sessionTitleAuto";
-import { MANUAL_STOP_REASON, rememberAbortReason } from "../../store/abortReasonStore";
+import { MANUAL_STOP_REASON } from "../../store/abortReasonStore";
 import { errorFields } from "../../services/log.ts"
 import { refreshSessionList } from "../../store/sessionListStore";
 import { describeModelError, friendlyModelError } from "../../services/modelProfile";
@@ -49,6 +49,34 @@ import { hasFormReference } from "../../lib/formRefDetect";
 
 const log = getDefaultLogger("dasep-ui.chat-session");
 const client: RpcClient = createRpcClient();
+
+/**
+ * 把「本轮为什么中断」写进会话元数据（`sessionMeta/recordAbortReason`）。
+ *
+ * 2026-11-18 起**不再用 localStorage**：那是按 origin 隔离的（1420 dev / 18818 DSH /
+ * Tauri 壳各一份），网页版读不到桌面版记的原因，用户实报「桌面正常、网页只有『回复中断』」。
+ * 落 `dasep_session_meta.extra.abortReasons` 后随会话数据走，跨端 / 刷新 / 换机一致。
+ *
+ * 只写**实际观测到的事实**（超时、看门狗、turn/end 报错原文、用户点了停止）；
+ * 写失败只记 warn，不影响主链路 —— 展示层拿不到原因时保持中性「回复中断」，不补推测。
+ */
+function persistAbortReason(sessionId: string | null, reason: string, turnSeq?: number | null): void {
+  if (!sessionId || reason === "") return;
+  const atMs = Date.now();
+  void client
+    .recordAbortReason(sessionId, {
+      reason,
+      atMs,
+      ...(typeof turnSeq === "number" && Number.isFinite(turnSeq) ? { turnSeq } : {}),
+    })
+    .catch((e: unknown) => {
+      log.warn("中断原因落库失败", {
+        op: "abort-reason-record",
+        where: "useChatSession.ts#persistAbortReason",
+        fields: errorFields(e, { sessionId }),
+      });
+    });
+}
 
 /**
  * 把「本轮消息是否引用了全域数映表单」下发到 DSH 进程内镜像（`sessionMeta/setFormRef`）。
@@ -1253,7 +1281,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // 2026-11-18：错误原因同样落盘留痕。DSH 的 turn/end error 只在本次事件里带原因，
           // 刷新 / 切会话回来后投影里往往拿不到（限流轮的 `turnError` 更是 null）→
           // 气泡上又变成一句没有原因的「回复中断」。与自动停止共用同一份本地留痕。
-          rememberAbortReason(activeIdRef.current, friendly, Date.now(), currentTurnSeqRef.current);
+          persistAbortReason(activeIdRef.current, friendly, currentTurnSeqRef.current);
           log.error("模型回合报错结束", {
             op: "turn-error",
             where: "useChatSession.ts#applyEvent",
@@ -1271,7 +1299,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           setErrorKind("max-tokens");
           setRetryableText(lastUserTextRef.current);
           // 同上：截断原因也要在刷新后仍可见。
-          rememberAbortReason(activeIdRef.current, friendly, Date.now(), currentTurnSeqRef.current);
+          persistAbortReason(activeIdRef.current, friendly, currentTurnSeqRef.current);
           log.warn("模型输出达到 max-tokens 上限", {
             op: "turn-max-tokens",
             where: "useChatSession.ts#applyEvent",
@@ -1845,6 +1873,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
    */
   const checkIdle = useCallback(async () => {
     if (!workingRef.current) return;
+    // 2026-11-18 实报：429 退避重试期间**链路本来就没有任何帧**（本轮静默 94s），
+    // 看门狗按 90s 判「卡死」→ cancel 掉正在重试的回合 → 用户看到「回复中断」，
+    // 而模型下一步要发出的问询卡片（继续/停止）根本没机会出现。
+    // 重试是明确的"还在跑"状态，不属于卡死：跳过本轮判定并刷新计时。
+    if (retryingRef.current !== null) {
+      touchActivity();
+      return;
+    }
     const silentMs = Date.now() - lastActivityAtRef.current;
     // 三档阈值：DSH 工具在跑（15min）> provider 自带工具在跑（5min）> 纯静默（90s）。
     const providerTool = providerToolAtRef.current > 0;
@@ -1932,7 +1968,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setAbortReason(abortMsg);
     // 落盘留痕：刷新 / 切会话回来仍能看到原因（DSH 侧只记 aborted，投影里没有 endMessage）。
     // 带 turnSeq：渲染时按轮精确取回，不按时间猜。
-    rememberAbortReason(sid, abortMsg, Date.now(), currentTurnSeqRef.current);
+    persistAbortReason(sid, abortMsg, currentTurnSeqRef.current);
     setRetryableText(lastUserTextRef.current);
     touchActivity();
   }, [clearPending, touchActivity]);
@@ -2553,33 +2589,57 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 挂起「等待模型首次回复」的超时兜底：超时未收到任何 assistant 帧/事件 → 通用提示，
         // 避免模型配置异常 / 断网 / key 无效时界面静默无反应。这是「可重试」类错误：
         // 界面据此提供「重试本消息」入口（见返回的 lastUserText / retryLastMessage）。
-        const timer = setTimeout(() => {
-          if (pendingRef.current?.requestId !== requestId) return;
-          pendingRef.current.fired = true;
-          log.warn("等待模型回复超时（可能模型配置异常或网络不可用）", {
-            op: "timeout",
-            where: "useChatSession.ts#submit",
-            fields: { sessionId: sid, requestId },
-          });
-          // 立即停止模型调用链路：主动 cancel 后端运行，避免模型在后台空转。
-          void client.cancel({ sessionId: sid }).catch((e: unknown) => {
-            log.warn("超时取消运行失败", { op: "cancel", where: "useChatSession.ts#submit-timeout", fields: errorFields(e, { sessionId: sid }) });
-          });
-          // 文案要能解释「为什么没回复」：30 秒连一个字都没有，多半是模型通道限流/过载
-          // （例：豆包 429 code 1305「该模型当前访问量过大」）或网络中断，而非本地配置写错。
-          setError("模型未响应（30 秒内没有任何输出）：模型通道可能限流/过载或网络中断，可切换模型后点「重试本消息」");
-          setErrorKind("error");
-          const abortMsg = "30 秒内没有任何模型输出，客户端已自动停止本轮。模型侧未返回具体原因";
-          setAbortReason(abortMsg);
-          rememberAbortReason(sid, abortMsg, Date.now(), currentTurnSeqRef.current);
-          // 关键：超时即「后端未在 30s 内收敛」，若只设错误而不清 working，
-          // ExecutionBlock 会永久停在「思考执行」扫描态（active 持续为真），
-          // Composer 也卡在停止按钮、无法发送/重试。主动清零执行态，让卡片折叠、恢复可交互。
-          setWorking(false);
-          setStopped(false);
-          setHardStopped(false);
-          // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
-        }, MODEL_RESPONSE_TIMEOUT_MS);
+        // 2026-11-18 用户实报：模型在 429 自动重试期间本来就长时间无输出，30s 首回复超时
+        // 会直接把**正在重试的回合**掐掉（界面显示「回复中断：30 秒内没有任何模型输出」，
+        // 而真相是限流重试中）。重试是明确的「还在跑」状态 → 顺延一个窗口，不计超时。
+        const armFirstFrameTimeout = (): ReturnType<typeof setTimeout> => {
+          const t = setTimeout(function onTimeout() {
+            if (pendingRef.current?.requestId !== requestId) return;
+            if (retryingRef.current !== null) {
+              log.info("模型正在自动重试，顺延「等待首回复」超时窗口", {
+                op: "timeout-defer",
+                where: "useChatSession.ts#submit",
+                fields: {
+                  sessionId: sid,
+                  requestId,
+                  attempt: retryingRef.current.attempt,
+                  max: retryingRef.current.max,
+                  code: retryingRef.current.code,
+                },
+              });
+              touchActivity();
+              // 重新挂：句柄写回 pendingRef，保证 clearPending 仍能取消最新那个定时器。
+              const next = armFirstFrameTimeout();
+              if (pendingRef.current?.requestId === requestId) pendingRef.current.timer = next;
+              return;
+            }
+            pendingRef.current!.fired = true;
+            log.warn("等待模型回复超时（可能模型配置异常或网络不可用）", {
+              op: "timeout",
+              where: "useChatSession.ts#submit",
+              fields: { sessionId: sid, requestId },
+            });
+            // 立即停止模型调用链路：主动 cancel 后端运行，避免模型在后台空转。
+            void client.cancel({ sessionId: sid }).catch((e: unknown) => {
+              log.warn("超时取消运行失败", { op: "cancel", where: "useChatSession.ts#submit-timeout", fields: errorFields(e, { sessionId: sid }) });
+            });
+            // 只陈述观测到的事实：30 秒内一个输出都没有；原因未从模型侧取得，不做推测。
+            setError("模型未响应（30 秒内没有任何输出）。可切换模型后点「重试本消息」");
+            setErrorKind("error");
+            const abortMsg = "30 秒内没有任何模型输出，客户端已自动停止本轮。模型侧未返回具体原因";
+            setAbortReason(abortMsg);
+            persistAbortReason(sid, abortMsg, currentTurnSeqRef.current);
+            // 关键：超时即「后端未在 30s 内收敛」，若只设错误而不清 working，
+            // ExecutionBlock 会永久停在「思考执行」扫描态（active 持续为真），
+            // Composer 也卡在停止按钮、无法发送/重试。主动清零执行态，让卡片折叠、恢复可交互。
+            setWorking(false);
+            setStopped(false);
+            setHardStopped(false);
+            // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
+          }, MODEL_RESPONSE_TIMEOUT_MS);
+          return t;
+        };
+        const timer = armFirstFrameTimeout();
         pendingRef.current = { requestId, timer, fired: false };
         return true;
       } catch (e) {
@@ -2623,7 +2683,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     // 2026-11-18 用户定版：手动停止也要在历史里留下一句**事实陈述**——
     // 「你手动停止了本轮对话」。它只记录"谁做的、做了什么"（本地点击行为，不经猜测），
     // 不解释成"模型有问题"；按 turnSeq 落盘，刷新 / 切会话回来仍在。
-    rememberAbortReason(sid, MANUAL_STOP_REASON, Date.now(), currentTurnSeqRef.current);
+    persistAbortReason(sid, MANUAL_STOP_REASON, currentTurnSeqRef.current);
     // 乐观清零执行态：即便后端卡死、永远不回 turn/end，点击「停止」也能立即解冻
     // （折叠执行块、Composer 恢复可发送），不必傻等 30s 超时兜底。
     setWorking(false);

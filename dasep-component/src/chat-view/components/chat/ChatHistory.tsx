@@ -35,7 +35,7 @@ import { useProcessDisplayMode, type ProcessDisplayMode } from "../../store/thin
 import { useModelDisplayName } from "../../hooks/useModelCatalog";
 // 外部引用卡「回到数据源头」：只要从 `<quote data>` 里能解出定位码就把卡片做成可点的
 import { getSessionListSnapshot, subscribeSessionList } from "../../store/sessionListStore";
-import { findAbortReasonForTurn, listAbortReasons, MANUAL_STOP_REASON } from "../../store/abortReasonStore";
+import { findAbortReasonForTurn, parseAbortReasons, type AbortReasonEntry, MANUAL_STOP_REASON } from "../../store/abortReasonStore";
 import type { MessageSelection, SelectionMode } from "./message-selection/useMessageSelection";
 import MessageSelectCheckbox from "./message-selection/MessageSelectCheckbox";
 import ExecutionBlock from "./turn/ExecutionBlock";
@@ -550,14 +550,54 @@ export default function ChatHistory({
   /** 末轮 key：`abortReason`（客户端自动停止原因）只允许挂在最后一轮。
    *  历史轮的 aborted 都是「用户手动停止」，不能被当前这一次超时原因污染。 */
   const lastViewTurnId = viewTurns.length > 0 ? turnIdOf(viewTurns[viewTurns.length - 1]!) : "";
-  /** 「客户端自动停止」原因的本地留痕（store/abortReasonStore）。
-   *  内存态 `abortReason` 只覆盖本次挂载期间的那一次；刷新 / 切会话回来靠这份留痕还原，
-   *  否则用户只能看到一条没有原因的「回复中断」（2026-11-15 实报「没保存下来」）。 */
-  const abortReasonEntries = useMemo(
-    () => listAbortReasons(sessionId),
-    // 会话切换 / 轮次推进 / 新原因写入时重读（写入都发生在这两种时机之后）。
-    [sessionId, turns.length, abortReason],
-  );
+  /** 「本轮为什么中断」的记录 —— 来源是**会话元数据**（`dasep_session_meta.extra.abortReasons`），
+   *  不是 localStorage：localStorage 按 origin 隔离（1420 dev / 18818 / Tauri 壳各一份），
+   *  网页版读不到桌面版记的原因（2026-11-18 用户实报「桌面正常、网页只有『回复中断』」）。
+   *  内存态 `abortReason` 仍优先给末轮用（刚发生、还没落库回来时也能立刻显示）。 */
+  const [abortReasonEntries, setAbortReasonEntries] = useState<readonly AbortReasonEntry[]>([]);
+  useEffect(() => {
+    if (!sessionId) {
+      setAbortReasonEntries([]);
+      return;
+    }
+    let alive = true;
+    // 落库发生在每轮异常收尾时；这里按「会话切换 / 轮次推进 / 新原因出现」重读一次即可。
+    metaRpc
+      .listSessionMeta()
+      .then((rows) => {
+        if (!alive) return;
+        const row = rows.find((r) => r.session_id === sessionId);
+        const entries = parseAbortReasons(row?.extra ?? null);
+        setAbortReasonEntries(entries);
+        log.info("读取中断原因记录（会话元数据）", {
+          op: "abort-reason-read",
+          where: "ChatHistory.tsx#abortReasonEntries",
+          fields: {
+            sessionId,
+            count: entries.length,
+            entries: entries.map((e) => ({
+              atMs: e.atMs,
+              at: new Date(e.atMs).toISOString(),
+              turnSeq: e.turnSeq ?? null,
+            })),
+          },
+        });
+      })
+      .catch((err: unknown) => {
+        if (!alive) return;
+        log.warn("读取中断原因记录失败", {
+          op: "abort-reason-read",
+          where: "ChatHistory.tsx#abortReasonEntries",
+          fields: errorFields(err, { sessionId }),
+        });
+        setAbortReasonEntries([]);
+      });
+    return () => {
+      alive = false;
+    };
+    // abortReason 变化 = 刚有一轮被客户端停下（落库后需要重读才能看到同轮之外的历史轮）。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, turns.length, abortReason]);
   // AI 气泡可见性（2026-11-05 灰空泡修复）：失败尝试的流式条目为防闪烁不再立即清除
   // （见 useChatSession#applyStreamFrame end 分支），可能只有 reasoning 甚至全空 ——
   // 正文为空且无附件的 aiMsg 不渲染气泡（否则是一块灰色空泡，用户实报），让位给
@@ -667,15 +707,22 @@ export default function ChatHistory({
       (id === lastViewTurnId ? abortReason ?? null : null) ??
       // 2026-11-18 用户硬要求：**只在确实异常收尾、且原因真的存过**的轮上显示原因。
       // 判据一：轮状态 ∈ {error, interrupted, aborted}（正常 completed 不取留痕任何内容）；
+      //   投影缺失（turnPt === undefined，早期消息 / 重连后投影未覆盖）同样视为"可能是异常轮"，
+      //   但此时**只认按 userSeq 精确命中的留痕**——命中不了就是 null，不靠时间猜。
       // 判据二：按该轮 userSeq 精确命中留痕；旧留痕（无 turnSeq）才退回 60s 时间匹配。
       // 都没有 → null，界面保持中性「回复中断」，绝不用推测补位。
-      ((turnPt?.status === "error" ||
-        turnPt?.status === "interrupted" ||
-        turnPt?.status === "aborted")
+      (turnPt === undefined ||
+      turnPt.status === "error" ||
+      turnPt.status === "interrupted" ||
+      turnPt.status === "aborted"
         ? findAbortReasonForTurn(
             abortReasonEntries,
             turn.userMsg?.seq ?? null,
-            turnPt?.endAt ?? turn.aiMsg?.at?.getTime() ?? null,
+            // 时间基准：投影轮结束时间 → AI 消息落库时间 → **提问气泡自身时间**。
+            // 最后一个兜底是 2026-11-18 补的：本轮若连 assistant 条目都没产生（30s 首回复超时
+            // 那种，aiMsg 为 undefined），前两项都取不到 → 时间匹配永远失败，原因丢失，
+            // 只剩「回复中断」。提问气泡 at 就是本轮起点，异常收尾距它必然在此前的窗口内。
+            turnPt?.endAt ?? turn.aiMsg?.at?.getTime() ?? turn.userMsg?.at?.getTime() ?? null,
           )
         : null);
     const turnCompactions = compactionsByTurn.map.get(id);

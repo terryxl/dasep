@@ -664,6 +664,26 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                 return row
             }
             /**
+             * 「本轮异常收尾原因」——落 `dasep_session_meta.extra.abortReasons`。
+             *
+             * 为什么落库：localStorage 在 1420 dev / 18818 DSH / Tauri 壳是三个 origin，
+             * 各存一份，网页版看不到桌面版记的停止原因（2026-11-18 用户实报）。落会话元数据
+             * 后桌面 / 网页 / 刷新 / 换机一致，也不需要按时间窗口去猜是哪一轮。
+             */
+            case 'recordAbortReason': {
+                const sessionId = argString(args, 'sessionId')
+                const reason = argString(args, 'reason')
+                const atMs = typeof args.atMs === 'number' && Number.isFinite(args.atMs) ? args.atMs : Date.now()
+                const turnSeq = typeof args.turnSeq === 'number' && Number.isFinite(args.turnSeq) ? args.turnSeq : undefined
+                const row = await s.recordAbortReason(sessionId, { reason, atMs, ...(turnSeq !== undefined ? { turnSeq } : {}) })
+                log().info('中断原因已落库', {
+                    ...WHERE,
+                    fn: 'sessionMeta/recordAbortReason',
+                    fields: { sessionId, turnSeq: turnSeq ?? null, reason },
+                })
+                return row
+            }
+            /**
              * 「本轮是否引用了全域数映表单」——**只写进程内镜像、不落库**。
              *
              * 这是**每轮**的状态（不是会话持久属性）：前端在 `submit` 里按本轮真正要发的

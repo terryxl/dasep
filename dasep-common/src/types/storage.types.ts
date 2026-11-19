@@ -153,6 +153,14 @@ export interface ISessionMetaStore {
     setPermission(sessionId: string, permission: string | null): Promise<SessionMetaRow>
     /** 设置对话级「模型」（ModelSelection JSON 字符串；null=清除→走默认）；upsert */
     setModel(sessionId: string, model: string | null): Promise<SessionMetaRow>
+    /**
+     * 记录一条「本轮异常收尾原因」（30s 首帧超时 / 静默看门狗 / turn 报错 / 手动停止），
+     * 落 `extra.abortReasons`，跨端（网页版 / 桌面版）、刷新、换机一致；同轮或 10s 内只留最新。
+     */
+    recordAbortReason(
+        sessionId: string,
+        entry: { reason: string; turnSeq?: number; atMs: number },
+    ): Promise<SessionMetaRow>
     /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
     list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
     /** 删除该会话的元数据行（会话被真删除时同步清理；删除不存在的行为空，幂等） */
