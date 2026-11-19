@@ -39,9 +39,19 @@ export const COMPACTION_DEFAULTS = Object.freeze({
   thresholdRatio: 0.8,
   retainRatio: 0.16,
   headroomTokens: 2048,
+  /** 2026-11-19：16384 → 4096。摘要请求 = 历史 + maxTokens，必须装进模型 contextWindow
+   *  （intern-s2 只有 32768）；16384 下 27k 历史会越过窗口被 max-tokens 截断，DSH fail-closed
+   *  （会话日志：summarization truncated at the token cap）。 */
   maxTokens: 4096,
   /** 0 = 不用绝对值，交给 retainRatio（避免和比例开关互斥）。 */
   retainTokens: 0,
+  /**
+   * 摘要专用模型（与会话模型解耦）。2026-11-19：会话默认 intern-s2(32K) 做摘要会
+   * 一直吐到撞 token cap；200K 的 GLM-4.7-Flash 专门做摘要，会话模型不变。
+   * vendor config.ts 校验二者必须同时为空或同时非空，故成对给出。
+   */
+  summarizationProvider: 'zhipu',
+  summarizationModel: 'GLM-4.7-Flash',
 })
 
 /** 这三条 id 归 dev-all 托管：readUnmanagedRows 必须跳过旧 patch 残留，否则会盖回旧值。 */
@@ -87,6 +97,10 @@ export function readCompactionSettings(cfgText) {
     headroomTokens: Math.round(clamp(sw.headroomTokens, COMPACTION_DEFAULTS.headroomTokens, 0, 16384)),
     maxTokens: Math.round(clamp(sw.maxTokens, COMPACTION_DEFAULTS.maxTokens, 512, 32768)),
     retainTokens: Math.round(clamp(sw.retainTokens, COMPACTION_DEFAULTS.retainTokens, 0, 16384)),
+    summarizationProvider: typeof sw.summarizationProvider === 'string' && sw.summarizationProvider.length > 0
+      ? sw.summarizationProvider : COMPACTION_DEFAULTS.summarizationProvider,
+    summarizationModel: typeof sw.summarizationModel === 'string' && sw.summarizationModel.length > 0
+      ? sw.summarizationModel : COMPACTION_DEFAULTS.summarizationModel,
   }
 }
 
@@ -114,6 +128,8 @@ export function buildCompactionOverrideRows(settings = COMPACTION_DEFAULTS) {
     `    headroomTokens: ${s.headroomTokens}`,
     `    maxTokens: ${s.maxTokens}`,
     retention,
+    `    summarizationProvider: ${s.summarizationProvider}`,
+    `    summarizationModel: ${s.summarizationModel}`,
     '- id: command-compact',
     '  disabled: false',
     '- id: tool-result-pruner',

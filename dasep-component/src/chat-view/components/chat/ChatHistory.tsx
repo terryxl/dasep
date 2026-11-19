@@ -1568,7 +1568,12 @@ const MessageRow = memo(function MessageRow({
     // 流式中间输出：作为「模型回复」行插在思考行之后，由 ExecutionBody 的 live 逐字展开。
     // 定稿瞬间持久 assistant-step 可能已进 pt、而 stream:* 条目还没删 —— 与最后一条
     // 已落库 reply 行同文则不叠加，避免那一帧出现双份。
-    if (liveReplyText !== "" && !hasRunningTool && liveReplyText !== lastReply) {
+    // ⚠️ 必须用 trim() 判空：intern-s2 等 reasoning 模型在正文真正吐出前，会先吐一个
+    // 只含空白的 text 块（`\n\n`）占位（真源 session-a40e89db seq92/105，text 块仅 `\n\n`，
+    // 正文在 reasoning 里）。`liveReplyText !== ""` 会把这个空白块当有效正文注入，过程区
+    // 于是渲染出一条空的「模型回复」行（用户 2026-11-19 实报「回复的时候什么都不显示」）。
+    // trim 后为空 → 不注入，等真正正文帧到达再出行，与思考块的展开样式一致。
+    if (liveReplyText.trim() !== "" && !hasRunningTool && liveReplyText !== lastReply) {
       extraMembers.push({
         kind: "reply",
         node: {

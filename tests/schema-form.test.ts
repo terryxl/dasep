@@ -533,6 +533,78 @@ describe('compose：ResourceSpec + ViewConfig → ResolvedView', () => {
         assert.ok(view.detail, '配了 detail 就应有详情视图')
         assert.equal(view.list?.selectable, false)
     })
+
+    /**
+     * ★ 回归：新建 / 编辑字段集必须分开。
+     * 现场问题（2026-11-19）：公司资源的「新建」弹窗把编辑才该有的 7 个字段
+     * （company_name、company_description、create_user、create_time、modify_user、modify_time、id）
+     * 全画了出来，且全部带必填星号。根因是 `form.order` 只排序不裁剪，
+     * 而契约里 `/add` 与 `/update` 收的字段本来就是两套。
+     */
+    it('新建 / 编辑各按自己的字段集渲染（order 只排序，白名单才裁剪）', () => {
+        const company: ResourceSpec = {
+            id: 'api/archive/company',
+            title: '公司A',
+            fields: [
+                field('id'),
+                field('company_name', { required: true }),
+                field('company_description', { required: true }),
+                field('create_user'),
+                field('create_time'),
+                field('modify_user'),
+                field('modify_time'),
+            ],
+            ops: {
+                create: { target: { kind: 'http', method: 'POST', path: '/api/archive/company/add' } },
+                update: { target: { kind: 'http', method: 'POST', path: '/api/archive/company/update' } },
+                list: { target: { kind: 'http', method: 'GET', path: '/api/archive/company/getlist' } },
+            },
+            source: { kind: 'manual', ref: 'test' },
+        }
+
+        // 只有 order（旧口径）：7 个字段照旧全出来 —— 这正是 bug 的样子
+        const legacyView = compose(company, { resourceId: company.id, form: { order: ['company_name', 'company_description'] } })
+        assert.equal(legacyView.form?.groups[0].fields.length, 7, 'order 不裁剪，字段全集仍在')
+
+        const view = compose(company, {
+            resourceId: company.id,
+            form: {
+                order: ['company_name', 'company_description'],
+                createFields: ['company_name', 'company_description'],
+                editFields: ['id', 'company_name', 'company_description', 'create_user', 'create_time', 'modify_user', 'modify_time'],
+            },
+        })
+
+        assert.deepEqual(view.form?.createGroups?.[0].fields.map((item) => item.name), [
+            'company_name',
+            'company_description',
+        ])
+        assert.deepEqual(view.form?.editGroups?.[0].fields.map((item) => item.name), [
+            'id',
+            'company_name',
+            'company_description',
+            'create_user',
+            'create_time',
+            'modify_user',
+            'modify_time',
+        ])
+        // 兜底 groups 仍是全集（没配分模式字段集的资源行为不变）
+        assert.equal(view.form?.groups[0].fields.length, 7)
+
+        const createModel = dasepCommon.buildFormView(view, 'create')
+        const editModel = dasepCommon.buildFormView(view, 'edit', { company_name: 'A' }, { recordId: 7 })
+        assert.deepEqual(createModel.groups[0].fields.map((item) => item.name), ['company_name', 'company_description'])
+        assert.deepEqual(editModel.groups[0].fields.map((item) => item.name), [
+            'id',
+            'company_name',
+            'company_description',
+            'create_user',
+            'create_time',
+            'modify_user',
+            'modify_time',
+        ])
+        assert.equal(createModel.title, '新建公司A')
+    })
 })
 
 // ──────────────────────────────────────────────────────────── 5. 端到端

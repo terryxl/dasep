@@ -79,6 +79,21 @@ export interface ReflectCatalogDto {
 }
 
 /**
+ * 审计 / 系统列：由服务端维护或只作行标识，**不是人要在表单里填的字段**。
+ *
+ * 为什么要这条规则（现场：永逊MES 公司A 的「编辑」弹窗）：`/update` 的请求体带着
+ * `id` + `create_user` / `create_time` / `modify_user` / `modify_time`，它们来自语料里
+ * 一次真实提交，于是被当成「要填的字段」画了出来。但它们只读、且提交时由整行原值带回，
+ * 所以从**表单白名单**里剔掉是安全的（不影响更新请求）。
+ */
+const SYSTEM_COLUMN_RE =
+  /^(id|tenant_id|deleted|is_deleted|version|row_version|gmt_create|gmt_modified|((create|modify|update|delete|erase)_(user|time|by|at|date|id|name))|(erp_(create|modify)_(date|time)))$/i
+
+function isSystemColumn(name: string): boolean {
+  return SYSTEM_COLUMN_RE.test(name)
+}
+
+/**
  * 契约里的 `x-i18n.display` → `ViewConfig`：列表列（表头顺序 + 中文列名）、
  * 表单字段顺序（请求体字段）、详情字段顺序（响应记录字段）。
  * 三项都没有证据时返回 `undefined`，前端退默认布局。
@@ -122,10 +137,29 @@ export function layoutOf(
     }
   }
 
-  // 表单：新建/编辑各有一份「要填的字段」，取能拿到的那份（顺序即请求体字段顺序）
-  const editNames = keep(names(i18nOf(ops.create)?.display?.edit ?? i18nOf(ops.update)?.display?.edit))
+  // 表单：新建 / 编辑**各有一份**「要填的字段」（顺序即请求体字段顺序）。
+  // ★ 以前这里只取能拿到的那份（create 优先，缺了回落 update）并写进 `order`，
+  //   但 `order` 的语义是「排序」不是「白名单」，渲染层仍会把整表字段全部画出来 ——
+  //   于是公司的新建弹窗显示出编辑才该有的 7 个字段（含 create_user / create_time 等审计列）。
+  //   现在把两套字段集分别写进 `createFields` / `editFields`，由 compose 按 mode 裁。
+  //
+  // ★ 再补一刀（用户 2026-11-19：「编辑还是显示所有字段，处理不了就优先与创建保持一致」）：
+  //   `/update` 的请求体里必然带 id 和审计列（服务端回填 / 只读），它们不是「要填的字段」，
+  //   不该画在编辑表单上。所以两套字段集都先剔掉审计 / 系统列；剔空了才退回原集合，
+  //   实在没有可用字段时按创建那份走（保持新建与编辑一致）。
+  //   剔掉不影响提交：编辑提交的 body 来自整行原值（`{...record}`），id 另由路径参数补位。
+  const createRaw = keep(names(i18nOf(ops.create)?.display?.edit))
+  const updateRaw = keep(names(i18nOf(ops.update)?.display?.edit))
+  const createNames = createRaw.filter((name) => !isSystemColumn(name))
+  const updateNames = updateRaw.filter((name) => !isSystemColumn(name))
+  const createSet = createNames.length > 0 ? createNames : createRaw
+  const editSet = updateNames.length > 0 ? updateNames : createSet.length > 0 ? createSet : updateRaw
+  const editNames = createSet.length > 0 ? createSet : editSet
   if (editNames.length > 0) {
-    out.form = { order: editNames }
+    const form: NonNullable<ViewConfig['form']> & { order: string[] } = { order: editNames }
+    if (createSet.length > 0) form.createFields = createSet
+    if (editSet.length > 0) form.editFields = editSet
+    out.form = form
     touched = true
   }
 
@@ -217,6 +251,31 @@ const OP_TAIL_VERBS = new Set([
   'export', 'import', 'detail', 'info', 'tree', 'options', 'batch', 'getpage',
 ])
 
+/**
+ * 动词类前缀：`get` / `list` / `query` … 打头的末段同样是"动作"，不是资源名。
+ *
+ * ★ 2026-11-19 用户实报（截图：永逊MES 左树出现两个「车间」、两个「物料」）：
+ *   这些国产 RPC 接口的末段往往不是标准动词，而是「动词 + 名词」或带版本后缀：
+ *     `/api/archive/line/getworkshoptree`   ← `getworkshoptree` 不在动词表 → 自成一条资源，
+ *                                              标题取 x-i18n「车间」⇒ 与 `/workshop/getlist` 重名
+ *     `/api/archive/mat/getbykpn`           ← `getbykpn` 同理 → 与 `mat/getlist_v10` 重名
+ *     `/api/archive/mat/getlist_v10`        ← 带版本后缀，精确匹配也失败
+ *   于是一个业务在左树里出现两次。识别规则改成「去掉版本后缀 + 动词前缀」之后，
+ *   它们都会回落到同一个族键（`api/archive/line` / `api/archive/mat`），由 `absorbSpec`
+ *   按 `opPathScore` 择优保留真正的集合查询当作列表入口，辅助查询自然被吸收掉。
+ */
+const OP_TAIL_PREFIXES = [
+  'get', 'list', 'query', 'search', 'find', 'fetch', 'load',
+  'save', 'create', 'insert', 'update', 'edit', 'modify', 'submit', 'delete', 'del', 'remove', 'add',
+]
+
+/** 末段是否是「动作名」：去版本后缀（`_v10` / `_2`）后精确命中动词表，或动词前缀打头。 */
+function isVerbTail(seg: string): boolean {
+  const bare = seg.toLowerCase().replace(/(_v?\d+)+$/, '')
+  if (OP_TAIL_VERBS.has(bare)) return true
+  return OP_TAIL_PREFIXES.some((prefix) => bare.startsWith(prefix) && bare.length > prefix.length)
+}
+
 /** spec 的代表路径：优先列表接口，其次详情 / 写接口。 */
 function specPathOf(rs: ResourceSpec): string {
   const ops = rs.ops as Partial<Record<string, { target?: { path?: string } }>>
@@ -246,7 +305,7 @@ export function groupKeyOf(rs: ResourceSpec): string {
   const segs = path.split('/').filter((seg) => seg !== '')
   while (segs.length > 0) {
     const last = segs[segs.length - 1]
-    if (last.startsWith('{') || OP_TAIL_VERBS.has(last.toLowerCase())) {
+    if (last.startsWith('{') || isVerbTail(last)) {
       segs.pop()
       continue
     }

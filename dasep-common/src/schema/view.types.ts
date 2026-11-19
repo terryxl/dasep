@@ -178,6 +178,19 @@ export interface FormConfig {
     groups?: readonly FieldGroup[]
     /** 未分组时的字段顺序 */
     order?: readonly string[]
+    /**
+     * 新建态**只渲染**这些字段（白名单）。
+     *
+     * 为什么需要它：新建与编辑共用同一份 `spec.fields`（= 整表字段全集），
+     * 而「新建要填的字段」和「编辑要填的字段」在契约里本来就是两套
+     * （`POST /add` 只收 2 个，`POST /update` 收 id + 审计列共 7 个）。
+     * 只给 `order` 是不够的 —— `order` 的语义是排序，其余字段仍会照原序跟上，
+     * 于是新建弹窗把编辑的 7 个字段（含 `create_user`/`create_time` 等审计列）全画出来。
+     * 给了白名单才真正裁掉。缺省 = 不裁剪（保持旧行为）。
+     */
+    createFields?: readonly string[]
+    /** 编辑态**只渲染**这些字段（白名单）；语义同 `createFields`。 */
+    editFields?: readonly string[]
     /** 不渲染的字段（如服务端注入的 tenant_id） */
     hidden?: readonly string[]
     /** 栅格列数，缺省 1 */

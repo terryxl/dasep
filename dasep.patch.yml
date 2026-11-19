@@ -93,8 +93,17 @@
     # - id: dasep-input-gate
     #   name: './dasep-plugins/ai-capability/dasep-input-gate'
 
-    - id: dasep-billion-context     # billion-context 每一次对话压缩 开关
-      name: './dasep-plugins/ai-capability/dasep-billion-context'
+    # 2026-11-19：一级开关关闭 billion-context（恢复 DSH 原生压缩）。
+    # 原因：bili 的 dsh-compaction-gate 会把 compaction-basic / command-compact 覆盖成
+    # disabled，wire guard 又无条件拒绝 DSH 原生压缩请求，导致「80% 自动压缩」与
+    # 手动「/compact」两个功能都不可用；而 bili 本身没有手动压缩入口（compress 工具
+    # 需模型提供摘要、__bili/plugin/compact 只是边界标记），无法替代这两个功能。
+    # 关闭后保持 DSH 现状：cordis.patch.yml 的 compaction 三件套
+    # （thresholdRatio:0.8 + command-compact）恢复生效。需要重新启用 bili 时，
+    # 取消下面两行注释即可（cordis.yml 的 enabled 二级开关用户覆盖链路未接通，
+    # 故以本一级开关为准）。
+    # - id: dasep-billion-context     # billion-context 每一次对话压缩 开关
+    #   name: './dasep-plugins/ai-capability/dasep-billion-context'
 
 # ── 执行与协同 ─────────────────────────────────────────────
 - insert:

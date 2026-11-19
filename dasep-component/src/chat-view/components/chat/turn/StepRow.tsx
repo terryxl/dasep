@@ -113,11 +113,10 @@ function StepRow({
     setOpen(initOpen);
   }, [initOpen]);
   const meta = KIND_META[step.kind];
-  const hasDetail = step.detail.length > 0;
-
-  // 无内容的步骤（如纯工具中转、无正文的模型回复）整行不展示。
-  if (!hasDetail) return null;
-
+  // 无内容的步骤（纯工具中转 / 无正文的模型回复）整行不展示。
+  // trim 判空：reasoning 模型流式期会先吐 `\n\n` 空白占位块，只判 length>0 会渲染出空壳行
+  // （2026-11-19 用户实报「模型回复的时候什么都不显示」）。guard 必须放在所有 hooks 之后。
+  if (step.detail.trim().length === 0) return null;
   // 「模型回复」固定标题；其余走 TITLE_FIX 或事件自带 title。
   const title = step.kind === "reply" ? "模型回复" : (TITLE_FIX[step.kind] ?? step.title);
   // 折叠空行（2026-11-04 用户反馈「每一段怎么有间距」）：思考正文段落间夹着空行，

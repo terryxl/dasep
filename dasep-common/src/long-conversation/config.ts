@@ -99,7 +99,13 @@ export type DeepPartial<T> = {
 /** 默认值常量（与 DSH compaction-basic 阈值对齐，vendor config.ts:20,23 只读参考）。 */
 export const LONG_CONVERSATION_DEFAULT_COMPACTION_THRESHOLD_RATIO = 0.8
 export const LONG_CONVERSATION_DEFAULT_RETAIN_RATIO = 0.16
-/** 2026-11-06 方案 B：小窗口(32K)模型必须显式调小余量，否则压缩永不触发。 */
+/** 2026-11-06 方案 B：小窗口(32K)模型必须显式调小余量，否则压缩永不触发。
+ *  2026-11-19：maxTokens 16384 → 4096。intern-s2 的 contextWindow 只有 32768，
+ *  摘要请求 = 历史 + maxTokens 必须装得下：16384 时（实测 14:42 的 /compact）
+ *  27k 历史 + 16k 输出直接越过窗口，provider 按 max-tokens 截断，DSH 侧
+ *  `summarizer.ts#finishError` 判 `max-tokens` 即 fail-closed（会话日志原文
+ *  `summarization truncated at the token cap (incomplete checkpoint)`）。
+ *  4096 下阈值 = min(0.8×32768, 32768−4096−2048) = 26214，26k+4k 装得下。 */
 export const LONG_CONVERSATION_DEFAULT_HEADROOM_TOKENS = 2048
 export const LONG_CONVERSATION_DEFAULT_MAX_TOKENS = 4096
 export const LONG_CONVERSATION_DEFAULT_RETAIN_TOKENS = 0
@@ -283,7 +289,7 @@ export const LONG_CONVERSATION_CONFIG_SCHEMA: IPluginConfigSchema = {
   'dialog.slidingWindow.maxTokens': {
     type: 'number',
     default: LONG_CONVERSATION_DEFAULT_MAX_TOKENS,
-    description: '摘要 LLM 请求的输出上限 token（512~32768，默认 4096；DSH 默认跟随 headroomTokens）。',
+    description: '摘要 LLM 请求的输出上限 token（512~32768，默认 4096；DSH 默认跟随 headroomTokens）。须保证「历史 + 本值」不超过模型 contextWindow，否则摘要会被 max-tokens 截断。',
   },
   'dialog.slidingWindow.retainTokens': {
     type: 'number',

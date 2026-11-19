@@ -167,23 +167,32 @@ describe('buildListView', () => {
         assert.deepEqual(petView.list?.columns.map((column) => column.name), ['id', 'name', 'status', 'ownerId'])
     })
 
-    it('工具栏按能力裁剪，刷新恒在；顺序为 导出 → 导入 → 刷新 → 新建', () => {
-        // 展示顺序即数组顺序：新建放最右
-        assert.deepEqual(buildListView(petView, data).toolbar.map((action) => action.id), ['refresh', 'create'])
+    /**
+     * ★ 2026-11-19 校准：工具栏里**没有**「刷新」这一项。
+     * 刷新由列表页自己（查询态变化 / 定时）完成，模型层不再吐一个刷新按钮 ——
+     * 原先的期望 `['refresh', 'create']` 是桩数据时代的遗留，代码早就不生成了。
+     * 顺序即展示顺序：导出 → 导入 → 新建（新建最右，主操作靠右）。
+     */
+    it('工具栏按能力裁剪，顺序为 导出 → 导入 → 新建', () => {
+        assert.deepEqual(buildListView(petView, data).toolbar.map((action) => action.id), ['create'])
         const noCreate = compose(petSpec, { resourceId: petSpec.id, capabilities: { create: false } })
-        assert.deepEqual(buildListView(noCreate, data).toolbar.map((action) => action.id), ['refresh'])
-        // 能力齐时：导出 → 刷新 → 新建
+        assert.deepEqual(buildListView(noCreate, data).toolbar.map((action) => action.id), [])
+        // 能力齐时：导出 → 导入 → 新建
         const full = compose(petSpec, {
             resourceId: petSpec.id,
             capabilities: { create: true, export: true, import: true },
         })
         assert.deepEqual(
             buildListView(full, data).toolbar.map((action) => action.id),
-            ['export', 'import', 'refresh', 'create'],
+            ['export', 'import', 'create'],
         )
     })
 
-    it('行内动作带 bind=record 且不预填 id；批量动作随选中态禁启用', () => {
+    /**
+     * ★ 2026-11-19 校准：**批量删除不再自动生成**（见 `compose.ts` 的
+     * 「批量动作一律由配置显式给出」）。默认空、配了才有，仍随选中态禁启用。
+     */
+    it('行内动作带 bind=record 且不预填 id；批量动作只在显式配置时出现、并随选中态禁启用', () => {
         const model = buildListView(petView, data, { selection: [] })
         assert.deepEqual(model.rowActions.map((action) => action.id), ['view', 'edit', 'delete'])
         assert.deepEqual(model.rowActions.map((action) => action.intent.kind), ['detail', 'update', 'delete'])
@@ -191,10 +200,17 @@ describe('buildListView', () => {
         assert.ok(model.rowActions.every((action) => !('id' in action.intent)))
         assert.equal(model.rowActions[2].variant, 'danger')
 
-        assert.deepEqual(model.batchActions.map((action) => action.intent.kind), ['batch-delete'])
-        assert.equal(model.batchActions[0].disabled, true)
-        assert.equal(model.batchActions[0].disabledReason, '未选中任何行')
-        assert.equal(buildListView(petView, data, { selection: ['1'] }).batchActions[0].disabled, false)
+        assert.deepEqual(model.batchActions, [], '默认不自动生成批量删除')
+
+        const withBatch = compose(petSpec, {
+            resourceId: petSpec.id,
+            list: { batchActions: [{ id: 'batch-delete', label: '批量删除', kind: 'custom', op: 'delete', danger: true }] },
+        })
+        const noSelection = buildListView(withBatch, data, { selection: [] })
+        assert.deepEqual(noSelection.batchActions.map((action) => action.id), ['batch-delete'])
+        assert.equal(noSelection.batchActions[0].disabled, true)
+        assert.equal(noSelection.batchActions[0].disabledReason, '未选中任何行')
+        assert.equal(buildListView(withBatch, data, { selection: ['1'] }).batchActions[0].disabled, false)
     })
 
     it('排序三级回落：state > null（清空）> ViewConfig 默认', () => {

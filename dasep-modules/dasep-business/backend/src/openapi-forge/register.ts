@@ -135,8 +135,18 @@ export function withRecordingCard(tool: ForgeToolDefinition): ForgeToolDefinitio
     ...tool,
     execute: async (args, exec) => {
       const result = await execute(args, exec)
-      const sessionId = typeof exec?.sessionId === 'string' ? exec.sessionId : ''
-      if (sessionId === '') return result
+      // ★ 2026-11-19 实机事故（session-a40e89db，17:35:47 record_start 成功、正文提问、无卡）：
+      //   装配链是 withAudit(withRecordingCard(withConfig(tool))) —— withConfig 在**内层**，
+      //   它把 sessionId 合并进自己传给 tool.execute 的副本，外层这个 exec 永远没有 sessionId，
+      //   于是 `sessionId === ''` 静默 return：卡不弹、日志也不留。故必须自己再兜一层。
+      const sessionId =
+        typeof exec?.sessionId === 'string' && exec.sessionId !== ''
+          ? exec.sessionId
+          : sessionIdOf((exec as { agent?: unknown } | undefined)?.agent)
+      if (sessionId === '') {
+        log().warn('录制进度卡未挂：取不到 sessionId', { ...WHERE, fn: 'withRecordingCard' })
+        return result
+      }
       if (result === null || typeof result !== 'object' || (result as { ok?: unknown }).ok !== true) return result
       const rec = result as { session?: { corpusDir?: unknown }; corpusDir?: unknown }
       const corpusDir =

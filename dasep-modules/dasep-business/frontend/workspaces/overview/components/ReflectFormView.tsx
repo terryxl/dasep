@@ -164,10 +164,14 @@ function exportRowsCsv(
 
 /** 新建表单的预填值（取各字段 `defaultValue`）。 */
 function defaultsOf(view: {
-    form?: { groups: readonly { fields: readonly { name: string; defaultValue?: unknown }[] }[] }
+    form?: {
+        groups: readonly { fields: readonly { name: string; defaultValue?: unknown }[] }[]
+        createGroups?: readonly { fields: readonly { name: string; defaultValue?: unknown }[] }[]
+    }
 }): Record<string, unknown> {
     const values: Record<string, unknown> = {}
-    for (const group of view.form?.groups ?? []) {
+    // 新建态只填新建那套字段的默认值（编辑用的审计列不该预填进新建表单）
+    for (const group of view.form?.createGroups ?? view.form?.groups ?? []) {
         for (const field of group.fields) {
             if (field.defaultValue !== undefined) values[field.name] = field.defaultValue
         }

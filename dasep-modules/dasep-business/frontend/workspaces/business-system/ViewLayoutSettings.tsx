@@ -325,7 +325,6 @@ export default function ViewLayoutSettings({
             key={selectedItem.viewId}
             viewId={selectedItem.viewId}
             title={selectedItem.title}
-            hidden={selectedItem.hidden}
             onSavedTitle={(next) => {
               setMenu((prev) => prev.map((m) => (m.viewId === selectedItem.viewId ? { ...m, title: next } : m)))
             }}
@@ -342,13 +341,10 @@ export default function ViewLayoutSettings({
 function LayoutEditor({
   viewId,
   title,
-  hidden,
   onSavedTitle,
 }: {
   viewId: string
   title: string
-  /** 当前是否已隐藏（隐藏后左树 / 全域数映不显示，设置页仍可点回来） */
-  hidden: boolean
   onSavedTitle: (title: string) => void
 }) {
   const [layout, setLayout] = useState<ViewLayoutResult | null>(null)

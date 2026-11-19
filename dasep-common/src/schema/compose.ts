@@ -322,30 +322,69 @@ function buildForm(
         (field) => !hidden.has(field.name) && fieldAccessOf(config, field.name).visible !== false,
     )
 
-    let groups: ResolvedGroup[] = []
-    if (form?.groups && form.groups.length > 0) {
-        groups = form.groups.map((group) => {
-            const fields: ResolvedField[] = []
-            for (const name of group.fields) {
-                const field = byName.get(name)
-                if (!field) {
-                    warnings.push({
-                        code: 'unknown-field',
-                        message: `form.groups 引用了不存在的字段「${name}」，已忽略`,
-                    })
-                    continue
-                }
-                if (hidden.has(name)) continue
-                fields.push(make(field))
-            }
-            const resolved: ResolvedGroup = { fields }
-            if (group.title !== undefined) resolved.title = group.title
-            return resolved
+    /**
+     * 按白名单裁一遍：白名单里的名字按**白名单顺序**在前，白名单外的同名…没有；
+     * 未在白名单里的整表字段一律不出现（这正是「新建只填 2 个字段」要的效果）。
+     * 白名单为空数组 = 明确的「一个字段都不渲染」，不是「没配」。
+     */
+    const narrow = (names: readonly string[]): FieldSpec[] => {
+        const wanted = new Map<string, number>()
+        names.forEach((name, index) => {
+            if (!wanted.has(name)) wanted.set(name, index)
         })
-        groups = groups.filter((group) => group.fields.length > 0)
-    } else {
-        const ordered = orderFields(visible, form?.order, overrides)
+        const kept = visible.filter((field) => wanted.has(field.name))
+        return kept.sort((a, b) => (wanted.get(a.name) ?? 0) - (wanted.get(b.name) ?? 0))
+    }
+
+    const buildGroups = (fields: FieldSpec[], treatAsOrder?: readonly string[]): ResolvedGroup[] => {
+        let groups: ResolvedGroup[] = []
+        if (form?.groups && form.groups.length > 0) {
+            groups = form.groups.map((group) => {
+                const groupFields: ResolvedField[] = []
+                for (const name of group.fields) {
+                    const field = byName.get(name)
+                    if (!field) {
+                        warnings.push({
+                            code: 'unknown-field',
+                            message: `form.groups 引用了不存在的字段「${name}」，已忽略`,
+                        })
+                        continue
+                    }
+                    if (hidden.has(name)) continue
+                    if (!fields.some((f) => f.name === name)) continue
+                    groupFields.push(make(field))
+                }
+                const resolved: ResolvedGroup = { fields: groupFields }
+                if (group.title !== undefined) resolved.title = group.title
+                return resolved
+            })
+            groups = groups.filter((group) => group.fields.length > 0)
+            return groups
+        }
+        const ordered = orderFields(fields, treatAsOrder ?? form?.order, overrides)
         if (ordered.length > 0) groups = [{ fields: ordered.map(make) }]
+        return groups
+    }
+
+    const groups = buildGroups(visible)
+
+    // ★ 新建 / 编辑两套字段集：契约里 `/add` 与 `/update` 收的字段本来就不同
+    //   （公司：新建 2 个、编辑 7 个），共用一份就会把审计列画到新建弹窗上。
+    const createNarrow = form?.createFields === undefined ? undefined : narrow(form.createFields)
+    const editNarrow = form?.editFields === undefined ? undefined : narrow(form.editFields)
+
+    const built: ResolvedForm = {
+        groups,
+        columns: form?.columns ?? 1,
+        submitLabel: form?.submitLabel ?? texts.submit,
+        cancelLabel: form?.cancelLabel ?? '取消',
+        readOnly: globalReadOnly,
+    }
+    if (createNarrow !== undefined) {
+        built.createGroups = buildGroups(createNarrow, form?.createFields)
+    }
+    if (editNarrow !== undefined) {
+        built.editGroups = buildGroups(editNarrow, form?.editFields)
     }
 
     // 覆盖里指向不存在字段的键：只提示，不影响输出
@@ -358,13 +397,7 @@ function buildForm(
         }
     }
 
-    return {
-        groups,
-        columns: form?.columns ?? 1,
-        submitLabel: form?.submitLabel ?? texts.submit,
-        cancelLabel: form?.cancelLabel ?? '取消',
-        readOnly: globalReadOnly,
-    }
+    return built
 }
 
 function buildDetail(

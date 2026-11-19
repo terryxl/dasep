@@ -2451,7 +2451,14 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       //   ⚠️ cursorRef / durableRef 都在 snapshot 分支里**同步**赋值（不经过 RAF），
       //      所以「重开一个已有一轮对话的老会话」在这里必然 durable 非空 → 绝不触发。
       if (!sid) sid = activeId;
-      const createdNow = sid === null;
+      // ⚠️ 必须用「进入 submit 时 activeId 是否为空」判定首问，**不能用 sid === null**：
+      // slash 分支（如 /openapi-forge 技能引用，未命中注册命令要交回模型）会先
+      // createSessionOnce() 并把 sid 填上，走到这里 sid 已非空；若用 sid 判定，
+      // 技能首问会被误判成「非首问」→ autoTitleFromFirstQuestion 永不触发 → 标题一直是占位名
+      // （2026-11-19 实测：11/18 起所有 /openapi-forge 会话 user_title 全为 null）。
+      // 11-13 的 5410eff3 把 activeId===null 改成 sid===null 引入此回归，这里改回。
+      // activeId 是本次 submit 闭包的 prop，slash 分支的 setActiveId 不会同步改写它，判定可靠。
+      const createdNow = activeId === null;
       const snapshotApplied = cursorRef.current >= 0;
       const isFirstQuestion = createdNow || (snapshotApplied && durableRef.current.length === 0);
       // ★ 每次提问前都按「输入框下面选定的档」重推一次 Node 侧 store。

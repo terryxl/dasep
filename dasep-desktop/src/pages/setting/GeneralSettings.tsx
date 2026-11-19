@@ -777,7 +777,7 @@ export default function GeneralSettings() {
               />
               <NumRow
                 label="摘要输出上限（maxTokens）"
-                desc="生成压缩摘要时 LLM 请求的最大输出 token。DSH 默认跟随余量值，本项目默认 4096。"
+                desc="生成压缩摘要时 LLM 请求的最大输出 token。DSH 默认跟随余量值，本项目默认 4096（须保证「历史 + 本值」不超过模型上下文窗口）。"
                 value={lc.dialog.slidingWindow.maxTokens}
                 min={512}
                 max={32768}

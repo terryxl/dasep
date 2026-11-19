@@ -451,7 +451,11 @@ export function buildFormView(
         mode,
         resourceId: view.resourceId,
         title: mode === 'create' ? view.texts.createTitle : view.texts.editTitle,
-        groups: form.groups.map((group) => toGroupModel(group, values, undefined, state.errors)),
+        // ★ 新建 / 编辑各自的字段集（契约里 `/add` 与 `/update` 收的字段不同）：
+        //   有分模式的严格口径就照它画，没有再退回共用一份。
+        groups: ((mode === 'create' ? form.createGroups : form.editGroups) ?? form.groups).map((group) =>
+            toGroupModel(group, values, undefined, state.errors),
+        ),
         columns: form.columns,
         readOnly: form.readOnly,
         errors: state.errors ?? {},

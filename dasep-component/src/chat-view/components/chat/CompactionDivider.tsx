@@ -11,7 +11,7 @@ export type CompactionStatus = 'compacting' | 'done' | 'failed'
 export function CompactionDivider({ status = 'done' }: { status?: CompactionStatus }) {
   const icon = status === 'compacting' ? '…' : status === 'done' ? '✓' : '✕'
   const text =
-    status === 'compacting' ? '正在压缩上下文…' : status === 'done' ? '上下文已压缩' : '压缩失败'
+    status === 'compacting' ? '正在压缩上下文' : status === 'done' ? '上下文已压缩' : '压缩失败'
   return (
     <div className={styles.compactionDivider}>
       <span className={styles.compactionLine} />

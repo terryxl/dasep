@@ -95,7 +95,15 @@ export interface ResolvedList {
 
 /** 表单视图的最终形态。 */
 export interface ResolvedForm {
+    /** 缺省/兜底分组（`createGroups`/`editGroups` 都没给时按它画） */
     groups: readonly ResolvedGroup[]
+    /**
+     * 新建态分组：只有 `ViewConfig.form.createFields` 给了白名单才存在。
+     * 新建与编辑的字段集来自契约里两个不同的接口，不能共用一份（见 `view.types` 里的说明）。
+     */
+    createGroups?: readonly ResolvedGroup[]
+    /** 编辑态分组：只有 `ViewConfig.form.editFields` 给了白名单才存在。 */
+    editGroups?: readonly ResolvedGroup[]
     columns: 1 | 2 | 3
     submitLabel: string
     cancelLabel: string
