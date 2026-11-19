@@ -10,32 +10,37 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import { forgeAllTools, forgeTools } from '../src/openapi-forge/index.ts'
 import { forgeConnectorTools } from '../src/openapi-forge/connector.ts'
 import { validateForgeToolSet } from '../src/openapi-forge/register.ts'
 import type { ForgeToolDefinition } from '../src/openapi-forge/types.ts'
 
-const SKILL_ALLOW_TOOLS = [
-  'openapi_probe_source',
-  'openapi_record_start',
-  'openapi_record_stop',
-  'openapi_build_spec',
-  'openapi_coverage_report',
-  'openapi_write_contract',
-  'openapi_import_contract',
-  'openapi_deploy_local_connector',
-  'openapi_set_local_credential',
-  'openapi_list_local_connectors',
-  'openapi_remove_local_connector',
-]
+/**
+ * SKILL.md 里真实声明的 allow_tools（**直接读文件**，不复制一份常量）。
+ *
+ * 为什么改成读文件：这张表是宿主 light 工具档的豁免集唯一来源，手抄一份常量会让
+ * 「改了 SKILL.md 但测试仍绿」——2026-11-19 加 `pwsh` 时就是这么暴露的。
+ */
+const SKILL_MD = new URL('../../skills/openapi-forge/SKILL.md', import.meta.url)
+const SKILL_ALLOW_TOOLS = (() => {
+  const raw = readFileSync(SKILL_MD, 'utf8')
+  const m = /^allow_tools\s*:\s*\[([^\]]*)\]/m.exec(raw)
+  return (m?.[1] ?? '').split(',').map((s) => s.trim()).filter((s) => s !== '')
+})()
 
 test('forgeAllTools = 7 生产工具 + 4 连接器工具，且与 SKILL.md 的 allow_tools 完全一致', () => {
   const all = forgeAllTools()
   assert.equal(forgeTools().length, 7)
   assert.equal(forgeConnectorTools().length, 4)
   assert.equal(all.length, 11)
-  assert.deepEqual([...all.map((t) => t.name)].sort(), [...SKILL_ALLOW_TOOLS].sort())
+  // SKILL.md 的 allow_tools 除本模块 11 个工具外，还刻意带上 **宿主工具** `pwsh`
+  // （2026-11-19：light 工具档会把 pwsh 当「非核心」摘掉，模型只能 read+write 手工搬 2871 行 draft，
+  //  最后 94 秒零帧被静默看门狗掐断）。宿主工具不属于本模块装配范围，比较时排除。
+  const skillForgeTools = SKILL_ALLOW_TOOLS.filter((n) => n.startsWith('openapi_'))
+  assert.deepEqual([...all.map((t) => t.name)].sort(), [...skillForgeTools].sort())
+  assert.ok(SKILL_ALLOW_TOOLS.includes('pwsh'), 'SKILL.md 必须声明 pwsh，否则 light 档会摘掉它')
   assert.equal(new Set(all.map((t) => t.name)).size, 11, '工具名必须全局唯一')
 })
 

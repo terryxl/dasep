@@ -15,6 +15,7 @@ import { useTurns, type Turn } from "./turn/useTurns";
 import { useChatProjection } from "./projection/useChatProjection";
 import type { CompactionSummary, ProjectionEvent, TurnProjection } from "./projection/chatProjection";
 import { isIntermediateReplySeq } from "./projection/chatProjection";
+import { CompactionDivider } from "./CompactionDivider";
 import { groupTurn, type ProcessGroup, type ProcessMember } from "./projection/processGroups";
 import { MarkdownText } from "./markdown/MarkdownText";
 import { AttachmentCard, UserAttachmentList } from "./markdown/AttachmentCard";
@@ -99,8 +100,13 @@ export default function ChatHistory({
   // 实时重试状态（2026-11-05v2）：模型限流/失败自动重试中即时上屏，不依赖静态回溯。
   retrying,
   retryFailure,
-  // /compact 的行内状态由 useChatSession 维护；ChatHistory 当前只用投影层的
-  // checkpoint 分隔线表达压缩位置，不解构这个 prop（TS6133）。
+  // /compact 的行内状态由 useChatSession 维护（2026-11-19 恢复）：即时分隔线让
+  // 「正在压缩上下文…」在发出 /compact 后立刻居中可见；成功/失败各有终态。
+  // 与投影层 checkpoint 分隔线（成功的压缩在所属轮位置留 ^ 上下文已压缩）并存：
+  // 前者给即时反馈，后者给永久位置标记。2026-11-06 曾把即时分隔线整段删掉
+  // （只留 checkpoint），失败压缩不产 checkpoint ⇒ 用户全程看不到任何反馈，
+  // 即「压缩发出去什么都没有」的根因之一。
+  compactionStatus,
   onLoadChain,
   sessionId,
   status,
@@ -1258,6 +1264,12 @@ export default function ChatHistory({
           }}
           footer={
             <>
+              {/* /compact 即时状态（2026-11-19 恢复）：发出命令后立刻居中显示
+                  「正在压缩上下文…」，失败切「✕ 压缩失败」。成功（done）不在这里显示 ——
+                  成功压缩必产 checkpoint，由下方投影层的永久分隔线负责，避免同处两行重复。 */}
+              {(compactionStatus === "compacting" || compactionStatus === "failed") && (
+                <CompactionDivider status={compactionStatus} />
+              )}
               {/* 手动 /compact 发生在最后一个可见轮之后（会话末尾压缩、后续轮已被折叠）：
                   追加到列表底部，紧跟最后一条可见消息 = 命令执行的位置；自动压缩不在这里。 */}
               {compactionsByTurn.trailing.map((c) => (

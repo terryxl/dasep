@@ -30,7 +30,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ensureDigitalEmployeeSchema, createEmployeeSessionStore } from '../../dasep-modules/dasep-employee/backend/src/db/index.ts'
 import { createAppDbAt, ensureMetaSchema, createSessionMetaStore, createMessageMetaStore, readDesktopConfig } from '@dasep-ai/storage'
 import { type IEmployeeSessionStore, type EmployeeSession } from '../../dasep-modules/dasep-employee/backend/src/domain/index.ts'
-import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, applySkillRefTurn } from '@dasep-ai/common'
+import { type ISessionMetaStore, type IMessageMetaStore, getDefaultLogger, getDbRoot, logCatch, forgetSessionChatMode, forgetSessionFormRef, forgetSessionSkillRefs, normalizeChatMode, setSessionChatMode, setSessionFormRef, applySkillRefTurn, addSessionSkillRef } from '@dasep-ai/common'
 import { parseSkillRefFromText } from './dasep-skill-pack-index.ts'
 
 export const name = 'dasep-meta'
@@ -71,6 +71,62 @@ export function getSessionMetaStore(): ISessionMetaStore | null {
 /** 取消息元数据 DAO（未初始化返回 null）。 */
 export function getMessageMetaStore(): IMessageMetaStore | null {
     return messageMeta
+}
+
+/**
+ * 从库里的 `extra.skillRefs` 重建「会话级技能激活」内存镜像（宿主启动时执行一次）。
+ *
+ * 背景：`skill-ref-store` 的激活集是进程内 Map，进程一重启就空；而 `skillToolWhen`
+ * 每轮按它判定工具准入。用户还在录制、下一轮只说「继续」时，激活一空 →
+ * `openapi_record_stop` 从 wire 消失（2026-11-19 实机：三条「继续」全是 activated: []）。
+ *
+ * 口径：**只回填、不改数据**。行的 `extra` 解析失败或 `skillRefs` 非数组 → 跳过该行；
+ * 空数组代表用户显式关闭过，跳过即可（不回填＝保持空集，与 fail-closed 一致）。
+ * 整个过程不阻塞启动（`void` 调用），失败只记日志，不影响其它功能。
+ */
+async function hydrateSkillRefs(store: ISessionMetaStore): Promise<void> {
+    try {
+        const rows = await store.list()
+        let sessions = 0
+        let skills = 0
+        for (const row of rows) {
+            if (typeof row.extra !== 'string' || row.extra === '') continue
+            let parsed: unknown
+            try {
+                parsed = JSON.parse(row.extra)
+            } catch {
+                continue
+            }
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+            const refs = (parsed as { skillRefs?: unknown }).skillRefs
+            if (!Array.isArray(refs) || refs.length === 0) continue
+            let added = 0
+            for (const id of refs) {
+                if (typeof id !== 'string' || id.trim() === '') continue
+                addSessionSkillRef(row.session_id, id.trim())
+                added += 1
+            }
+            if (added > 0) {
+                sessions += 1
+                skills += added
+            }
+        }
+        if (sessions > 0) {
+            log().info('技能激活集已从会话元数据回填', {
+                ...WHERE,
+                fn: 'hydrateSkillRefs',
+                fields: { sessions, skills, scanned: rows.length },
+            })
+        } else {
+            log().debug('技能激活集回填：库里没有待恢复的激活记录', {
+                ...WHERE,
+                fn: 'hydrateSkillRefs',
+                fields: { scanned: rows.length },
+            })
+        }
+    } catch (error) {
+        logCatch(log(), { ...WHERE, fn: 'hydrateSkillRefs' }, error, {})
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -729,6 +785,21 @@ async function dispatch(envelope: RequestEnvelope): Promise<unknown> {
                     clear: args.clear === true,
                     resolveFromText: (text) => parseSkillRefFromText(text) ?? undefined,
                 })
+                // ★ 2026-11-19：激活集落库（`extra.skillRefs`）。此前只活在内存 Map，
+                //   宿主一重启就空 —— 用户还在录、下一轮「继续」不带 `/技能` 时
+                //   `openapi_record_{start,stop}` 直接从 wire 消失。落库后由
+                //   {@link hydrateSkillRefs} 在启动时装载回来。
+                //   写失败不阻断本轮：内存镜像已经更新，工具可见性按内存走；只在日志里喊。
+                if (sessionMeta !== null) {
+                    try {
+                        await sessionMeta.recordSkillRefs(sessionId, result.activated)
+                    } catch (error) {
+                        logCatch(log(), { ...WHERE, fn: 'sessionMeta/setSkillRef#persist' }, error, {
+                            sessionId,
+                            activated: result.activated,
+                        })
+                    }
+                }
                 log().info('技能引用状态已更新（会话级粘性）', {
                     ...WHERE,
                     fn: 'sessionMeta/setSkillRef',
@@ -829,6 +900,12 @@ export async function apply(ctx: unknown): Promise<void> {
     sessionMeta = createSessionMetaStore(db)
     messageMeta = createMessageMetaStore(db)
     log().debug(`元数据库就绪：${dbPath}（${created ? '已建表' : '表已存在，跳过'}）`, { where: `${WHERE.file}#apply()`, dbPath, created })
+
+    // 1.5) 技能激活集回填：从 `extra.skillRefs` 重建内存镜像。
+    //      不做的话，宿主每次重启都把「用户已激活的技能」清空，工具随之从 wire 消失
+    //      （2026-11-19 事故：三条「继续」都写成 activated: []，模型只能拿 web_fetch 打转）。
+    //      这里 await 而不是 void：`tools.resolve` 在第一轮就会读这份镜像，必须靠前完成。
+    await hydrateSkillRefs(sessionMeta)
 
     // 存量标题搬家（一次性、幂等）：员工会话的旧标题若躺在 main.db 的 dasep_session_meta，
     // 搬进 dasep.db 的员工会话映射（dasep 侧已有标题则跳过）。此后员工会话的标题只写 dasep.db，

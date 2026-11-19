@@ -2,7 +2,7 @@
 name: openapi-forge
 description: OpenAPI contract producer. From one system address, probe for a native OpenAPI/Swagger spec (compile it if found), otherwise fall back to passive browser recording, and emit a draft OpenAPI 3.x contract (normalized path templates, redaction, risk hints, coverage report). Read-only observation, never types credentials, never uploads data.
 triggers: [/openapi]
-allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, openapi_build_spec, openapi_coverage_report, openapi_write_contract, openapi_import_contract, openapi_deploy_local_connector, openapi_set_local_credential, openapi_list_local_connectors, openapi_remove_local_connector]
+allow_tools: [openapi_probe_source, openapi_record_start, openapi_record_stop, openapi_build_spec, openapi_coverage_report, openapi_write_contract, openapi_import_contract, openapi_deploy_local_connector, openapi_set_local_credential, openapi_list_local_connectors, openapi_remove_local_connector, pwsh]
 permission: workspace-write
 risk: high
 write_ops: true
@@ -22,6 +22,8 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
 
 **Not for** calling a single endpoint (just write the code).
 **Never take a system this machine cannot reach.** If `unknown` and every attempt is a network failure (unreachable / timeout / DNS), say "this machine cannot reach that address" and stop. Do not send the user to another machine to run a capture script.
+
+**Precondition: these tools must be in your tool list.** `openapi_probe_source` / `openapi_record_start` … exist only while this skill is active in the session (the skill is the gate — see `register.ts` `skillToolWhen`). If they are missing from your tool list, the session did not activate the skill: say so and ask the user to send the request again with `/openapi-forge`, then stop. Do **not** substitute `web.fetch` / `curl` / a sandbox Python script for the probe — those run in a different machine/network namespace, `localhost` there means the sandbox itself (connection refused), and any "no spec" conclusion drawn that way is a fault, not a finding. Same for "start recording by hand": the recorder is a host-side sidecar (real browser + real login), it cannot be replaced by scripts.
 
 **Never ask "does your system have swagger?"** There is one entry point, an address. Classification is the probe's job.
 
@@ -44,6 +46,22 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    - **Credential matching is deterministic**: `systemId` → `system_code` → same-origin as `targetUrl` (system `base_url`). Never try one system's password against another, and stop with an explicit error when nothing matches.
    - Credentials travel from the vault to the recorder **in memory only** — never into the corpus, logs or the returned session; the reply carries just a masked username.
    - Captcha / SMS / MFA: filling stops and the user takes over.
+   **Do not ask "自动还是手动" as a plain-text question.** The two switches have their own home in
+   **设置 · 契约生成** (persisted to `~/.dasep/openapi-forge/config.json` as `autoLogin` / `autoCrawl`):
+   read the configured value and act on it. When that setting is already on, treat it as the user's
+   decision already made — start the recording in that mode and only report the two facts below;
+   asking again wastes a turn and contradicts the settings screen. Ask **only** when the setting is
+   off and the choice genuinely changes the run (auto mode takes the window away from the user).
+
+   **The 录制进度 question card is raised by the tool itself, not by you.** `openapi_record_start`
+   pops an `ask_user_question` card (录制进度 / 我先去点新增修改 / 不补录，遍历完就生成 / 现在停止并生成)
+   as soon as recording really starts, and hands you back `userChoice` + `nextStepHint`. So:
+   - **never** write a choice question in the reply body — the card already exists;
+   - after the tool returns, follow `nextStepHint` literally and just report status;
+   - if `userChoice.answered === false` (timeout / skipped), report the recording state and the two
+     facts, then wait for the user — do not pick an option on their behalf;
+   - never call `ask_user_question` yourself for this decision (it would be a second card for the
+     same question).
    Two modes:
    - **manual (default)**: you log in and click through the flows; the sidecar only listens.
    - **`autoCrawl: true`**: after `crawlWaitLoginSec` (default 20s, min 10s) the sidecar takes the window and walks the system: same-origin links breadth-first, **then the sidebar menu** — SPA menus are click targets, not `a[href]`, so link-only crawling reports "crawling" while the window never moves (`crawlMaxPages`, default 60). Add pages the user pasted via `extraUrls`. It **never clicks any button** — auto mode only turns pages; login/logout pages and file downloads are skipped. Anything behind a button (修改 / 删除 / 保存 …) is only captured in **manual** mode, where the user clicks it themselves and every xhr/fetch is recorded regardless of method (`crawlActions` is deprecated and ignored).
@@ -70,6 +88,13 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    - `har`: numbers come from real traffic. Gaps = pages visited with zero requests in the attribution window; read them back to the user page by page.
    - `native`: no corpus. **Never fabricate a coverage percentage** (`mode:"native"`, `ratio:0` means "unmeasurable"). Report one gap: the endpoints prove the spec *declares* them, not that the implementation *serves* them.
 6. **`openapi_write_contract`** — draft only; `approved` is a human decision, this skill has no right to set it. Output lands in `<workspace>/openapi-forge/<systemId>/contract/` (`draft.json` — the **single** contract file shared by the local connector, the settings-page import and commit; plus `contract-manifest.json` and version history). Never write a second `draft.yaml` copy: one contract, one file. `<workspace>` is **the working space the user selected for this conversation** (e.g. `dasepWorkSpace`), not the code repository and not Settings' `workspaceDir`. Everything this skill writes (corpus, build, coverage, draft, temp profiles) stays under it. A draft is **not** live yet: it only becomes the system's real contract at step 7.
+
+   **Never copy, move or rewrite contract files by hand.** The forge directory name (`localhost-3000`) is only a workspace key; ownership is resolved inside the tools, so there is nothing to "move into the system's folder". Do not `read` a 2000-line `draft.json` and `write` it somewhere else, do not shell-copy `contract/` between two forge dirs, and do not re-create `draft.json` in `openapi-forge/<system_code>/` "so the system can see it". Legal paths, in order:
+   - generated and already registered → step 7 `openapi_import_contract` (it merges + commits);
+   - generated but not registered (identifier could not be folded onto a system row) → the **same** step 7 call: pass `systemId` + `forgeSystemId` and the tool **adopts** the workspace draft, no regeneration;
+   - genuinely need a file copy for inspection → `pwsh` `Copy-Item` inside the workspace, never read+write through the model.
+   Budget note: a 2871-line draft read in chunks burns the context and the idle watchdog, and it is exactly the turn shape that gets cut off.
+
 7. **`openapi_import_contract`** — make it live, in one call (the same code path as the settings-page 提交 button): merge `draft.json` into the system's **single** official contract `~/.dasep/openapi-forge/contracts/<system>/contract.json`, flip the ledger row to `committed`, and retire that system's other committed rows to `superseded` (several 「已提交」rows are always resolved to the newest one).
    - **Which system, deterministically** (never guessing, never trying one by one): id → `system_code` → site origin (`baseUrl`) → the site address's `host-port` form (`http://localhost:3000` → `localhost-3000`). A `host-port` key only wins when exactly one registered system maps to it; ambiguity is reported, not resolved.
    - `systemId` may be the plain **forge identifier you used for recording** (e.g. `localhost-3000`); ownership is folded onto the real system row by the above rules. `baseUrl` narrows it further, and `forgeSystemId` names the workspace draft dir when they differ.
@@ -103,6 +128,7 @@ If the user already said "导入并生成" before the run started, skip the ques
 - **Relation fields never resolve**: they need a dialog row. Re-record in manual mode, open the dialog, open the dropdown — a rebuild on old corpus cannot invent the evidence.
 - **Rebuild wipes hand edits**: manual names / order survive only when marked as manual in display evidence; machine evidence always wins otherwise. Say so before recompiling.
 - **Identifier looks like a URL** (`localhost-3000`) and the import says "系统未登记": the identifier is a workspace key, not a system code. Do not register a duplicate system — pass the system's `systemId`/`system_code` (or `baseUrl`) and the tool folds ownership onto the existing row, adopting the already-generated draft.
+- **"Help, I need the draft under the system's dir"**: you don't. 2026-11-19 实报：模型先 `运行命令` 失败、再 `read` 分段读 2871 行 `draft.json` 准备 `write` 重写，最后 94 秒零帧被静默看门狗掐掉。workspace 目录名只是 key，归属由工具内部解析；需要物理副本时用 `pwsh Copy-Item`，不要 read+write。
 - **Version history explodes**: one delta file per rebuild is wrong. Keep a single `history/changes.json` with added/removed/changed node names, and skip the write entirely when the fingerprint is unchanged.
 
 ## Safety (hard rules)
@@ -114,7 +140,10 @@ If the user already said "导入并生成" before the run started, skip the ques
 - No login state kept: temporary profile, deleted on stop. Users who want persistence enable "keep login" in Settings · Contract generation themselves.
 - Corpus stays in the workspace: not uploaded, not shared, not in log bodies; kept by default.- Never call a write endpoint of the client system. Capture depends on the user's real clicks.
 - Recording acts as the user; confirm the target address explicitly before starting.
-- `autoCrawl` takes the window over from the user. Confirm before enabling, prefer a small `crawlMaxPages` on the first run, and never whitelist a label that writes data.
+- `autoCrawl` takes the window over from the user. If the setting is already on, that consent was
+  given on the settings screen — do not re-ask in text; if it is off, confirm with a question card
+  (`ask_user_question`) before enabling, prefer a small `crawlMaxPages` on the first run, and never
+  whitelist a label that writes data.
 
 ## Done when
 

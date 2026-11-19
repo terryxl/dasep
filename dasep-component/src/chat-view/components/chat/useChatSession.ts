@@ -145,8 +145,13 @@ const MODEL_RESPONSE_TIMEOUT_MS = 30_000;
  * 首帧一到就被清掉。此后若模型中途挂住（上游 provider 断流不再出帧 / 工具调用卡死 /
  * TCP 半开收不到帧），原先没有任何兜底 —— working 永远是 true，执行块永久停在
  * 「思考执行 · 共用时 N」扫描态且 Composer 卡在停止按钮，只能切会话解冻。
+ *
+ * 2026-11-19 实测把 90s 抬到 270s：长上下文（40k+ input）下 GLM 一类 provider 的
+ * 「零帧静默」经常 90–150s，90s 一刀切会把还在正常思考的回合连续误杀
+ * （`session-e69daab1` 那轮 silentMs=94084 被停，事后它其实还在推进）。
+ * 真卡死的代价只是用户多等 4 分钟；误杀的代价是整轮白跑 + 上下文重新热一遍。
  */
-const TURN_IDLE_TIMEOUT_MS = 90_000;
+const TURN_IDLE_TIMEOUT_MS = 270_000;
 
 /**
  * 有未回收的工具调用时的静默阈值（ms）：显著放宽。
@@ -164,7 +169,7 @@ const TURN_TOOL_IDLE_TIMEOUT_MS = 15 * 60_000;
  * 就是「90 秒一个字节都没有」→ 被看门狗误杀（2026-11-15 15:48 那轮实测：最后一条
  * `approval/decided` 后 94 秒被停，而 provider 当时正在跑仓库级 `Get-ChildItem -Recurse`）。
  * 正信号只能取「本轮出现过 provider 工具的审批」（说明执行权在上游手里）→ 抬到 5 分钟，
- * 既不会让真卡死无限等待，也不会把上游合法长任务一刀切在 90 秒。
+ * 既不会让真卡死无限等待，也不会把上游合法长任务一刀切在 270 秒。
  */
 const TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS = 5 * 60_000;
 
@@ -241,7 +246,7 @@ function pendingSubmitsOf(sid: string): PendingSubmit[] {
  * `model/selection`、`request/header`、`request/context`、`session/title*`、
  * `permission/preset`、`sandbox/mode`…）会把 90s 静默阈值一次次续命。
  * 实测那轮压缩：上游 166s 才回 PI_AI_ERROR，期间用户在弹层里切了几次模型，
- * 4 帧 `model/selection` 把计时推后到 119.9s → 看门狗（+90s = 209s）永远晚于
+ * 4 帧 `model/selection` 把计时推后到 119.9s → 看门狗（+270s = 389s）永远晚于
  * 上游报错 → 用户看到「准备上下文…」一直转、没有任何兜底。
  *
  * 白名单只收「模型/工具/命令确实在动」的事件；新增 DSH 事件时若属于进展语义，
@@ -1182,6 +1187,12 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         setCompactionStatus("done");
         // 注：视图不再按压缩 replace 折叠历史（2026-11-06 收紧），压缩不产生「加载更早」
         // 空间，hasMore 交给快照/翻页帧（frame.hasMore / page.hasMore）自然驱动。
+      } else if (type === "compaction/end") {
+        // 失败压缩只有 start/end + error、不产 summary/checkpoint（见 chatProjection 注释）。
+        // 不置 failed 就会永久停在 compacting；而即时分隔线恢复后这会让用户一直看到
+        // 「正在压缩上下文…」——必须在这里收口成失败态（2026-11-19）。
+        const err = asStr(asRecord(rec.data)?.error);
+        if (err !== undefined && err !== "") setCompactionStatus("failed");
       }
       // 工具调用计数（供静默看门狗：有未回收的 tool/call 时用放宽阈值，长命令 / 等审批不算卡死）。
       if (type === "tool/call") pendingToolsRef.current += 1;
@@ -1687,7 +1698,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           // 切页回来（2026-11-06 问题4）：快照里没有 activeAttempt，但本轮提问仍未被
           // claim 写进历史 = 还停在「准备上下文」阶段。必须复位 working，否则 useTurns
           // 产出 turn.active=false → ExecutionBlock 不显示「准备上下文…」占位、用户
-          // 刚发出的问题看着像凭空消失。看门狗会按既有 90s 静默阈值兜底收敛。
+          // 刚发出的问题看着像凭空消失。看门狗会按既有 270s 静默阈值兜底收敛。
           setWorking(true);
           log.info("切页重挂载：恢复未落库提问与准备中占位", {
             op: "follow",
@@ -1761,7 +1772,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
           }
           // 真实链路活动：刷新静默看门狗计时（snapshot 不算，见 touchActivity）。
           // ⚠️ 只认「进展事件」白名单：旁路事件（切模型 model/selection、request/header、
-          //    request/context、session/title*…）不代表本轮在动，算进去会把 90s 静默兜底
+          //    request/context、session/title*…）不代表本轮在动，算进去会把 270s 静默兜底
           //    无限续命（/compact 卡 166s 的实锤根因，见 PROGRESS_EVENT_TYPES 注释）。
           const evType = asStr(ev.type);
           if (evType !== undefined && PROGRESS_EVENT_TYPES.has(evType)) touchActivity();
@@ -1831,6 +1842,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     setErrorKind(null);
     // 自动停止原因随会话切换/重开一并复位（否则上一会话的中断原因会挂到新会话末轮）。
     setAbortReason(null);
+    // 压缩状态随会话复位（2026-11-19）：即时分隔线恢复后，上一会话残留的
+    // compacting/failed 挂到新会话会显示一条不属于它的压缩提示。
+    setCompactionStatus(null);
     // 排队镜像与会话绑定：切会话/重开必须清空（DSH 侧真源仍保留，重连后不再重建本地镜像）。
     queuedRef.current = [];
     setQueuedFollowups([]);
@@ -1860,7 +1874,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
    * 「链路静默」看门狗巡检（working 期间每 {@link IDLE_CHECK_INTERVAL_MS} 一次）。
    *
    * 判据 = 「距上次**真实帧**的时长」超过阈值，按「谁在执行」分三档：
-   *  - 无未回收的 DSH 工具调用、也没见过 provider 自带工具 → {@link TURN_IDLE_TIMEOUT_MS}（90s）；
+   *  - 无未回收的 DSH 工具调用、也没见过 provider 自带工具 → {@link TURN_IDLE_TIMEOUT_MS}（270s）；
    *  - 有 DSH 工具在跑（长命令 / 等审批）→ {@link TURN_TOOL_IDLE_TIMEOUT_MS}（15min）；
    *  - 本轮出现过 provider 自带工具（`opencode:*`，DSH 侧看不到 tool 帧）→
    *    {@link TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS}（5min）。
@@ -1874,7 +1888,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   const checkIdle = useCallback(async () => {
     if (!workingRef.current) return;
     // 2026-11-18 实报：429 退避重试期间**链路本来就没有任何帧**（本轮静默 94s），
-    // 看门狗按 90s 判「卡死」→ cancel 掉正在重试的回合 → 用户看到「回复中断」，
+    // 看门狗按 270s 判「卡死」→ cancel 掉正在重试的回合 → 用户看到「回复中断」，
     // 而模型下一步要发出的问询卡片（继续/停止）根本没机会出现。
     // 重试是明确的"还在跑"状态，不属于卡死：跳过本轮判定并刷新计时。
     if (retryingRef.current !== null) {
@@ -1882,7 +1896,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       return;
     }
     const silentMs = Date.now() - lastActivityAtRef.current;
-    // 三档阈值：DSH 工具在跑（15min）> provider 自带工具在跑（5min）> 纯静默（90s）。
+    // 三档阈值：DSH 工具在跑（15min）> provider 自带工具在跑（5min）> 纯静默（270s）。
     const providerTool = providerToolAtRef.current > 0;
     const timeout = pendingToolsRef.current > 0
       ? TURN_TOOL_IDLE_TIMEOUT_MS
@@ -1895,7 +1909,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
       try {
         // ★ 2026-11-17：除了「授权问答」，还要把「模型问询（ask_user_question）」算进正常等待。
         //   问询挂起时链路本来就没有帧：只查 approvalPending 会把「等用户选选项」当成卡死，
-        //   90s 后自动 cancel —— 用户看到的就是「切页回来/没来得及答就回复中断」。
+        //   270s 后自动 cancel —— 用户看到的就是「切页回来/没来得及答就回复中断」。
         const [asks, questions] = await Promise.all([
           client.approvalPending(sid),
           client.userQuestionPending(sid),
@@ -1994,7 +2008,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
    * ⚠️ 必须用 `gateArmedRef` 区分「本轮真的开始过」与「还没发过消息」——
    *    否则首次渲染（working=false）就会把刚拿到的票释放掉。
    * 这条 effect 覆盖**所有**结束路径（正常 turn/end、用户停止、30s 首帧超时、
-   * 90s/15min 静默看门狗强断、提交异常），所以不必在每个 setWorking(false) 处各写一次。
+   * 270s/15min 静默看门狗强断、提交异常），所以不必在每个 setWorking(false) 处各写一次。
    */
   useEffect(() => {
     if (!gateArmedRef.current) return;
@@ -2393,9 +2407,16 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
             });
           } else {
             if (cmdName === "/compact") {
-              // 不自动清除——行内分隔线作为永久标记保留在聊天流中。
-              // compaction/summary 事件到达时也会 setCompactionStatus("done")，保持一致。
-              setCompactionStatus("done");
+              // 不自动清除——分隔线作为永久标记保留在聊天流中。成功由 checkpoint 折叠线表达。
+              // ⚠️ 不能只看 commandId 就标 done：vendor 命令返回 commandId 但执行失败时
+              // result.kind='error'（真机 2026-11-19：billion-context 拒绝 dsh 原生压缩，
+              // compaction/end 带 error、command/done kind=error）→ 误标 done 会让用户以为
+              // 压缩成功，而投影层又没有 checkpoint，最终界面上什么标记都没有。
+              if (resp?.result?.kind === "error") {
+                setCompactionStatus("failed");
+              } else {
+                setCompactionStatus("done");
+              }
             }
             return true;
           }

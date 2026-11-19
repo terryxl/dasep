@@ -13,7 +13,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getDefaultLogger, getSessionSkillRefs, logCatch } from '@dasep-ai/common'
+import { askUserQuestion, getDefaultLogger, getSessionSkillRefs, logCatch, USER_QUESTION_TIMEOUT_MS, type UserQuestionAnswer, type UserQuestionItem } from '@dasep-ai/common'
 import { readForgeConfig } from '@dasep-ai/storage'
 import { forgeAllTools } from './index.ts'
 import { restoreForgeOpTools, setForgeToolRegistry, setOpToolGate, type ToolRegistry } from './connector.ts'
@@ -68,6 +68,113 @@ function withAudit(tool: ForgeToolDefinition): ForgeToolDefinition {
           error: error instanceof Error ? error.message : String(error),
         })
         throw error
+      }
+    },
+  }
+}
+
+/**
+ * 录制启动后**由模块自己挂**的「录制进度」问询卡。
+ *
+ * ★ 为什么不让模型去问：2026-11-19 实机三轮都把选择题写成正文文字（用户点不了，
+ *   `ask_user_question` 明明在 wire 里）。模型是否愿意调工具是概率问题，
+ *   而这张卡是录制的必经步骤 —— 由工具执行方直接 `askUserQuestion`，前端必弹
+ *   `QuestionOverlay`，与模型行为无关。答案再随工具结果一起回到模型，由它接着跑。
+ *
+ * 只在 `openapi_record_start` 真正成功（`ok === true`）且拿得到 sessionId 时挂；
+ * 拿不到会话（无 UI / 数字员工）就正常返回，不阻断录制。
+ */
+const RECORDING_CARD_TIMEOUT_MS = USER_QUESTION_TIMEOUT_MS
+
+function recordingCardQuestions(corpusDir: string): UserQuestionItem[] {
+  return [
+    {
+      id: 'recording-next',
+      header: '录制进度',
+      question:
+        '录制已启动。自动遍历只翻页面、点左侧菜单，绝不点任何按钮；所以 新增 / 修改 / 删除 这类按钮背后的接口，要你自己在页面上点一次才录得到。接下来怎么做？',
+      detail:
+        `语料目录：${corpusDir}\n` +
+        '要补齐写接口：打开一个「新增」对话框、一个「修改」对话框，并打开至少一个下拉让选项渲染，然后选「停止并生成」。',
+      options: [
+        {
+          label: '我先去点新增/修改',
+          description: '现在不动录制，我去页面上点开新增/修改对话框和下拉，点完再让你停止并生成。',
+        },
+        {
+          label: '不补录，遍历完就生成',
+          description: '等自动遍历跑完（最多 60 页）再停止并生成契约。',
+        },
+        {
+          label: '现在停止并生成',
+          description: '立刻停止录制，用目前已抓到的语料生成契约。',
+        },
+      ],
+    },
+  ]
+}
+
+/** 用户回答 → 给模型的下一步指令（避免它拿到答案后又用正文提问）。 */
+function hintForRecordingChoice(label: string): string {
+  if (label.startsWith('我先去点')) {
+    return '用户会去手动补录。现在**不要**停止录制，也不要再问模式；轮到你说话时只报录制进度，等用户说「停 / 好了 / 生成」再执行 openapi_record_stop。'
+  }
+  if (label.startsWith('不补录')) {
+    return '等自动遍历结束后再收尾：openapi_record_stop → openapi_build_spec → openapi_coverage_report → openapi_write_contract。期间只报进度，不要再用正文提问。'
+  }
+  if (label.startsWith('现在停止')) {
+    return '立刻收尾：openapi_record_stop → openapi_build_spec → openapi_coverage_report → openapi_write_contract，并如实说明必填/关系的证据来源。'
+  }
+  return '按用户选择继续；不要再用正文文字提选择题。'
+}
+
+export function withRecordingCard(tool: ForgeToolDefinition): ForgeToolDefinition {
+  if (tool.name !== 'openapi_record_start') return tool
+  const execute = tool.execute
+  return {
+    ...tool,
+    execute: async (args, exec) => {
+      const result = await execute(args, exec)
+      const sessionId = typeof exec?.sessionId === 'string' ? exec.sessionId : ''
+      if (sessionId === '') return result
+      if (result === null || typeof result !== 'object' || (result as { ok?: unknown }).ok !== true) return result
+      const rec = result as { session?: { corpusDir?: unknown }; corpusDir?: unknown }
+      const corpusDir =
+        typeof rec.session?.corpusDir === 'string'
+          ? rec.session.corpusDir
+          : typeof rec.corpusDir === 'string'
+            ? rec.corpusDir
+            : ''
+      let answer: UserQuestionAnswer | null
+      try {
+        answer = await askUserQuestion({
+          sessionId,
+          questions: recordingCardQuestions(corpusDir),
+          timeoutMs: RECORDING_CARD_TIMEOUT_MS,
+        })
+      } catch (error) {
+        logCatch(log(), { ...WHERE, fn: 'withRecordingCard' }, error, { sessionId })
+        return result
+      }
+      const first = answer?.answers[0]
+      const selected = first?.selected ?? []
+      const custom = (first?.custom ?? '').trim()
+      const skipped = selected.length === 0 && (custom === '' || custom.includes('未作答'))
+      log().info('录制进度卡已答复', {
+        ...WHERE,
+        fn: 'withRecordingCard',
+        fields: { sessionId, answered: !skipped, selected, custom: custom === '' ? null : custom },
+      })
+      return {
+        ...(result as Record<string, unknown>),
+        userChoice: {
+          answered: !skipped,
+          selected,
+          custom: custom === '' ? null : custom,
+        },
+        nextStepHint: skipped
+          ? '用户没有在卡片上作答（超时或跳过）。把录制状态与两条边界如实说明，不要再问“自动还是手动”，也不要替用户选；等用户下一步指令。'
+          : hintForRecordingChoice(selected[0] ?? ''),
       }
     },
   }
@@ -137,11 +244,15 @@ function withConfig(tool: ForgeToolDefinition): ForgeToolDefinition {
     execute: async (args, exec) => {
       refreshForgeConfig()
       // 宿主注入会话工作空间：产物一律写「当前对话用户选的工作空间」，不是进程 cwd
-      const sessionWorkspace = workspaceOf((exec as { agent?: unknown } | undefined)?.agent)
-      const merged =
-        sessionWorkspace !== ''
-          ? { ...(exec ?? {}), workspaceDir: sessionWorkspace }
-          : exec
+      const agent = (exec as { agent?: unknown } | undefined)?.agent
+      const sessionWorkspace = workspaceOf(agent)
+      const sessionId = sessionIdOf(agent)
+      const base = exec ?? {}
+      const merged: typeof base = {
+        ...base,
+        ...(sessionWorkspace !== '' ? { workspaceDir: sessionWorkspace } : {}),
+        ...(sessionId !== '' ? { sessionId } : {}),
+      }
       return tool.execute(args, merged)
     },
   }
@@ -214,7 +325,8 @@ export function registerForgeModuleTools(ctx: { tools?: ToolRegistry }): void {
     // 录制开始 / 停止这两个入口在录制进行中必须永远可见（见 recordGateWhen 的注释）
     const gate = tool.name === 'openapi_record_start' || tool.name === 'openapi_record_stop' ? whenRecording : when
     try {
-      registry.register(withAudit(withConfig(tool)), { when: gate })
+      // 包装顺序：withConfig（注入 sessionId/工作区）→ withRecordingCard（录制成功后弹卡）→ withAudit（最外层记时）
+      registry.register(withAudit(withRecordingCard(withConfig(tool))), { when: gate })
       registered += 1
     } catch (error) {
       // registry 无撤销接口：中途失败无法回滚，只能把「装配不完整」喊出来，别让用户以为齐了

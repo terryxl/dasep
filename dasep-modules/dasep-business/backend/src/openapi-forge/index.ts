@@ -73,14 +73,14 @@ const recordStartTool: ForgeToolDefinition = {
       autoLogin: {
         type: 'boolean',
         description:
-          'auto-login with the credential saved for this business system (default false). Matching: systemId → registered origin of targetUrl; never tries credentials across systems.',
+          '自动登录（从「设置 · 业务系统」的加密凭据取账号密码填表并点登录）。**省略即沿用「设置 · 契约生成」里的自动登录开关**——设置里已开启时不要再来问用户，直接调用；显式 false 才是强制手动登录。Matching: systemId → registered origin of targetUrl; never tries credentials across systems.',
       },
       username: str('可选：覆盖 vault 里的用户名（仅调试用；填了就不读凭据库）'),
       password: str('可选：覆盖 vault 里的密码（仅调试用；不落盘、不回显）'),
       autoCrawl: {
         type: 'boolean',
         description:
-          '自动遍历页面与左侧菜单（默认 false：完全由用户自己点）。开启后**仍然不会点任何按钮**——新增/修改/删除 只能由用户手动点击采集，回复里必须讲清。',
+          '自动遍历页面与左侧菜单。**省略即沿用「设置 · 契约生成」里的自动遍历开关**——设置里已开启时不要再来问用户，直接调用；显式 false 才是完全由用户自己点。开启后**仍然不会点任何按钮**——新增/修改/删除 只能由用户手动点击采集，回复里必须讲清。',
       },
       extraUrls: {
         type: 'array',
@@ -482,7 +482,8 @@ const coverageTool: ForgeToolDefinition = {
 const writeContractTool: ForgeToolDefinition = {
   name: 'openapi_write_contract',
   description:
-    '把编译后的契约写成 contract/draft.json 与 contract-manifest.json（含 specHash、corpusHash、风险分布、覆盖摘要）。只写 draft，approve 必须由人工完成。draft.json 是**唯一**契约文件：连接器、设置页导入、commit 都读它，不再另写 YAML。写盘成功后自动把这份 draft 登记到业务系统表（dasep_business_system_openapi，status=draft），系统接入页即可看到「所属系统 + 模块 + 状态」。',
+    '把编译后的契约写成 contract/draft.json 与 contract-manifest.json（含 specHash、corpusHash、风险分布、覆盖摘要）。只写 draft，approve 必须由人工完成。draft.json 是**唯一**契约文件：连接器、设置页导入、commit 都读它，不再另写 YAML。写盘成功后自动把这份 draft 登记到业务系统表（dasep_business_system_openapi，status=draft），系统接入页即可看到「所属系统 + 模块 + 状态」。' +
+    '【禁止手工搬运】工作区目录名（如 localhost-3000）只是 key，系统归属由本工具与 openapi_import_contract 内部解析；不要用 read+write 把 draft.json 复制/重写到别的目录，也不要 shell 搬 contract/ —— 需要物理副本时才用 pwsh Copy-Item。',
   parameters: {
     type: 'object',
     properties: {
@@ -627,6 +628,7 @@ const importContractTool: ForgeToolDefinition = {
     '`~/.dasep/openapi-forge/contracts/<系统>/contract.json`，台账里置 committed，' +
     '并把该系统其它「已提交」行退成 superseded（多条只认最新）。' +
     '只在用户明确表示要导入/生效时调用；执行前应先用一句话说明「会写入正式契约文件」。' +
+    '**不需要也不许手工复制 draft.json**：传 systemId + forgeSystemId 即可，本工具会自动在工作区各 forge 目录按契约 origin 找到 draft 并补登记（这一步就是「迁移」）。' +
     '系统归属只认四种确定性依据：id 精确 → system_code 精确 → 站点地址同源（`baseUrl`）→ 站点地址的 host-port 标识（如 `localhost-3000`）；' +
     '四条都不中就把已登记系统列出来让用户指认，绝不自己造系统行、绝不逐个试。' +
     '找不到 draft 时会尝试把工作区里已生成但没登记上的 draft 补登记再提交。',

@@ -21,7 +21,10 @@
  *    → `resetSessionSkillRefs` 清空。
  *  - 同一轮内模型成功调用内核 `skill` 工具（`tools/post-execute`）：`addSessionSkillRef`
  *    追加（不 reset），下几轮继续有效。
- *  - 会话删除：`forgetSessionSkillRefs`。进程重启：内存即失。
+ *  - 会话删除：`forgetSessionSkillRefs`。进程重启：内存即失 —— **故 2026-11-19 起改由宿主
+ *    把激活集落进 `dasep_session_meta.extra.skillRefs`，启动时用
+ *    `hydrateSkillRefs` 回填**（此前重启即空，导致「还在录制、下一轮只说继续」时
+ *    `openapi_record_stop` 直接从 wire 消失）。
  *
  * ## 消费方
  *

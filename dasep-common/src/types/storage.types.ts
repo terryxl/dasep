@@ -161,6 +161,17 @@ export interface ISessionMetaStore {
         sessionId: string,
         entry: { reason: string; turnSeq?: number; atMs: number },
     ): Promise<SessionMetaRow>
+    /**
+     * 覆盖某会话「已激活技能集」（`extra.skillRefs`）。
+     *
+     * 为什么落库：技能激活此前只活在宿主进程内存（`skill-ref-store` 的 Map），
+     * 进程一重启就空 —— 用户还在录制，下一轮「继续」没敲 `/技能`，`openapi_record_stop`
+     * 直接从 wire 消失（2026-11-19 实机事故：三条「继续」写成 `activated: []`）。
+     * 落进会话元数据后，宿主启动时按本表重新装载，重启不再丢激活。
+     *
+     * 传空数组 = 显式关闭（与 `/关闭技能` 同义）。
+     */
+    recordSkillRefs(sessionId: string, skills: readonly string[]): Promise<SessionMetaRow>
     /** 会话元数据列表；pinnedOnly=true 只取已置顶（按 created_at 升序） */
     list(opts?: { pinnedOnly?: boolean }): Promise<SessionMetaRow[]>
     /** 删除该会话的元数据行（会话被真删除时同步清理；删除不存在的行为空，幂等） */

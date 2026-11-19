@@ -185,6 +185,53 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         return toSessionRow(row)
     }
 
+    /**
+     * 覆盖「该会话已激活的技能集」——落 `dasep_session_meta.extra.skillRefs`。
+     *
+     * 真源口径：技能激活决定的是**工具可见性**（`skillToolWhen` 每轮实时读内存镜像），
+     * 此前这份镜像只活在宿主进程里，进程重启即空 → 用户还在录，下一轮「继续」不带
+     * `/技能` 时 `openapi_record_stop` 从 wire 消失（2026-11-19 实机）。落库后宿主启动
+     * 时重新装载，重启不再丢激活。空数组 = 显式关闭（与 `/关闭技能` 等价）。
+     *
+     * 只改 `extra.skillRefs` 一个键，`extra` 里其它键（如 `abortReasons`）原样保留。
+     */
+    async function recordSkillRefs(sessionId: string, skills: readonly string[]): Promise<SessionMetaRow> {
+        const prev = await read(sessionId)
+        let extra: Record<string, unknown> = {}
+        if (prev?.extra) {
+            try {
+                const parsed: unknown = JSON.parse(prev.extra)
+                if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                    extra = parsed as Record<string, unknown>
+                }
+            } catch {
+                extra = {}
+            }
+        }
+        // 去重 + 丢非法值（空串 / 非字符串），绝不把脏值写进激活集
+        const clean = [
+            ...new Set(skills.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim())),
+        ]
+        const json = JSON.stringify({ ...extra, skillRefs: clean })
+        if (prev !== undefined) {
+            await db.exec(
+                `UPDATE dasep_session_meta
+                    SET extra = ?, version = version + 1, updated_at = strftime('%s','now')*1000
+                  WHERE session_id = ?`,
+                [json, sessionId],
+            )
+        } else {
+            await db.exec(
+                `INSERT INTO dasep_session_meta
+                   (session_id, extra, version, created_at, updated_at)
+                 VALUES (?, ?, 0, strftime('%s','now')*1000, strftime('%s','now')*1000)`,
+                [sessionId, json],
+            )
+        }
+        const row = (await db.query<RawSessionRow>(SESSION_SELECT, [sessionId]))[0]
+        return toSessionRow(row)
+    }
+
     return {
         get: (sessionId) => read(sessionId),
         setTitle: (sessionId, userTitle) => upsert(sessionId, { user_title: userTitle }),
@@ -194,6 +241,7 @@ export function createSessionMetaStore(db: IAppDb): ISessionMetaStore {
         setPermission: (sessionId, permission) => upsert(sessionId, { permission }),
         setModel: (sessionId, model) => upsert(sessionId, { model }),
         recordAbortReason: (sessionId, entry) => recordAbortReason(sessionId, entry),
+        recordSkillRefs: (sessionId, skills) => recordSkillRefs(sessionId, skills),
         list: async (opts) => {
             if (opts?.pinnedOnly) {
                 const rows = await db.query<RawSessionRow>(

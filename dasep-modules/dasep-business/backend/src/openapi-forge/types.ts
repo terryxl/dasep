@@ -44,6 +44,14 @@ export interface ForgeToolExec {
    * 宿主没注入时回落到配置项，再回落到进程 cwd。
    */
   workspaceDir?: string
+  /**
+   * 当前会话 id（宿主注入）。
+   *
+   * 用途只有一个：录制启动后，由**模块自己**挂一张「录制进度」问询卡（`askUserQuestion`），
+   * 而不是指望模型自觉在正文里提问 —— 2026-11-19 实机多次证明模型会把选择题写成普通文字，
+   * 用户点不了。缺省也能跑：没有会话 id 就不挂卡，正常返回。
+   */
+  sessionId?: string
 }
 
 /** 工具定义（**结构与宿主 ToolDefinition 对齐**，但不 import 它）。 */
