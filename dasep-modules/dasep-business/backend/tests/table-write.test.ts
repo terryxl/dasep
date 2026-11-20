@@ -108,13 +108,25 @@ test('执行：找不到行 → row_not_found', () => {
     )
 })
 
-test('执行：delete 在数据层是能删的（拦它的是授权，不是实现）', () => {
-    const total = queryTable(BAL, { limit: 200 }).total
-    const row = rowById(ROW_ID)
+test('执行：契约里没有 delete 能力 → 数据层也拒（no_capability，与页面侧文案同一句）', () => {
+    assert.throws(
+        () => deleteRow(BAL, ROW_ID),
+        (e: unknown) =>
+            e instanceof TableQueryError &&
+            e.code === 'no_capability' &&
+            /该表单没有「删除」能力：契约里没有 delete 接口/.test(e.message),
+    )
+    // 数据没被动过
+    assert.ok(rowById(ROW_ID) !== undefined)
+})
+
+test('执行：有 delete 能力的演示表，数据层能删（拦它的仍是授权，不是实现）', () => {
+    // 凭证管理（契约里有 delete）：演示目录未标记真实系统 ⇒ 数据层可写
+    const VOUCHER = 'yonyou-prod.voucher'
+    const total = queryTable(VOUCHER, { limit: 200 }).total
+    const row = queryTable(VOUCHER, { limit: 200 }).rows.find((r) => r.id === ROW_ID)
     assert.ok(row !== undefined)
-    const r = deleteRow(BAL, ROW_ID)
+    const r = deleteRow(VOUCHER, ROW_ID)
     assert.equal(r.id, ROW_ID)
-    assert.equal(r.row.subjectName, row.subjectName)
-    assert.equal(queryTable(BAL, { limit: 200 }).total, total - 1)
-    assert.equal(rowById(ROW_ID), undefined)
+    assert.equal(queryTable(VOUCHER, { limit: 200 }).total, total - 1)
 })

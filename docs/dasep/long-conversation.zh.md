@@ -479,7 +479,14 @@
 
 **参数是 5 个不是 2 个**：`headroomTokens`（vendor 默认 **65536**；32K 窗口下 `resolveCompactSpec` 的压力预算 `W−输出预留−headroom` 恒为负 → 抛 `TargetPressureConfigError` 后跳过，压缩永不触发）、`maxTokens`（摘要 LLM 输出上限，默认跟随 headroom）、`retainTokens`（绝对尾部 token 数，>0 时**盖掉** `retainRatio`，故界面允许填 0 表示用比例、二者二选一注入）此前既无 UI 也无注入，现全部收口；`preset-dasep.yml` 里的写死 `modelPolicies` 已删除，压缩组整体移出 preset（preset 内嵌同名 id 会污染 `entryMap`，让顶层覆盖打错目标）。
 
-**生效时机**：改设置 → 重跑 `pnpm dev:all`（或 `--ensure-dsh-env`）→ **重启 DSH**（插件从 disabled → enabled 涉及实例化，HMR 不保证）。验收判据：会话 jsonl 出现 `compaction/start|summary|end` 事件、日志出现 `compaction (step pressure): shadowed ...`、`/compact` 被当命令执行。员工单聊/任务会话同享这份顶层配置。
+**生效时机**：改设置 → **保存即补写 profile patch**（2026-11-20 起，见下）→ **重启 DSH**（插件从 disabled → enabled 涉及实例化，HMR 不保证）。验收判据：会话 jsonl 出现 `compaction/start|summary|end` 事件、日志出现 `compaction (step pressure): shadowed ...`、`/compact` 被当命令执行。员工单聊/任务会话同享这份顶层配置。
+
+**2026-11-20 补写（#9：修「保存了却不生效」）**：上面那条链只在 `dev-all` 启动时快照一次 —— 设置页改完 `maxTokens` 点保存，`config.yml` 变了、控制台报「已保存」，但 profile patch 里还是旧数，要等下次 `pnpm dasep` 才更新。现在 `setLongConversationConfig` 保存成功后顺手调 `dasep-config/syncCompaction`：
+
+- 宿主侧 `dasep-desktop/host/compaction-patch-sync.ts` 读 `config.yml` 的 `dialog.slidingWindow`（清洗区间与 `compaction-override.mjs` 逐项一致）→ 生成同样的三条顶层覆盖行 → **手术式替换**（只删/写 `compaction-basic` / `command-compact` / `tool-result-pruner` 三条块及其托管注释，其余行逐字保留）→ tmp+rename 原子落盘；
+- profile 定位：`DSH_HOME`（env 优先，否则 `~/.dasep/dsh`）下 `profiles/*/cordis.patch.yml`；**只有恰好一个 profile 时才写**，多个则回 `patchPath=null` + 原因（不猜谁在用）；
+- 幂等：数值没变就不写盘（`changed=false`，不误报「需重启」）；`tests/compaction-patch-sync.test.ts` 5 项覆盖「只换三条 / 原位替换 / 幂等 / 无块时追加」；
+- 仍**不热生效**：写完由设置页回显「已写入，重启生效」。`dev-all` 下次启动照旧按 `config.yml` 重算整份 patch，两边同源，不会打架。
 
 ---
 
@@ -645,7 +652,7 @@ rebuild 档案 = 镜像表本身（P1-2b 按旧 sessionId 直读），`removeByS
 
 | 键 | 默认 | clamp | 消费点 |
 |---|---|---|---|
-| `dialog.slidingWindow.compactionThresholdRatio` | 0.8 | 0.5~0.95 | `compaction-override.mjs` + `dev-all.js` 注入 profile patch 顶层 compaction-basic（**改后需重跑 dev-all + 重启 DSH**） |
+| `dialog.slidingWindow.compactionThresholdRatio` | 0.8 | 0.5~0.95 | `compaction-override.mjs` + `dev-all.js` 注入 profile patch 顶层 compaction-basic（dev-all 启动时快照）；保存设置时另由 `dasep-config/syncCompaction` 立即补写 —— **两者都要重启 DSH 才生效** |
 | `dialog.slidingWindow.retainRatio` | 0.16 | 0.05~0.5 | 同上（`retainTokens>0` 时被盖掉；群聊投喂链路不消费） |
 | `dialog.slidingWindow.headroomTokens` | 2048 | 0~16384 | 同上；DSH 默认 65536 会让 32K 窗口压力预算恒负、压缩永不触发 |
 | `dialog.slidingWindow.maxTokens` | 4096 | 512~32768 | 同上；摘要 LLM 输出上限，DSH 默认 = headroomTokens |

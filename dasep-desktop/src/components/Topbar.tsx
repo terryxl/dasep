@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTaskCenter } from "../store/taskCenterStore.ts";
 import { ICONS, IconMenu, shell } from "@dasep-ai/component";
@@ -7,8 +7,13 @@ import { getFrontendConfig } from "@dasep-ai/component/src/chat-view/engine/fron
 /** 任务中心弹层：点开才加载（弹层 + 面板都不进首屏 chunk）。 */
 const TaskCenterPopover = lazy(() => import("./TaskCenterPopover.tsx"));
 
-// 顶部右侧「任务中心」入口：暂隐藏（保留全部逻辑与组件，后续置 true 即可恢复）。
-const SHOW_TASK_CENTER = false;
+// 顶部右侧「任务中心」入口：2026-11-20 重新打开。
+// 为什么必须开：它是**业务审核单的唯一人工入口**（弹层里的「业务审批（等待审核）」分区，
+// TaskCenterPanel#approvalTickets → approval/ticket-list → 通过/驳回 → ticket/respond）。
+// 10-27 按需求隐藏后，闸门判定 approve 建出的单（单号 AP-…）在界面上无处裁决，
+// 业务表写操作（删除/修改）看起来"提交成功但永远不生效"。组件与轮询逻辑一直是完整的，
+// 只是这一个开关挡着；恢复 = 置 true（无其他改动）。
+const SHOW_TASK_CENTER = true;
 
 // ───────────────── 窗口控制（无边框壳的最小化 / 最大化 / 关闭） ─────────────────
 // 壳已 decorations:false（tauri.conf.json），原生标题条没了，这三个按钮就是唯一出口；
@@ -103,18 +108,60 @@ function TopbarNav({ businessNav }: { businessNav: { id: string; caption: string
  *
  * ★ 2026-10-27：按需求移除「待审批」红胶囊与「设置」齿轮（设置入口统一到顶栏左侧
  *   菜单 MENU_ITEMS）；「任务中心」暂不显示（SHOW_TASK_CENTER=false），逻辑与组件保留。
+ *
+ * ★ 2026-11-20 交互改造（用户原话「不要弹出，鼠标放上可以那么显示，但是点击应该用页面打开」）：
+ *   - **悬停** → 出速览弹层（`TaskCenterPopover`，只读一览：运行中 / 待审单数）；
+ *   - **点击** → 进独立的「审批中心」页面（`page === 'approvals'`），不再切弹层。
+ *   悬停用「进入开 / 离开排期 200ms 关」而不是 `onMouseLeave` 立刻关：鼠标从按钮滑到弹层里
+ *   有一段空隙，立刻关会让人永远点不到弹层里的东西；两侧 pointerenter 都取消排期。
+ *   键盘可达性：焦点进入按钮（Tab）也开速览，Esc / 失焦排期关闭，点击仍走页面。
  */
-function TaskCenterEntry({ onOpenChat }: { onOpenChat: (sessionId: string) => void }) {
+function TaskCenterEntry({
+  onOpenChat,
+  onOpenApprovals,
+}: {
+  onOpenChat: (sessionId: string) => void;
+  onOpenApprovals: () => void;
+}) {
   const [taskOpen, setTaskOpen] = useState(false);
   const taskBtnRef = useRef<HTMLButtonElement>(null);
+  /** 关闭排期定时器（按钮/弹层两侧共用；进入任一侧即取消）。 */
+  const closeTimer = useRef<number | null>(null);
   const snap = useTaskCenter();
+
+  /** 取消关闭排期（鼠标进入按钮或弹层时调用）。 */
+  const cancelClose = useCallback(() => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, []);
+
+  /** 排期关闭：留 200ms 给鼠标跨过按钮与弹层之间的空隙。 */
+  const scheduleClose = useCallback(() => {
+    cancelClose();
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      setTaskOpen(false);
+    }, 200);
+  }, [cancelClose]);
+
+  // 卸载时清掉定时器，避免对着已卸组件的 setState。
+  useEffect(() => () => cancelClose(), [cancelClose]);
 
   /** 正在执行的任务数：running（在跑）+ stopping（已请求停止、尚未落终态）。 */
   const runningCount = useMemo(
     () => snap.jobs.filter((j) => j.status === "running" || j.status === "stopping").length,
     [snap.jobs],
   );
-  const taskTip = runningCount > 0 ? `任务中心 · 正在执行 ${runningCount}` : "任务中心";
+  /** 待审业务单据数（徽标上让「有单要批」一眼可见，不用悬停才发现）。 */
+  const pendingTickets = snap.approvalTickets.length;
+  const taskTip =
+    pendingTickets > 0
+      ? `审批中心 · ${pendingTickets} 张待审单（点击打开页面）`
+      : runningCount > 0
+        ? `任务中心 · 正在执行 ${runningCount}（点击打开审批中心）`
+        : "审批中心（点击打开页面，悬停看速览）";
 
   return (
     <>
@@ -126,10 +173,29 @@ function TaskCenterEntry({ onOpenChat }: { onOpenChat: (sessionId: string) => vo
         title={taskTip}
         aria-haspopup="dialog"
         aria-expanded={taskOpen}
-        onClick={() => setTaskOpen((v) => !v)}
+        onPointerEnter={() => {
+          cancelClose();
+          setTaskOpen(true);
+        }}
+        onPointerLeave={scheduleClose}
+        onFocus={() => {
+          cancelClose();
+          setTaskOpen(true);
+        }}
+        onBlur={scheduleClose}
+        onClick={() => {
+          // ★ 点击 = 进页面（不切弹层）。先收弹层，避免它悬在新页面上。
+          cancelClose();
+          setTaskOpen(false);
+          onOpenApprovals();
+        }}
       >
         {ICONS["filecheck"]}
-        {runningCount > 0 ? <span className={shell.dot}>{runningCount}</span> : null}
+        {pendingTickets > 0 ? (
+          <span className={shell.dot}>{pendingTickets}</span>
+        ) : runningCount > 0 ? (
+          <span className={shell.dot}>{runningCount}</span>
+        ) : null}
       </button>
       {taskOpen ? (
         <Suspense fallback={null}>
@@ -137,6 +203,9 @@ function TaskCenterEntry({ onOpenChat }: { onOpenChat: (sessionId: string) => vo
             anchorRef={taskBtnRef}
             onClose={() => setTaskOpen(false)}
             onOpenChat={onOpenChat}
+            onOpenApprovals={onOpenApprovals}
+            onPointerEnter={cancelClose}
+            onPointerLeave={scheduleClose}
           />
         </Suspense>
       ) : null}
@@ -146,8 +215,10 @@ function TaskCenterEntry({ onOpenChat }: { onOpenChat: (sessionId: string) => vo
 
 function TopbarStatus({
   onOpenChat,
+  onOpenApprovals,
 }: {
   onOpenChat: (sessionId: string) => void;
+  onOpenApprovals: () => void;
 }) {
   /** 本组件入口自声明的 name（供 dasep.modules.yml 的 builtin.excludes 配置引用）。 */
   const ENTRY_TASK_CENTER = "top-task-center";
@@ -167,9 +238,10 @@ function TopbarStatus({
   return (
     <div className={shell.tbRight} data-tauri-drag-region>
       {/* 任务中心：SHOW_TASK_CENTER=false 时不渲染 TaskCenterEntry ⇒ 不订阅 store ⇒ 轮询停。
-          逻辑与组件保留，后续将 SHOW_TASK_CENTER 置 true 即恢复入口。 */}
+          逻辑与组件保留；2026-11-20 已置 true（业务审核单只有这一个入口）。
+          悬停出速览弹层，点击进独立的「审批中心」页面。 */}
       {SHOW_TASK_CENTER && !excludes.includes(ENTRY_TASK_CENTER) ? (
-        <TaskCenterEntry onOpenChat={onOpenChat} />
+        <TaskCenterEntry onOpenChat={onOpenChat} onOpenApprovals={onOpenApprovals} />
       ) : null}
       {/* 无边框壳的窗口控制（浏览器 dev 下不渲染）。 */}
       <WindowControls />
@@ -195,6 +267,7 @@ export default function Topbar({
   onOpenExplorer,
   businessNav,
   onOpenChat,
+  onOpenApprovals,
 }: {
   onMenu: () => void;
   /** 折叠/展开左侧栏（Layout 持有状态，Sidebar 以 data-collapsed 隐藏）。 */
@@ -204,6 +277,8 @@ export default function Topbar({
   onOpenExplorer: () => void;
   businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[];
   onOpenChat: (sessionId: string) => void;
+  /** 打开「审批中心」独立页面（顶栏任务中心按钮的点击动作）。 */
+  onOpenApprovals: () => void;
 }) {
   return (
     <header className={shell.topbar} data-tauri-drag-region>
@@ -247,7 +322,7 @@ export default function Topbar({
         <IconMenu />
       </button>
       <TopbarNav businessNav={businessNav} />
-      <TopbarStatus onOpenChat={onOpenChat} />
+      <TopbarStatus onOpenChat={onOpenChat} onOpenApprovals={onOpenApprovals} />
     </header>
   );
 }

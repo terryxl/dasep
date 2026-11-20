@@ -29,6 +29,7 @@ import {
     MOCK_SCOPE,
 } from '../data/asset-auth.mock.ts'
 import type { AuthorizationEntry, InstallState } from '@dasep-ai/common'
+import { listForgeAuthorizationEntries, listForgeConnectorIds, listForgeOperations } from './forge-operation-catalog.ts'
 
 /** UI 用的资产态（市场卡片 / 详情 / 斜杠目录共用）。 */
 export interface AssetAuthView {
@@ -108,12 +109,25 @@ export function authAssetsForGate(): readonly AuthorizationEntry[] {
 
 /** 闸门快照（与 ApprovalGateSnapshot 同形）。 */
 export function buildGateSnapshot() {
+    // ★ 操作目录 + 授权条目都来自已部署的 forge 连接器清单（不是空数组）：
+    //   空目录会让 `toApprovalSubject` 认不出 `openapi_…` 物理工具名（删除/修改永远"不审"）；
+    //   空授权会让 fail-closed（无条目=拒绝）把 list 也一起拒掉（开闸即全锁）。
+    //   每次调用都重读清单 —— 生成 / 删除工具之后立刻生效，不需要重启。
+    const forgeOps = listForgeOperations()
+    const forgeConnectors = listForgeConnectorIds().map((connectorId) => ({ connectorId }))
     return {
         approvalPolicy: MOCK_APPROVAL_POLICY,
         scope: MOCK_SCOPE,
-        operations: [],
-        connectors: MOCK_CONNECTORS,
-        assets: authAssetsForGate(),
+        operations: forgeOps,
+        connectors: [...MOCK_CONNECTORS, ...forgeConnectors],
+        assets: [...authAssetsForGate(), ...listForgeAuthorizationEntries()],
+        /**
+         * ★ **本地形态只管业务操作**。skill / connector 的授权真源在云端
+         * （`AuthorizedAssetsDto`），本地没有清单；若在这里也按 fail-closed 判，
+         * 所有已装技能会立刻变成"未授权"而全部不可用。
+         * 闸门看到这个标记时，对非 operation 的 subject 一律放行（不建单、不拦）。
+         */
+        localOperationOnly: true,
     }
 }
 

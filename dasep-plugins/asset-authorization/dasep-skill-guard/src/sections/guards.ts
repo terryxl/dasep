@@ -91,9 +91,11 @@ import {
     getSessionChatMode,
     hasGrant,
     isBusinessTableTool,
+    isHeadlessSession,
     loadPermissionMatrix,
     registerPolicyAsk,
     requestsSandboxEscalation,
+    selfConfirmOf,
     buildApprovalIdempotencyKey,
     buildArgsSummary,
     createApprovalTask,
@@ -184,6 +186,14 @@ export interface ApprovalGateSnapshot {
     connectors?: readonly { connectorId: string }[]
     /** ★ 授权清单（`AuthorizationEntry` 全量：allow / deny / 无条目 → 有没有权限，§6.7） */
     assets?: readonly AuthorizationEntry[]
+    /**
+     * ★ **本地形态只管业务操作**（桌面本地部署时由 `buildGateSnapshot()` 置 true）。
+     *
+     * skill / 连接器的授权真源在云端（`AuthorizedAssetsDto`）；本地没有清单，
+     * 若也按 fail-closed 判，所有已装技能会瞬间变"未授权"而全部不可用。
+     * 置 true 时：非 `operation` 的 subject 一律直接放行（不建单、不拦）。
+     */
+    localOperationOnly?: boolean
 }
 
 /** 目录反查（由快照构建；与 `ApprovalCatalogLookup` 同构，判定器不碰 IO）。 */
@@ -217,6 +227,12 @@ export function toApprovalSubject(name: string, args: unknown, snap: ApprovalGat
         if (name === connectorId) return { kind: 'connector', connectorId }
         if (name.startsWith(`${connectorId}.`)) return { kind: 'operation', toolId: name }
     }
+    // ★ 操作目录直查（forge / MCP 的物理工具名不以 connectorId 为前缀，
+    //   如 `openapi_oas-sys-mwin3zks-27t_company_delete`）。目录里有 = 是可审操作。
+    //   不能靠名字前缀猜：forge 的短名被截断、加过 `_` 去重后缀，猜错就变成"审了别的动作"。
+    const ops = snap.operations ?? []
+    const hit = ops.find((o) => typeof o.toolId === 'string' && o.toolId === name)
+    if (hit !== undefined) return { kind: 'operation', toolId: name }
     // prompt-pack（注入式）等未归一调用 → 不审
     return undefined
 }
@@ -255,6 +271,23 @@ function riskFor(subject: ApprovalSubject, catalog: ApprovalCatalogLookup): Risk
  *
  * 异常一律 fail-closed deny（建单失败 = 审批通道不可信，不能静默放行、也不能让模型重试循环）。
  */
+/**
+ * 本次动作的动词（`create` / `update` / `delete` / `import` …）。
+ *
+ * 优先取命中规则的 L4 `match.verb`（策略自己说按哪个动词判的），
+ * 没有再按工具名末段推 —— 两处都不猜：推不出就返回空串，`selfConfirmOf` 只拿它做「删改强制审批」判断。
+ */
+function verbOfSubject(
+    verdict: { rule?: { match?: { verb?: readonly OperationVerb[] } } },
+    subject: ApprovalSubject,
+): string {
+    const fromRule = verdict.rule?.match?.verb?.[0]
+    if (fromRule !== undefined) return fromRule as string
+    if (subject.kind !== 'operation') return ''
+    const match = /([._])(create|update|delete|import|export|list|get)$/.exec(subject.toolId)
+    return match?.[2] ?? ''
+}
+
 export async function applyApprovalGate(
     input: ToolCallInput,
     facts: ExecFacts,
@@ -272,6 +305,11 @@ export async function applyApprovalGate(
     console.log(`[asset-auth-gate] subject=${subject ? JSON.stringify(subject) : 'undefined（不审）'}`)
     if (subject === undefined) {
         // 非四类（或提示词包注入，本期不接）→ 业务门不追加拦截
+        return next()
+    }
+    if (snap.localOperationOnly === true && subject.kind !== 'operation') {
+        // 本地形态：技能 / 连接器的授权清单在云端，本地没有真源 → 不审
+        console.log(`[asset-auth-gate] 本地形态只审业务操作，跳过 ${subject.kind}`)
         return next()
     }
     const catalog = snapshotCatalog(snap)
@@ -320,6 +358,49 @@ export async function applyApprovalGate(
     }
 
     if (verdict.action === 'approve') {
+        // ★ 本人确认（#13）：策略把审核人写成 `user:self` 时，不建单 —— 同轮问发起人一次。
+        //   绑定「能力 + 行主键 + 参数摘要」，同键本回合内只问一次（换行/换参数必重新确认）。
+        //   删改即使配成 self 也不降级（`selfConfirmOf` 内部强制回落到审批单）。
+        // ★ #14 互斥 + 无人值守降级：ask 与 approve 是**同一次调用的两个互斥出口**。
+        //   没有会话 id（无法做回合记忆/无授权条）或 headless 会话（数字员工/后台任务，
+        //   根本没人点「允许」）时，**不返回 ask**，直接落到下面的建单 —— 否则会白挂到超时被拒，
+        //   表现为「任务卡住」。降级方向永远是「更严」：问不到本人 → 交给审批人。
+        const self = selfConfirmOf(verdict, subject, input.args, verbOfSubject(verdict, subject))
+        const canAskSelf =
+            self !== undefined
+            && facts.sessionId !== undefined
+            && facts.sessionId !== ''
+            && !isHeadlessSession(facts.sessionId)
+        if (canAskSelf && self !== undefined && facts.sessionId !== undefined) {
+            if (hasGrant(facts.sessionId, self.key)) {
+                return next()
+            }
+            if (facts.callId !== undefined && facts.callId !== '') {
+                registerPolicyAsk(facts.callId, facts.sessionId, self.key)
+            }
+            log.info('本人确认：等待发起人在本轮确认一次', {
+                where: 'dasep-skill-guard/guards',
+                fields: { kind: subject.kind, name: input.name, key: self.key, row: self.rowId },
+            })
+            return {
+                kind: 'ask',
+                reason:
+                    `本次${self.label}需要你确认一次（仅本次，绑定该行与本次参数）。`
+                    + `\n${self.argsSummary === '' ? '' : `内容：${self.argsSummary}\n`}`
+                    + '点「允许」才会执行；拒绝或超时都不执行。',
+                displayReason: {
+                    zh: `本次${self.label}需要你确认一次（仅本次）`,
+                    en: `Confirm this ${self.label} once (this call only)`,
+                },
+            }
+        }
+        if (self !== undefined && !canAskSelf) {
+            // 要问本人但问不到（无人值守/无会话 id）→ 降级为审批单：问不到本人就更要有人批，绝不静默放行
+            log.warn('本人确认无法进行（无人值守 / 无会话 id），已降级为审批单', {
+                where: 'dasep-skill-guard/guards',
+                fields: { kind: subject.kind, name: input.name, headless: isHeadlessSession(facts.sessionId ?? '') },
+            })
+        }
         const store = deps.getApprovalTaskStore?.()
         if (store === null || store === undefined) {
             // 存储未就绪：fail-closed deny（不能静默放行）
@@ -331,17 +412,17 @@ export async function applyApprovalGate(
         }
         try {
             const argsSummary = buildArgsSummary(input.args)
-            // C3d 短路（接口位）：同会话同幂等键已有 approved 活单 → 放行（本期无裁决通道恒不命中）
-            if (facts.sessionId !== undefined) {
-                const key = buildApprovalIdempotencyKey(subject, argsSummary, facts.sessionId)
-                const live = await store.findLive(facts.sessionId, key)
-                if (live !== undefined) {
-                    log.info('审批已通过且未消费，本次调用放行（C3d 短路）', {
-                        where: 'dasep-skill-guard/guards',
-                        fields: { name: input.name, ticket: live.ticketCode },
-                    })
-                    return next()
-                }
+            // 归属主体进幂等键（跨会话共用一张单，但不同用户不撞单）
+            const ownerKey = `${snap.scope?.merchantId ?? 'local'}:${snap.scope?.userId ?? ''}`
+            // C3d 短路：同幂等键已有 approved 活单 → 放行（跨会话也命中，防重复批/重复执行）
+            const key = buildApprovalIdempotencyKey(subject, argsSummary, ownerKey)
+            const live = await store.findLive(key)
+            if (live !== undefined) {
+                log.info('审批已通过且未消费，本次调用放行（C3d 短路）', {
+                    where: 'dasep-skill-guard/guards',
+                    fields: { name: input.name, ticket: live.ticketCode, sessionId: facts.sessionId ?? '' },
+                })
+                return next()
             }
             // 建单（幂等：insert 唯一冲突返回 existing → 复用单号，不重复建）
             // 身份来自快照 scope（mock = CURRENT_SCOPE；云端同信封），无登录态兜底 'local'/空串

@@ -19,6 +19,7 @@ export default function Layout({
   moduleNav,
   currentSessionId,
   onOpenNewSession,
+  onOpenApprovals,
 }: {
   children: ReactNode;
   onOpenSettings: (targetPage?: string) => void;
@@ -30,6 +31,8 @@ export default function Layout({
   moduleNav: ModuleNavItem[];
   currentSessionId: string | null;
   onOpenNewSession: () => void;
+  /** 打开「审批中心」独立页面（顶栏任务中心按钮点击）。 */
+  onOpenApprovals: () => void;
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   // 顶栏面板按钮：折叠/展开左侧栏（桌面 ≥1080px 的 .sidebar）。
@@ -63,6 +66,7 @@ export default function Layout({
           onOpenExplorer={onOpenExplorer}
           businessNav={businessNav}
           onOpenChat={onOpenChat}
+          onOpenApprovals={onOpenApprovals}
         />
         {children}
       </div>

@@ -9,6 +9,7 @@
  */
 import { getForgeCredential, type ForgeOpSpec } from '@dasep-ai/storage'
 import { createCipheriv } from 'node:crypto'
+import { stringifyJsonLossless, tryParseJsonLossless } from './lossless-json.ts'
 
 /** 凭据形态（与 secrets.json 条目一致）。 */
 export interface ForgeCredential {
@@ -170,14 +171,14 @@ export function buildQuery(op: ForgeOpSpec, args: Record<string, unknown>): URLS
 /** body（create/update）：显式 body 优先，否则把非保留字段收成对象。 */
 export function buildBody(op: ForgeOpSpec, args: Record<string, unknown>): string | undefined {
   if (op.kind !== 'create' && op.kind !== 'update') return undefined
-  if (args.body !== undefined && args.body !== null) return JSON.stringify(args.body)
+  if (args.body !== undefined && args.body !== null) return stringifyJsonLossless(args.body)
   const reserved = new Set<string>(['body'])
   for (const [n, loc] of Object.entries(op.paramIn ?? {})) if (loc === 'path') reserved.add(n)
   const obj: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(args)) {
     if (!reserved.has(k) && v !== undefined) obj[k] = v
   }
-  return Object.keys(obj).length > 0 ? JSON.stringify(obj) : undefined
+  return Object.keys(obj).length > 0 ? stringifyJsonLossless(obj) : undefined
 }
 
 export interface CallForgeOpArgs {
@@ -227,10 +228,10 @@ export async function callForgeOp(args: CallForgeOpArgs): Promise<string> {
     })
     const text = await resp.text()
     let pretty = text
-    try {
-      pretty = JSON.stringify(JSON.parse(text), null, 2)
-    } catch {
-      /* 非 JSON 原文返回 */
+    const parsedBody = tryParseJsonLossless(text)
+    if (parsedBody !== undefined) {
+      // 无损再序列化：19 位行 id 保持精确（直接 JSON.parse 会把末几位舍掉）
+      pretty = stringifyJsonLossless(parsedBody, { restoreIds: false, indent: 2 })
     }
     // 401 兜底：token 过期 / 被服务端注销 → 清缓存重登一次再试
     if (resp.status === 401 && cred !== null && cred.kind === 'login') {
@@ -245,10 +246,9 @@ export async function callForgeOp(args: CallForgeOpArgs): Promise<string> {
         })
         const retryText = await retry.text()
         let retryPretty = retryText
-        try {
-          retryPretty = JSON.stringify(JSON.parse(retryText), null, 2)
-        } catch {
-          /* 非 JSON 原文返回 */
+        const retryBody = tryParseJsonLossless(retryText)
+        if (retryBody !== undefined) {
+          retryPretty = stringifyJsonLossless(retryBody, { restoreIds: false, indent: 2 })
         }
         return `HTTP ${retry.status} ${retry.statusText}\n${'-'.repeat(40)}\n${retryPretty}`
       }
@@ -259,5 +259,52 @@ export async function callForgeOp(args: CallForgeOpArgs): Promise<string> {
   } finally {
     clearTimeout(timer)
     if (args.signal) args.signal.removeEventListener('abort', onAbort)
+  }
+}
+
+/** 一次 op 执行的结构化结果（`callForgeOp` 的文本协议只在这一处解析）。 */
+export interface ExecForgeOpResult {
+  /** 网络成功且 HTTP < 400。 */
+  ok: boolean
+  /** HTTP 状态码；0 = 没拿到状态行（网络失败 / 超时）。 */
+  status: number
+  /** 状态行（`HTTP 200 OK`）或失败首行（`请求失败：…`）。 */
+  head: string
+  /** 响应体原文（JSON 已 pretty）。 */
+  text: string
+  /** 响应体能解析成 JSON 时给对象，否则 undefined（非 JSON 响应不算错，由调用方决定）。 */
+  json: unknown
+  /** `ok=false` 时的人话（`${head}：${正文摘要}`）。 */
+  error?: string
+}
+
+/**
+ * **执行内核**：所有「真发一次 op」的地方都走这里。
+ *
+ * 以前 `queryReflectView` / `callReflectView` / `readReflectRefOptions` 各自把
+ * `"HTTP 200 OK\n----\n{…}"` 这段文本再切一遍（三份重复解析，口径还会漂）。
+ * 现在解析只发生在这一处：`callForgeOp` 负责发，`execForgeOp` 负责读懂结果。
+ * 后续把业务表工具（`dasep_table_*`）接到真接口时，也应该从这里进来 —— 单出口。
+ */
+export async function execForgeOp(args: CallForgeOpArgs): Promise<ExecForgeOpResult> {
+  const raw = await callForgeOp(args)
+  const nl = raw.indexOf('\n')
+  const head = nl === -1 ? raw : raw.slice(0, nl)
+  const text = nl === -1 ? '' : raw.slice(nl + 1).replace(/^-{3,}\r?\n/, '')
+  const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
+  const status = statusMatch === null ? 0 : Number(statusMatch[1])
+  const ok = statusMatch !== null && status < 400 && !head.startsWith('请求失败')
+  let json: unknown
+  if (ok && text !== '') {
+    // 无损解析：结果里的 19 位 id 是精确字符串，下游（页面 / 模型 / MCP）拿到就能原样回写
+    json = tryParseJsonLossless(text)
+  }
+  return {
+    ok,
+    status,
+    head,
+    text,
+    json,
+    ...(ok ? {} : { error: statusMatch === null ? raw.slice(0, 300) : `${head}：${text.slice(0, 300)}` }),
   }
 }

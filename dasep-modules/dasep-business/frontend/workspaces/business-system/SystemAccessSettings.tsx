@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createDshRpc, getWorkspaceHost } from "@dasep-ai/common";
 import { ConfirmDialog, ICONS, Overlay, settingsStyles, toast } from "@dasep-ai/component";
 import { requestDisplaySettings } from "./display-nav.ts";
+import McpEndpointCard from "../../blocks/mcp-endpoint/McpEndpointCard.tsx";
 import styles from "./business-system.module.scss";
 
 /**
@@ -513,6 +514,15 @@ export default function SystemAccessSettings() {
           {error}
         </div>
       )}
+
+      {/* 出口信息就放在"生成工具"的同一页：用户在这里点完「生成工具」，
+          下一步想知道"外部客户端怎么调"，不该再翻到另一个设置页去找。 */}
+      <McpEndpointCard
+        title="MCP 出口（外部客户端）"
+        toolCount={Object.values(conns).reduce((sum, c) => sum + (typeof c.toolCount === "number" ? c.toolCount : 0), 0)}
+        showPolicy={false}
+      />
+
       {loading && systems.length === 0 && <div className={styles.emptyBox}>正在读取系统清单…</div>}
       {!loading && systems.length === 0 && (
         <div className={styles.emptyBox}>还没有接入任何业务系统，点右上「新建系统」开始登记。</div>

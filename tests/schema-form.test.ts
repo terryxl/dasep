@@ -384,6 +384,120 @@ describe('derive-openapi：OpenAPI → ResourceSpec', () => {
         assert.equal(resourceIdOf('openapi', 'https://api.pets.dev/v1', '/pets/{petId}'), 'openapi:https_api.pets.dev_v1_pets_petId')
         assert.equal(resourceIdOf('openapi', 'petstore', '/pets'), 'openapi:petstore_pets')
     })
+
+    it('POST + 写动词末段：delete/update 不再被当成新增，也不因无响应字段被整条丢掉', () => {
+        // 现场形状（永逊MES）：删除/修改都是 POST，末段是动词；删除接口没有响应体。
+        const doc: OpenApiDocument = {
+            openapi: '3.0.0',
+            info: { title: 'rpc' },
+            servers: [{ url: '/api' }],
+            paths: {
+                '/archive/company/getlist': {
+                    get: {
+                        responses: {
+                            200: {
+                                content: {
+                                    'application/json': {
+                                        schema: {
+                                            type: 'object',
+                                            properties: {
+                                                data: {
+                                                    type: 'object',
+                                                    properties: {
+                                                        items: {
+                                                            type: 'array',
+                                                            items: {
+                                                                type: 'object',
+                                                                properties: {
+                                                                    id: { type: 'string' },
+                                                                    company_name: { type: 'string' },
+                                                                },
+                                                            },
+                                                        },
+                                                    },
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                '/archive/company/delete/{deleteId}': {
+                    post: {
+                        parameters: [{ name: 'deleteId', in: 'path', required: true, schema: { type: 'string' } }],
+                        responses: { 200: { description: 'ok' } },
+                    },
+                },
+                '/archive/company/update': {
+                    post: {
+                        requestBody: {
+                            content: {
+                                'application/json': {
+                                    schema: {
+                                        type: 'object',
+                                        properties: { id: { type: 'string' }, company_name: { type: 'string' } },
+                                    },
+                                },
+                            },
+                        },
+                        responses: { 200: { description: 'ok' } },
+                    },
+                },
+            },
+        }
+
+        const specs = deriveFromOpenApiDocument(doc, { serverId: 'mes' })
+        assert.equal(specs.length, 3, '三个族都应保留（删除族不再被 empty-schema 跳过）')
+
+        const del = specs.find((spec) => spec.ops.delete !== undefined)
+        assert.ok(del !== undefined, '必须产出 delete op —— 否则就是「录到了删除接口却没有删除能力」')
+        const target = del.ops.delete?.target as { kind: 'http'; method: string; path: string }
+        assert.equal(target.method, 'POST')
+        assert.equal(target.path, '/archive/company/delete/{deleteId}')
+        assert.deepEqual(del.ops.delete?.paramIn, { deleteId: 'path' })
+        assert.equal(del.fields.length, 1, '只取接口声明的路径参数，不编造字段')
+        assert.equal(del.fields[0].name, 'deleteId')
+
+        const upd = specs.find((spec) => spec.ops.update !== undefined)
+        assert.ok(upd !== undefined, 'update 末段的 POST 应改判为 update，而不是 create')
+        assert.equal((upd.ops.update?.target as { method: string }).method, 'POST')
+
+        // 标题取父段，不把动作当资源名
+        assert.equal(del.title, 'Company')
+        assert.equal(upd.title, 'Company')
+    })
+
+    it('纯读族没有字段时仍跳过；getbyid 归 get 而非 list（不抢列表接口的基准位）', () => {
+        const doc: OpenApiDocument = {
+            openapi: '3.0.0',
+            info: { title: 'rpc' },
+            paths: {
+                '/archive/company/getlist': {
+                    get: { responses: { 200: { content: { 'application/json': { schema: { type: 'object', properties: { data: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' } } } } } } } } } } } } },
+                },
+                '/archive/company/getbyid': {
+                    get: { parameters: [{ name: 'id', in: 'query', schema: { type: 'string' } }], responses: { 200: { description: 'ok' } } },
+                },
+                '/archive/group/getlist': {
+                    get: { parameters: [{ name: 'mes_flag', in: 'query', schema: { type: 'integer' } }], responses: { 200: { description: 'ok' } } },
+                },
+            },
+        }
+        const detail = deriveFromOpenApiDocumentDetailed(doc, { serverId: 'mes' })
+        const company = detail.specs.filter((spec) => spec.id.includes('company'))
+        // 只有 getlist 这一族成立；getbyid 没有响应 schema 且没有写能力 ⇒ 按读族旧口径跳过，
+        // 不会因为它"看起来像 list"而抢掉基准位。
+        assert.equal(company.length, 1)
+        assert.deepEqual(Object.keys(company[0].ops), ['list'])
+        assert.equal((company[0].ops.list?.target as { path: string }).path, '/archive/company/getlist')
+        assert.ok(!detail.specs.some((spec) => spec.id.includes('getbyid')), 'getbyid 不应自成资源')
+
+        // 纯读族（group/getlist）没有响应字段 ⇒ 仍跳过，不生成只有参数列的空壳表
+        assert.ok(!detail.specs.some((spec) => spec.id.includes('group')))
+        assert.ok(detail.warnings.some((w) => w.code === 'empty-schema' && w.at === '/archive/group/getlist'))
+    })
 })
 
 // ──────────────────────────────────────────────────────────── 4. compose

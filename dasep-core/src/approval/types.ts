@@ -104,7 +104,7 @@ export type GateVerdict =
 /** 审批通道方法表 args / result（挂到 registerModuleChannel 的信封 payload）。 */
 export interface ApprovalChannelPayloads {
   /** ticket/create —— 显式发起一张审批单（模块主动走审批的场景）。 */
-  create: { subject: ApprovalSubject; toolId: string; args?: unknown; sessionId: string; turnId?: string; callId?: string; userId?: string; departmentId?: string; reason?: string }
+  create: { subject: ApprovalSubject; toolId: string; args?: unknown; sessionId: string; turnId?: string; callId?: string; userId?: string; departmentId?: string; /** 租户/商户 id（进幂等键的归属主体，缺省 'local'） */ merchantId?: string; reason?: string }
   /** ticket/respond —— 用户裁决：同意 / 驳回（同意 → effect-runner 自动执行）。 */
   respond: { taskId: string; approve: boolean; by?: string; comment?: string }
   /** ticket/revoke —— 撤回一张 pending 单（发起人取消，「射频消失通道」之一）。 */

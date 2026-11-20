@@ -9,6 +9,14 @@
 
 让 DASEP 既能吃外部 MCP 工具，又能被外部 MCP 客户端使用，一次打通生态
 
+> ⚠️ **实现现状（2026-11-19）**：本插件仍只有骨架（`apply()` 空实现）。
+> **出站**（DASEP 能力 → 外部 MCP 客户端）实际落在 **`dasep-business` 模块 backend**：
+> `backend/src/mcp/outbound.ts`（工具映射 + `tools/call` 路由 + 写操作 fail-closed）
+> + `backend/src/mcp/http.ts`（Streamable HTTP 挂在宿主 webserver 的 `/mcp`，鉴权复用
+> `connection.requestRejection` + Bearer）。设计口径与演化见 `docs/dasep/openapi-forge.zh.md` §8.1。
+> 本插件的 `enable_outbound` **保持关闭**：出口只有一条，再包一层只会多一处需要两边对齐的配置。
+> 入站（外部 MCP Server → DSH 工具）由 vendor 的 `@deepseek-ai/dsh-mcp-client` 承担。
+
 ## 功能清单
 
 - 入站：外部 MCP Server 工具聚合进 DASEP 工具集

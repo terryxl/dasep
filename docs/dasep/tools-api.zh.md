@@ -140,6 +140,26 @@ cookie 由 `dasep-frontend` 的 fallback 座位在 `GET /?token=…` 时经 `con
 - mock ctx 形态的装配探针（`scripts/verify-tools-api.mjs`、`.workbuddy/verify-dasep-config-bridge.mjs`）
   的 fake ctx 里必须提供 `connection.requestRejection`（否则插件取服务即抛）。
 
+### 4.6 `/mcp`（MCP 出站）—— 同一裁决 + Bearer 补位
+
+`dasep-business` backend 在**同一个 webserver** 上另挂一条前缀路由 `/mcp`（Streamable HTTP，
+实现见 `dasep-modules/dasep-business/backend/src/mcp/{http,outbound}.ts`）。它不属于本文件的
+`/api/dasep/*` 信封体系，但**鉴权完全照抄 §4.3**，因此单列在这里：
+
+| 顺序 | 判据 | 拒绝码 | 说明 |
+|---|---|---|---|
+| 1 | 同 §4.3：Host/Origin 栅栏 + authority 绑定 cookie | **403 / 401** | 直接调 `connection.requestRejection(req)`，与三个桥逐字相同 |
+| 2 | **仅当第 1 段给 401** 才认 `Authorization: Bearer <mcp token>` | **401** | 外部 MCP 客户端（Inspector / Claude Code）不走浏览器换 cookie 的流程 |
+
+- **为什么不能只共用 DSH 的 token**：`browser-auth.ts#authenticateApi` **只读 cookie、不读
+  `Authorization`**（源码事实），外部客户端拿不到 cookie，所以必须补一段 Bearer。
+- token 由本机签发在 `~/.dasep/mcp/token.json`（**0600**，首次使用自动生成，二次读取不换）；
+  与网页登录**互不绑定** —— 轮换它不影响登录态，但会让所有已配置客户端同时失效，故设置页只读、无「重置」。
+- **fail-closed 两条**：`requestRejection` 未注入（`connection` 未装配）时按**未认证**处理，
+  不能当作放行；写操作的审批闸门在出站层，没注入闸门就**拒绝执行**，不会被外部入口绕过。
+- 语义裁剪：`POST` 收 JSON-RPC（`initialize` / `tools/list` / `tools/call`，通知回 202，
+  `Accept: text/event-stream` 时回单帧 SSE）；`GET` 回 **405**（不提供 server→client 推送流）；`DELETE` 回 204。
+
 ## 5. 新增功能的标准步骤（本文档核心，持续维护）
 
 1. **契约**：`dasep-common/src/types/dsh-tools.types.ts` 加方法常量（`DASEP_TOOLS_METHODS`）+ 请求/响应 DTO；

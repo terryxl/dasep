@@ -101,6 +101,10 @@ One address in, one reviewable and reproducible OpenAPI 3.x contract out. Produc
    - No draft row yet (the contract was generated while the identifier could not be folded)? The tool **adopts** the workspace `contract/draft.json` into that system and then commits — no regeneration needed.
    - Nothing matches → the error lists every registered system (`name｜id｜code｜address`). Show that list to the user and ask which one; **never** tell them to register a duplicate system just because the identifier looks like a URL.
    - After importing, 生成工具 is the existing `openapi_deploy_local_connector` (contract → ops → deployment manifest → op tools registered).
+   - Deployment is also what the **MCP outbound exit** sees: those ops appear as MCP tools at the same-host `/mcp`
+     (Streamable HTTP, `Authorization: Bearer <token>`; token at `~/.dasep/mcp/token.json`, shown in 设置 · 契约生成 → MCP 出口).
+     Read ops run directly; **write ops (create / update / delete) always go through the approval gate** —
+     the same `businessDispatchHandler` as the page buttons — so an MCP client gets `pending + ticket code`, never a write before approval. Say this only if the user asks about MCP / external clients; do not volunteer deployment advice.
 
 ## After step 6 — always ask, never assume
 

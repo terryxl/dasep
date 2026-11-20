@@ -39,9 +39,10 @@ import {
   type ViewDescriptor,
 } from '@dasep-ai/common'
 import { listDeployments } from '@dasep-ai/storage'
-import { callForgeOp } from './call-tool.ts'
+import { execForgeOp } from './call-tool.ts'
 import { attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { sanitizeId, toServerName } from './connector.ts'
+import { tryParseJsonLossless } from './lossless-json.ts'
 import { BusinessSystemStore, type BusinessSystemOpenApiRow, pickCurrentCommit } from './schema.ts'
 
 const WHERE = { file: 'dasep-business/backend/src/openapi-forge/reflect-catalog.ts', fn: 'buildReflectCatalog' }
@@ -186,21 +187,44 @@ interface Collected {
   sources: Map<string, ViewSource>
 }
 
+/**
+ * 读一份「承载业务行」的 JSON 文件（已提交契约 / 部署清单），**大整数按字符串保留**。
+ *
+ * 为什么不用 `JSON.parse`（#11）：契约的 `examples`、`default` 里可能就写着真实主键
+ * （19 位 `2123379708786774016`），`JSON.parse` 会先舍成 `2123379708786774000`，
+ * 之后无论怎么转字符串都回不来了。这类文件只在「读侧」出现几次（本文件 2 处 +
+ * view-layout 3 处），收口到这里，别处不改 —— 别处的 JSON 里没有行主键
+ * （token 文件、coverage 统计、modules 列表），换了只会平白多一层转换风险。
+ * 文件不存在 / 损坏返回 undefined（调用方自己兜底，不抛）。
+ */
+export function readContractJsonFile(path: string): Record<string, unknown> | undefined {
+  if (!existsSync(path)) return undefined
+  try {
+    const parsed = tryParseJsonLossless(readFileSync(path, 'utf8'))
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined
+  } catch (error) {
+    logCatch(log(), { ...WHERE, fn: 'readContractJsonFile' }, error, { path })
+    return undefined
+  }
+}
+
 /** 读已提交契约里的裸 spec（文件不存在 / 损坏 → undefined，不抛）。 */
 function readCommittedSpec(row: BusinessSystemOpenApiRow): Record<string, unknown> | undefined {
   if (row.committed_path === '' || !existsSync(row.committed_path)) return undefined
   try {
-    const parsed = JSON.parse(readFileSync(row.committed_path, 'utf8')) as { spec?: Record<string, unknown> }
-    if (parsed.spec !== undefined && parsed.spec !== null) return parsed.spec
+    const parsed = readContractJsonFile(row.committed_path)
+    if (parsed === undefined) return undefined
+    const spec = parsed.spec
+    if (spec !== undefined && spec !== null && typeof spec === 'object') return spec as Record<string, unknown>
     // 兼容「直接存裸 spec」的旧文件
-    return parsed as Record<string, unknown>
+    return parsed
   } catch (error) {
     logCatch(log(), { ...WHERE, fn: 'readCommittedSpec' }, error, { path: row.committed_path })
     return undefined
   }
 }
 
-/** 系统行 `modules` JSON → 模块 code 列表。 */
+/** 系统行 `modules` JSON → 模块 code 列表（模块 code 是字符串，无大整数，故保持 JSON.parse）。 */
 function modulesOf(row: { modules: string }): string[] {
   try {
     const parsed: unknown = JSON.parse(row.modules)
@@ -542,6 +566,60 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
       const moduleId = c.module_scope
       if (moduleId !== '' && !modNames.has(moduleId)) modNames.set(moduleId, moduleId)
 
+      const deployed = listDeployments()
+      /**
+       * 路径 + 动词 → **部署清单里的真实工具名**。
+       *
+       * ★ 为什么必须查部署（2026-11-20 实报）：目录里拼出来的名字与 `/mcp` 的工具名不是一条规则。
+       * 部署（`compileOps`）按**路径族**命名 —— `company/getlist`、`company/add`、
+       * `company/delete/{id}` 各是一族，名 = `<族 id>_<动词>`，所以同一表单的四种能力
+       * 长成 `…_company_getlist_list` / `…_company_add_create` / `…_company_delete_delete`。
+       * 而目录这里是**合并后**的 spec（id 只剩列表族），拼出来是 `…_company_getlist_delete` ——
+       * 这个工具在部署里根本不存在，写闸门反查必然落空（`unknown_table`）。
+       *
+       * 所以绑定名一律**取部署清单的名字**（同名同源，不再两套规则）；没部署就没有这个名字，
+       * 也就不绑（页面能点但工具不存在的能力不该出现在目录里）。
+       */
+      const deployedNameOf = (kind: CapabilityKind, path: string): string => {
+        if (path === '') return ''
+        const norm = (p: string) => p.replace(/\{[^}]*\}/g, '{}')
+        for (const dep of deployed) {
+          for (const op of dep.ops) {
+            if (op.op?.kind !== kind) continue
+            const opPath = typeof op.op?.path === 'string' ? op.op.path : ''
+            if (opPath === path || norm(opPath) === norm(path)) return op.name
+          }
+        }
+        return ''
+      }
+
+      /**
+       * 写能力的兄弟族：派生按「路径族」切分，`company/getlist`、`company/add`、
+       * `company/delete/{id}` 是**三条独立的 ResourceSpec**（各自只有一种能力）。
+       * 若只按 `rs` 自己的 ops 生成 bindings，表单里就永远没有 create/update/delete 条目 ——
+       * 于是「页面能删、工具/对话删不了」（2026-11-20 实报：MCP delete 500 `unknown_table`）。
+       *
+       * 这里按**资源前缀**把写族挂回列表表单，名字取部署清单（见 `deployedNameOf`）。
+       */
+      const writeBindingsOf = (listPath: string): { capability: CapabilityKind; toolId: string }[] => {
+        const prefix = resourcePrefixOf(listPath)
+        if (prefix === '') return []
+        const out: { capability: CapabilityKind; toolId: string }[] = []
+        for (const other of derived) {
+          for (const kind of ['create', 'update', 'delete'] as const) {
+            const target = (other.ops as Record<string, { target?: { path?: string } } | undefined>)[kind]
+              ?.target
+            const path = typeof target?.path === 'string' ? target.path : ''
+            if (path === '' || !path.startsWith(prefix)) continue
+            if (!WRITE_HINTS[kind].some((h) => tailMatchesWrite(path, prefix, h))) continue
+            const name = deployedNameOf(kind, path)
+            if (name === '') continue
+            out.push({ capability: kind, toolId: name })
+          }
+        }
+        return out
+      }
+
       for (const rs of derived) {
         const caps = CAPS.filter((kind) => (rs.ops as Record<string, unknown>)[kind] !== undefined)
         // 没有查询能力的表单不进树（与 mock 的 §6.9.1 同一条：没有 list = 没有列表页）
@@ -554,11 +632,30 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
         while (used.has(viewId)) viewId = `${rs.id}~${sanitizeId(moduleId === '' ? 'default' : moduleId)}_${n++}`
         used.add(viewId)
 
-        const bindings: ViewBinding[] = caps.map((capability) => ({
-          capability,
-          toolId: `${sanitizeId(rs.id)}_${capability}`,
-          target: 'tool',
-        }))
+        const listPath = String(
+          (rs.ops as { list?: { target?: { path?: string } } }).list?.target?.path ?? '',
+        )
+        const writes = writeBindingsOf(listPath)
+        const readBindings: ViewBinding[] = caps.map((capability) => {
+          const path = String(
+            (rs.ops as Record<string, { target?: { path?: string } } | undefined>)[capability]?.target
+              ?.path ?? '',
+          )
+          const deployedName = deployedNameOf(capability, path)
+          return {
+            capability,
+            // 有部署就取真实工具名（同一表单的四种能力可能来自四个不同路径族）
+            toolId: deployedName !== '' ? deployedName : `${sanitizeId(rs.id)}_${capability}`,
+            target: 'tool',
+          }
+        })
+        const bindings: ViewBinding[] = [...readBindings]
+        for (const w of writes) {
+          // 同一能力只留一条（合并派生后可能重复命中）
+          if (bindings.some((b) => b.capability === w.capability)) continue
+          bindings.push({ capability: w.capability, toolId: w.toolId, target: 'tool' })
+        }
+        const allCaps = CAPS.filter((kind) => bindings.some((b) => b.capability === kind))
 
         views.push({
           viewId,
@@ -566,7 +663,7 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
           ...(moduleId === '' ? {} : { moduleId }),
           title: rs.title,
           source: 'openapi',
-          capabilities: caps,
+          capabilities: allCaps,
           bindings,
         })
         ownViews.push(views[views.length - 1])
@@ -700,7 +797,7 @@ export async function queryReflectView(
   if (pag?.sizeParam !== undefined) qArgs[pag.sizeParam] = size
   if (typeof args.search === 'string' && args.search !== '') qArgs.search = args.search
 
-  const text = await callForgeOp({
+  const res = await execForgeOp({
     baseUrl: dep.baseUrl,
     op: {
       kind: 'list',
@@ -716,27 +813,11 @@ export async function queryReflectView(
     credRef: dep.credRef,
   })
 
-  const nl = text.indexOf('\n')
-  const head = nl === -1 ? text : text.slice(0, nl)
-  const body = nl === -1 ? '' : text.slice(nl + 1).replace(/^-{3,}\r?\n/, '')
-  const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
-  if (statusMatch !== null) {
-    const status = Number(statusMatch[1])
-    if (status >= 400) {
-      return { deployed: true, rows: [], error: `${head}：${body.slice(0, 300)}` }
-    }
+  if (!res.ok) return { deployed: true, rows: [], error: res.error ?? res.head }
+  if (res.json === undefined) {
+    return { deployed: true, rows: [], error: `响应不是 JSON：${res.text.slice(0, 200)}` }
   }
-  if (head.startsWith('请求失败')) {
-    return { deployed: true, rows: [], error: text.slice(0, 300) }
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(body)
-  } catch {
-    return { deployed: true, rows: [], error: `响应不是 JSON：${body.slice(0, 200)}` }
-  }
-  const rows = extractRows(parsed, op.resultPath)
+  const rows = extractRows(res.json, op.resultPath)
   return { deployed: true, rows: rows.slice(0, size) }
 }
 
@@ -762,6 +843,15 @@ export interface ReflectCallResult {
   body: string
   /** 出错时的整句提示（HTTP 4xx/5xx / 网络失败 / 缺接口） */
   error?: string
+  /**
+   * 写操作**没有真正执行**，而是挂起等人工审核（页面按钮与对话同一出口）。
+   *
+   * `ok=false` + `pending=true`：不是失败，是「已提交审核」——前端照常展示 `error` 文案即可，
+   * 需要跳审批页时用 `taskId` / `ticketCode`。
+   */
+  pending?: boolean
+  taskId?: string
+  ticketCode?: string
   method?: string
   path?: string
 }
@@ -781,6 +871,20 @@ interface WriteOp {
   pathParams: string[]
 }
 
+/** 列表路径 → 同资源前缀（去掉末段动词）：`/api/archive/company/getlist` → `/api/archive/company/`。 */
+function resourcePrefixOf(listPath: string): string {
+  const segs = listPath.split('/').filter((s) => s !== '')
+  const prefix = `/${segs.slice(0, Math.max(0, segs.length - 1)).join('/')}/`
+  return prefix === '/' ? '' : prefix
+}
+
+/** 相对前缀的末段是否以某写动词开头（`delete/{id}`、`deletebyid` 都算 delete）。 */
+function tailMatchesWrite(path: string, prefix: string, hint: string): boolean {
+  const tail = path.slice(prefix.length).toLowerCase()
+  const head = tail.split('/')[0] ?? ''
+  return head === hint || head.startsWith(hint)
+}
+
 /**
  * 从契约文档里找列表接口**同一资源前缀**下的写接口。
  *
@@ -792,17 +896,17 @@ function writeOpsOf(doc: Record<string, unknown> | null, listPath: string): Writ
   if (doc === null || listPath === '') return []
   const paths = doc.paths as Record<string, Record<string, unknown> | undefined> | undefined
   if (paths === undefined) return []
-  const segs = listPath.split('/').filter((s) => s !== '')
-  const prefix = `/${segs.slice(0, Math.max(0, segs.length - 1)).join('/')}/`
-  if (prefix === '/') return []
+  const prefix = resourcePrefixOf(listPath)
+  if (prefix === '') return []
   const out: WriteOp[] = []
   for (const [path, item] of Object.entries(paths)) {
     if (!path.startsWith(prefix) || item === null || typeof item !== 'object') continue
     for (const method of Object.keys(item)) {
       const upper = method.toLowerCase()
       if (upper !== 'post' && upper !== 'put' && upper !== 'patch' && upper !== 'delete') continue
-      const tail = path.slice(prefix.length).toLowerCase()
-      const kind = (['create', 'update', 'delete'] as const).find((k) => WRITE_HINTS[k].some((h) => tail.split('/')[0] === h || tail.startsWith(`${h}/`)))
+      const kind = (['create', 'update', 'delete'] as const).find((k) =>
+        WRITE_HINTS[k].some((h) => tailMatchesWrite(path, prefix, h)),
+      )
       if (kind === undefined) continue
       const pathParams = [...path.matchAll(/{([^}/]+)}/g)].map((m) => m[1] ?? '').filter((n) => n !== '')
       out.push({ kind, method: method.toUpperCase(), path, pathParams })
@@ -849,7 +953,8 @@ async function currentContractDoc(store: BusinessSystemStore, systemId: string):
   const row = pickCurrentCommit(rows, { requireFile: true, exists: (p) => existsSync(p) })
   if (row === undefined) return null
   try {
-    const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
+    const raw = readContractJsonFile(row.committed_path)
+    if (raw === undefined) return null
     const spec = raw.spec
     return spec !== null && typeof spec === 'object' ? (spec as Record<string, unknown>) : raw
   } catch {
@@ -969,7 +1074,7 @@ export async function callReflectView(
     }
   }
 
-  const text = await callForgeOp({
+  const res = await execForgeOp({
     baseUrl: originForWrite(dep, doc, found.path, found.method),
     op: {
       kind,
@@ -982,25 +1087,17 @@ export async function callReflectView(
     credRef: dep.credRef,
   })
 
-  const nl = text.indexOf('\n')
-  const head = nl === -1 ? text : text.slice(0, nl)
-  const body = nl === -1 ? '' : text.slice(nl + 1).replace(/^-{3,}\r?\n/, '')
-  const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
-  const status = statusMatch === null ? 0 : Number(statusMatch[1])
-  if (head.startsWith('请求失败')) {
-    return { ok: false, status: 0, body: body.slice(0, 500), error: text.slice(0, 300), method: op.method, path: op.path }
-  }
-  if (status >= 400 || status === 0) {
+  if (!res.ok) {
     return {
       ok: false,
-      status,
-      body: body.slice(0, 500),
-      error: `${head}：${body.slice(0, 300)}`,
+      status: res.status,
+      body: res.text.slice(0, 500),
+      error: res.error ?? res.head,
       method: op.method,
       path: op.path,
     }
   }
-  return { ok: true, status, body: body.slice(0, 500), method: op.method, path: op.path }
+  return { ok: true, status: res.status, body: res.text.slice(0, 500), method: op.method, path: op.path }
 }
 
 /** 一个关联字段的选项（运行期实时取的，不是录制快照）。 */
@@ -1069,29 +1166,21 @@ export async function readReflectRefOptions(
       empty.errors[field] = '契约里的 x-refs 不完整（缺 path / value / label）'
       continue
     }
-    const text = await callForgeOp({
+    const res = await execForgeOp({
       baseUrl: dep.baseUrl,
       op: { kind: 'list', method: typeof ref.method === 'string' && ref.method !== '' ? ref.method : 'GET', path, resultPath: undefined },
       args: {},
       credRef: dep.credRef,
     })
-    const nl = text.indexOf('\n')
-    const head = nl === -1 ? text : text.slice(0, nl)
-    const body = nl === -1 ? '' : text.slice(nl + 1).replace(/^-{3,}\r?\n/, '')
-    const statusMatch = /^HTTP\s+(\d{3})/.exec(head)
-    const status = statusMatch === null ? 0 : Number(statusMatch[1])
-    if (head.startsWith('请求失败') || status >= 400 || status === 0) {
-      empty.errors[field] = `${head}：${body.slice(0, 200)}`
+    if (!res.ok) {
+      empty.errors[field] = (res.error ?? res.head).slice(0, 300)
       continue
     }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(body)
-    } catch {
-      empty.errors[field] = `响应不是 JSON：${body.slice(0, 150)}`
+    if (res.json === undefined) {
+      empty.errors[field] = `响应不是 JSON：${res.text.slice(0, 150)}`
       continue
     }
-    const rows = extractRows(parsed)
+    const rows = extractRows(res.json)
     const options: { value: string; label: string }[] = []
     const seen = new Set<string>()
     for (const row of rows.slice(0, size)) {

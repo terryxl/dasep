@@ -890,7 +890,9 @@ export default function Chat({
           chain={session.chain}
           events={session.events}
           streaming={session.streaming}
-          working={session.working}
+          // 「受理中」（prompt 在途）与「执行中」同看待：否则那 4~5 秒里这一轮被判成
+          // 已结束且无正文 → 先闪「回复中断」，等受理返回才切「正在执行」（2026-11-20 实报）。
+          working={session.working || session.submitting}
           stopped={session.stopped}
           hardStopped={session.hardStopped}
           retrying={session.retrying}

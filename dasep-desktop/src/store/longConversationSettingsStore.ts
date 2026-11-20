@@ -13,6 +13,11 @@
  *     retainTokens）由 scripts/compaction-override.mjs 生成、dev-all.js 注入 DSH
  *     **profile patch 顶层**的 compaction-basic（2026-11-06 方案 B；旧的「注入
  *     preset 子行」链路因 preset 从未激活已废弃。改后需重跑 dev-all + 重启 DSH，无 HMR）；
+ *     **2026-11-20（#9）**：保存成功后 {@link setLongConversationConfig} 顺手调
+ *     `dasep-config/syncCompaction`，把同一组数值**立刻**补写进 profile patch
+ *     （host/compaction-patch-sync.ts 只手术式改被托管的三条 id，其余行逐字保留），
+ *     于是「保存了却不生效」只剩「重启 DSH」这一步；dev-all 下次启动仍按 config.yml
+ *     重算，两边数值同源（都经 dasep-common 的清洗规则），不会打架；
  *   - memory.retrieval.* 由 host/dasep-main-memory-inject.ts 消费；memory.enabled 管
  *     MAIN.md 蒸馏 + 注入（默认关 = 等价现状）。
  *
@@ -111,14 +116,35 @@ export async function initLongConversationSettings(): Promise<void> {
 }
 
 /**
+ * 保存后「补写 profile patch」的结果（#9）：给设置页展示「已写入 / 需重启」。
+ * `null` = 这次没跑（写 config.yml 失败）或宿主未回话。
+ */
+export interface CompactionSyncView {
+  /** true = patch 文件确有变化（false = 值没变，本来就已经是这个数）。 */
+  readonly changed: boolean;
+  /** 宿主给的一句话结论（找不到 profile 时也在这句里说原因）。 */
+  readonly message: string;
+}
+
+/** 保存结果：`ok=false` 表示 config.yml 都没写进去（本次完全不生效）。 */
+export interface LongConversationSaveResult {
+  readonly ok: boolean;
+  readonly sync: CompactionSyncView | null;
+}
+
+/**
  * 改配置（由设置页传入**完整下一版** `longConversation` 对象）。
  *
  * ★ 写法与 `gateConfigStore#setGateConfig` 一致：**整体替换顶层键**（避免顶层浅合并时
  *   残留旧字段），再用**落盘后的整份配置**回读纠正脏值（手改 yml 的非法值在这里被归一）。
  * ★ 不校验字段 —— 逐字段清洗在 `parseLongConversationConfig`（dasep-common 单一真源）。
- * @returns true = 已落盘；false = 写入失败（本次未生效，UI 应提示「未保存」）。
+ * ★ 写成功后**必须**再补写 profile patch（#9）：config.yml 只是设置值，DSH 装配读的是
+ *   `profiles/<name>/cordis.patch.yml` 里那三条顶层覆盖行。补写失败**不**回滚 config.yml
+ *   （设置值本身是对的，下次 dev-all 启动会按它重算），只在返回值里如实带出原因，
+ *   由 UI 提示「已保存，压缩参数未同步：<原因>」。
+ * @returns `ok` = config.yml 已落盘；`sync` = 补写 patch 的结果（null = 没跑/未回话）。
  */
-export async function setLongConversationConfig(next: LongConversationConfig): Promise<boolean> {
+export async function setLongConversationConfig(next: LongConversationConfig): Promise<LongConversationSaveResult> {
   try {
     const config = (await client.setDesktopConfig({
       [CONFIG_KEY]: next,
@@ -134,7 +160,26 @@ export async function setLongConversationConfig(next: LongConversationConfig): P
       fields: { values },
     });
     emit();
-    return true;
+    // 补写 profile patch：失败只记日志 + 返回值带原因，不影响「配置已保存」这个结论
+    // （设置值是权威，patch 只是它的装配投影；下次 dev-all 启动会重新投影一次）。
+    let sync: CompactionSyncView | null = null;
+    try {
+      const res = await client.syncCompaction();
+      sync = { changed: res.changed, message: res.message };
+      log().info("压缩参数已补写 profile patch", {
+        op: "config",
+        where: `${WHERE}#setLongConversationConfig.sync`,
+        fields: { patchPath: res.patchPath, changed: res.changed },
+      });
+    } catch (error: unknown) {
+      getDefaultLogger("dasep-ui.longConversation").error(
+        `压缩参数补写 profile patch 失败（config.yml 已保存，重启前压缩仍按旧值）：${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { op: "config", where: `${WHERE}#setLongConversationConfig.sync`, fields: errorFields(error) },
+      );
+    }
+    return { ok: true, sync };
   } catch (error: unknown) {
     // 用户动作失败 = 业务失败：error 级（含 stack）+ 入参，别让它只体现在「点了没反应」。
     // 快照不动（写入失败 ≠ 状态变了）；失败提示由调用方按返回值自己表达。
@@ -147,6 +192,6 @@ export async function setLongConversationConfig(next: LongConversationConfig): P
       },
     );
     emit();
-    return false;
+    return { ok: false, sync: null };
   }
 }

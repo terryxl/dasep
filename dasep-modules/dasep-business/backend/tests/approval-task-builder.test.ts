@@ -105,7 +105,7 @@ test('expiresAt 是绝对 ISO 时刻 = now + timeout（24h，来自规则 approv
     assert.match(task.expiresAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 })
 
-test('幂等键：同 subject+args+session+turn 稳定；任一变化即换键', () => {
+test('幂等键：同 subject+args+归属主体稳定；参数或归属变化即换键；跨会话不变', () => {
     const base = { kind: 'operation', toolId: 'yonyou-prod.voucher.export' } as const
     const a = buildFrom(base, { rows: 100 })
     const b = buildFrom(base, { rows: 100 })
@@ -113,11 +113,19 @@ test('幂等键：同 subject+args+session+turn 稳定；任一变化即换键',
 
     const c = buildFrom(base, { rows: 101 })
     assert.notEqual(a.task.idempotencyKey, c.task.idempotencyKey, '参数微改即换键（防绕过）')
+
+    // ★ B 方案：跨会话同一条业务操作共用一张单（sessionId/turnId 不再进键）
+    const otherSession = buildFrom(base, { rows: 100 }, { sessionId: 'session-2', turnId: 'turn-9' })
+    assert.equal(otherSession.task.idempotencyKey, a.task.idempotencyKey, '换会话不换键')
+
+    // 不同归属主体（商户/用户）不能撞单：越权复用比重复建单更危险
+    const otherOwner = buildFrom(base, { rows: 100 }, { tenantId: 'tenant-x', userId: 'user-y' })
+    assert.notEqual(otherOwner.task.idempotencyKey, a.task.idempotencyKey, '换主体即换键')
 })
 
-test('幂等键 = hash(subject + argsSummary + sessionId + turnId) 的确定性', () => {
+test('幂等键 = hash(subject + argsSummary + 归属主体) 的确定性（不含 session/turn）', () => {
     const { task } = buildFrom({ kind: 'operation', toolId: 'yonyou-prod.voucher.export' }, { rows: 10 })
-    const expected = hashString(JSON.stringify({ kind: 'operation', toolId: 'yonyou-prod.voucher.export' }) + '|' + '{"rows":10}' + '|' + 'session-1' + '|' + 'turn-1')
+    const expected = hashString(JSON.stringify({ kind: 'operation', toolId: 'yonyou-prod.voucher.export' }) + '|' + '{"rows":10}' + '|' + 'local:')
     assert.equal(task.idempotencyKey, expected)
 })
 

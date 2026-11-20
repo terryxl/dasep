@@ -106,15 +106,27 @@ function mountToolHiding(ctx: unknown): void {
  * （本地测试时根本没连云，叠那道检查会让闸门永远不激活）。
  * 云接通后：把这里换成读 asset-auth.json 公告板（真白名单），env 开关撤除。
  */
+/**
+ * 业务审批门的数据源（**默认开启**，不再是"要设 env 才开"）。
+ *
+ * 之前的实现：`DASEP_ASSET_AUTH_MOCK !== '1'` 就返回 null —— 于是默认全关，
+ * 删除/修改永远走不到审批（日志里的 `env=DASEP_ASSET_AUTH_MOCK=undefined → 闸门关闭`）。
+ *
+ * 现在：**代码默认开闸**，快照由本地已部署的 forge 清单 + 本地资产仓构建（见 `buildGateSnapshot`）。
+ * 保留一个**显式关闭**开关 `DASEP_ASSET_AUTH_MOCK=0`，只用于排障（想看"没有任何业务门"的行为时）。
+ * 用户口径：不直接改配置文件，改的是代码里的默认值。
+ */
 function fetchAssetAuthSnapshot(): ReturnType<typeof buildGateSnapshot> | null {
   const envVal = process.env.DASEP_ASSET_AUTH_MOCK
-  if (envVal !== '1') {
-    console.log(`[asset-auth-gate] env=DASEP_ASSET_AUTH_MOCK=${JSON.stringify(envVal)} → 闸门关闭，返回 null`)
+  if (envVal === '0') {
+    console.log('[asset-auth-gate] env=DASEP_ASSET_AUTH_MOCK=0 → 显式关闭业务门（排障用），返回 null')
     setCloudLinked(false)
     return null
   }
   const snap = buildGateSnapshot()
-  console.log(`[asset-auth-gate] 闸门开启，返回快照：assets=${snap.assets.length} connectors=${snap.connectors.length}`)
+  console.log(
+    `[asset-auth-gate] 闸门开启：assets=${snap.assets.length} connectors=${snap.connectors.length} operations=${snap.operations.length} localOperationOnly=${String(snap.localOperationOnly)}`,
+  )
   setCloudLinked(true)
   return snap
 }

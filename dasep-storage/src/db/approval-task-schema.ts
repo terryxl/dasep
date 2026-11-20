@@ -10,8 +10,10 @@
  * （§3.13，跨天重启后相对时间无意义）。
  *
  * 索引：
- * - `idx_dasep_approval_live`：**唯一** `(session_id, idempotency_key)` —— 防重复建单
- *   （闸门同键命中即复用单号，§6.5 ④）。
+ * - `idx_dasep_approval_live`：**唯一** `(idempotency_key)` —— 防重复建单
+ *   （闸门同键命中即复用单号，§6.5 ④）。2026-11-19 起唯一性**跨会话**：
+ *   幂等键不再含 sessionId/turnId，改为「操作内容 + 归属主体」，
+ *   同一个人在不同会话发起同一条业务操作共用一张单。
  * - `idx_dasep_approval_scan`：`(status, expires_at)` —— 惰性过期扫描 + 待审列表。
  */
 import type { IAppDb } from '@dasep-ai/common'
@@ -51,7 +53,7 @@ export const APPROVAL_TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_approv
 ) WITHOUT ROWID;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dasep_approval_live
-    ON dasep_approval_task (session_id, idempotency_key);
+    ON dasep_approval_task (idempotency_key);
 
 CREATE INDEX IF NOT EXISTS idx_dasep_approval_scan
     ON dasep_approval_task (status, expires_at);
@@ -88,6 +90,27 @@ export async function ensureApprovalTaskSchema(db: IAppDb): Promise<boolean> {
     // 2026-10-17：批准后自动执行需要完整入参（argsSummary 有 500 字截断，不可重放）
     if (!names.has('args_json')) {
         await db.exec('ALTER TABLE dasep_approval_task ADD COLUMN args_json TEXT')
+        changed = true
+    }
+    // 2026-11-19（B 方案）：幂等键去 sessionId ⇒ 唯一索引从 (session_id, idempotency_key)
+    // 改为 (idempotency_key)。历史索引在旧库上已存在，`CREATE ... IF NOT EXISTS` 不会改列，
+    // 必须显式比对索引列、不一致就重建（老键含 sessionId，跨行不可能重复，重建安全）。
+    const idxCols = await db.query<{ name: string }>(
+        "SELECT name FROM pragma_index_info('idx_dasep_approval_live')",
+    )
+    const colNames = idxCols.map((c) => c.name)
+    const alreadyGlobal = colNames.length === 1 && colNames[0] === 'idempotency_key'
+    const missingIndex = colNames.length === 0
+    if (!alreadyGlobal && !missingIndex) {
+        await db.exec('DROP INDEX IF EXISTS idx_dasep_approval_live')
+        await db.exec(
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_dasep_approval_live ON dasep_approval_task (idempotency_key)',
+        )
+        changed = true
+    } else if (missingIndex) {
+        await db.exec(
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_dasep_approval_live ON dasep_approval_task (idempotency_key)',
+        )
         changed = true
     }
     return changed

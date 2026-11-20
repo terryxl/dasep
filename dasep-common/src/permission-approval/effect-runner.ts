@@ -39,11 +39,19 @@ import type { IApprovalTaskStore } from '../types/approval-task-store.types.ts'
 export interface ApprovalWriteIntent {
     /** 业务表坐标（`<connectorId>.<entity>`，即 `<mcp table>` / `toolId` 去掉能力段）。 */
     readonly table: string
-    readonly op: 'update' | 'delete'
-    /** 主键值。 */
+    /**
+     * 写操作类型。
+     *
+     * `create` 是 2026-11-19 补上的：页面「新增」按钮和对话里发「新建一条」都要走同一审批，
+     * 批完得有人真的把这条建出来 —— 没有 `create` 就只能回「请人工处理」。
+     */
+    readonly op: 'create' | 'update' | 'delete'
+    /** 主键值（`create` 没有主键 ⇒ 空串）。 */
     readonly id: string
     /** `update` 的字段补丁（`delete` 无）。 */
     readonly patch?: unknown
+    /** `create` 的行内容（新建要提交的 body；`update` / `delete` 无）。 */
+    readonly body?: unknown
     /** 发起时给的理由（进日志，不再参与执行）。 */
     readonly reason?: string
 }
@@ -64,29 +72,40 @@ export interface ApprovalEffectResult {
     /** 人读结果：成功 = 改了什么；失败 = 为什么没执行。 */
     readonly message: string
     readonly table?: string
-    readonly op?: 'update' | 'delete'
+    readonly op?: 'create' | 'update' | 'delete'
     readonly id?: string
 }
 
-/** 能自动重放的写类能力（只有这两个）。 */
-const WRITE_CAPABILITIES: readonly string[] = ['update', 'delete']
+/** 能自动重放的写类能力。 */
+const WRITE_CAPABILITIES: readonly string[] = ['create', 'update', 'delete']
 
 /**
  * `toolName` → `{ table, op }`。
  *
- * `toolName` 与授权 `assetId` 是同一个三段码：`<connectorId>.<entity>.<capability>`，
- * 如 `yonyou-prod.subject-balance.update`。故 table = 去掉末段。
+ * 两种工具名形态（同一套能力段，两种分隔符）：
+ * - 旧 / 业务声明：`<connectorId>.<entity>.<capability>`，如 `yonyou-prod.subject-balance.update`；
+ * - 真实契约（openapi-forge 部署生成）：`<systemId>_<resource>_<capability>`
+ *   （能力 id 由 `capabilityIdOf()` 生成，2019-11 起物理名即 `<能力id>_<能力>`），
+ *   如 `openapi_oas-sys-x_api_archive_company_delete_delete`。
+ *   这类名字只有**一个**能力段（末段），前面全是表坐标 ⇒ 换 `_` 或 `.` 都能切。
  *
- * ⚠️ 只认 `update` / `delete`：`list` / `export` / `get` 不是「挂起后要执行」的东西。
+ * ⚠️ 只认写类：`list` / `export` / `get` 不是「挂起后要执行」的东西。
  */
-export function parseWriteToolName(toolName: string): { table: string; op: 'update' | 'delete' } | undefined {
-    const parts = (toolName ?? '').trim().split('.')
-    if (parts.length < 2) return undefined
-    const op = parts[parts.length - 1]
-    if (!WRITE_CAPABILITIES.includes(op)) return undefined
-    const table = parts.slice(0, -1).join('.')
-    if (table === '') return undefined
-    return { table, op: op as 'update' | 'delete' }
+export function parseWriteToolName(toolName: string): { table: string; op: 'create' | 'update' | 'delete' } | undefined {
+    const name = (toolName ?? '').trim()
+    if (name === '') return undefined
+    const parts = name.split('.')
+    if (parts.length >= 2 && WRITE_CAPABILITIES.includes(parts[parts.length - 1])) {
+        const table = parts.slice(0, -1).join('.')
+        return table === '' ? undefined : { table, op: parts[parts.length - 1] as 'create' | 'update' | 'delete' }
+    }
+    // 末段带 `_` 分隔（物理工具名）：只剥一个能力段，剩下的整体当表坐标
+    const under = /([^]*)([_])(create|update|delete)$/.exec(name)
+    if (under !== null) {
+        const table = under[1]
+        return table === '' ? undefined : { table, op: under[3] as 'create' | 'update' | 'delete' }
+    }
+    return undefined
 }
 
 /**
@@ -102,12 +121,17 @@ export function writeIntentOf(task: ApprovalTask): ApprovalWriteIntent | undefin
     if (args === null || typeof args !== 'object' || Array.isArray(args)) return undefined
     const record = args as Record<string, unknown>
     const id = record.id === undefined || record.id === null ? '' : String(record.id).trim()
-    if (id === '') return undefined
+    // `create` 没有主键（新建时 id 由目标系统分配），`update` / `delete` 必须有主键
+    if (parsed.op !== 'create' && id === '') return undefined
     // table 以入参为准（同一 connector 下可能有多张表），入参没有才回落 toolName 推导值
     const table =
         typeof record.table === 'string' && record.table.trim() !== '' ? record.table.trim() : parsed.table
     const patch = record.patch
     if (parsed.op === 'update' && (patch === null || typeof patch !== 'object' || Array.isArray(patch))) {
+        return undefined
+    }
+    const body = record.body
+    if (parsed.op === 'create' && (body === null || typeof body !== 'object' || Array.isArray(body))) {
         return undefined
     }
     const reason = typeof record.reason === 'string' && record.reason !== '' ? record.reason : undefined
@@ -116,6 +140,7 @@ export function writeIntentOf(task: ApprovalTask): ApprovalWriteIntent | undefin
         op: parsed.op,
         id,
         ...(parsed.op === 'update' ? { patch } : {}),
+        ...(parsed.op === 'create' ? { body } : {}),
         ...(reason === undefined ? {} : { reason }),
     }
 }

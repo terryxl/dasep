@@ -35,7 +35,12 @@ export interface ApprovalTaskUpdate {
 
 /** 业务审核单 DAO（实现：dasep-storage/src/db/approval-task-store.ts）。 */
 export interface IApprovalTaskStore {
-    /** 建单落盘；同 `(session_id, idempotency_key)` 已存在 → `{ ok:false, existing }`（不覆盖）。 */
+    /**
+     * 建单落盘；`idempotency_key` 已存在 → `{ ok:false, existing }`（不覆盖）。
+     *
+     * ⚠️ 唯一性是**全局**的（不含 session）：同一个人在不同会话发起同一条业务操作
+     * 共用同一张单（2026-11-19 B 方案）。归属主体已进 key，不同用户不会撞单。
+     */
     insert(task: ApprovalTask): Promise<ApprovalTaskInsertResult>
 
     /** 某会话的全部单据（含已过期/已裁决；读时惰性置过期，§3.13）。 */
@@ -55,8 +60,13 @@ export interface IApprovalTaskStore {
     /** 按 id 取单。 */
     get(taskId: string): Promise<ApprovalTask | undefined>
 
-    /** C3d 短路：`approved AND consumed_at IS NULL` 的活单（模型重发时闸门查）。 */
-    findLive(sessionId: string, idempotencyKey: string): Promise<ApprovalTask | undefined>
+    /**
+     * C3d 短路：`approved AND consumed_at IS NULL` 的活单（模型重发时闸门查）。
+     *
+     * 只按幂等键查、**不按会话**：同一条业务操作在别的会话批过的单，这里也要能命中，
+     * 否则跨会话会重复建单、重复批、重复执行。
+     */
+    findLive(idempotencyKey: string): Promise<ApprovalTask | undefined>
 
     /** 状态推进（乐观锁：`revision` 必须匹配，否则并发裁决失败返回 false）。 */
     updateStatus(taskId: string, patch: ApprovalTaskUpdate, expectedRevision: number): Promise<boolean>

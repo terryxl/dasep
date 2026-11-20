@@ -68,6 +68,13 @@ export const DASEP_TOOLS_METHODS = {
     /** 查询业务审核单（跨天落盘，`ApprovalTask`；前端任务展示 / 等待轮询用）。 */
     approvalTicketList: 'approval/ticket-list',
     /**
+     * 查询**最近**审核单（含已通过 / 已驳回 / 已过期，审计与「审批历史」页签用）。
+     *
+     * 与 `approval/ticket-list` 的分工：那个只给 `pending`（任务中心 / 待审列表），
+     * 本方法给 `listRecent(limit)` 的终态单据 —— 否则审批中心永远看不到历史单。
+     */
+    approvalTicketRecent: 'approval/ticket-recent',
+    /**
      * 裁决一张业务审核单（本地审批中心「通过 / 驳回」）。
      *
      * 与 `approval/respond`（回合内内存授权条）**不是一回事**：那个是 120s 内存 pending，
@@ -249,6 +256,14 @@ export interface ApprovalTicketListArgs {
 export interface ApprovalTicketListResult {
     /** 单据列表（按 `askedAt` 倒序；含已裁决 / 已过期，前端按状态渲染）。 */
     tickets: readonly ApprovalTask[]
+}
+
+/* ── approval/ticket-recent：最近审核单（含终态，审批中心「我发起的 / 审批历史」）── */
+
+/** approval/ticket-recent 请求参数。 */
+export interface ApprovalTicketRecentArgs {
+    /** 最多取多少条（默认 100，钳到 1..500）。 */
+    limit?: number
 }
 
 /* ── approval/ticket-respond：裁决一张业务审核单 ───────────────────────────── */

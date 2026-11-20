@@ -36,6 +36,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { patchDesktopConfig, readDesktopConfig, resolveDesktopConfigPath } from '@dasep-ai/storage'
 import { getDefaultLogger, getDbRoot, logCatch, normalizeLogConfig, PREFERENCE_FILENAME } from '@dasep-ai/common'
+import { syncCompactionPatch } from './compaction-patch-sync.ts'
 
 /**
  * §4.2 R5：全局日志级别（config/app.json `logging.level`）。
@@ -233,6 +234,14 @@ export function apply(ctx: unknown): void {
           } catch (error) {
             respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: false, error: { code: 'INVALID_PATCH', message: (error instanceof Error ? error.message : String(error)).slice(0, 800), details: {} } } })
           }
+          return
+        }
+        // 「长会话 · 压缩参数」保存后的补写：config.yml 只是**设置值**，DSH 真正装配的是
+        // profile patch 里那三条顶层覆盖行（dev-all 启动时快照一次）。不补写 → 改完保存、
+        // 重启前压缩仍按旧值跑（#9）。这里只手术式改被托管的三条 id，其余行原样保留。
+        if (key === 'syncCompaction') {
+          const result = syncCompactionPatch()
+          respond(s, { type: 'server-response', rpcId: envelope.rpcId, result: { ok: true, value: result } })
           return
         }
         // 个人偏好（~/.dasep/storage/PREFERENCE.md）**原始文本**读写：设置页「我的偏好」用。

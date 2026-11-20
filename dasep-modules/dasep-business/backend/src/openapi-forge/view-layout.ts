@@ -21,7 +21,7 @@ import { deriveFromOpenApiDocument, getDefaultLogger, logCatch } from '@dasep-ai
 import { recordChange, specDelta } from './contract-history.ts'
 import { applySchemaI18n, attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { stableSpecHash } from './contract-import.ts'
-import { mergeDerivedSpecs } from './reflect-catalog.ts'
+import { mergeDerivedSpecs, readContractJsonFile } from './reflect-catalog.ts'
 import type { BusinessSystemStore } from './schema.ts'
 import { pickCurrentCommit } from './schema.ts'
 
@@ -146,7 +146,8 @@ function applyActionHidden(
     pickCurrentCommit(rows, { requireFile: true, exists: existsSync })
   if (row === undefined) throw new Error(`系统 ${systemId} 还没有已提交的契约文件，先去导入契约`)
 
-  const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
+  const raw = readContractJsonFile(row.committed_path)
+  if (raw === undefined) throw new Error(`契约文件读不出来（不存在或不是合法 JSON）：${row.committed_path}`)
   const doc = specOf(raw)
   if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${row.committed_path}`)
 
@@ -294,7 +295,8 @@ export async function listViewLayouts(
     rows.find((r) => r.committed_path !== '' && existsSync(r.committed_path))
   if (row === undefined) throw new Error(`系统 ${args.systemId} 还没有已提交的契约文件，先去导入契约`)
 
-  const raw = JSON.parse(readFileSync(row.committed_path, 'utf8')) as Record<string, unknown>
+  const raw = readContractJsonFile(row.committed_path)
+  if (raw === undefined) throw new Error(`契约文件读不出来（不存在或不是合法 JSON）：${row.committed_path}`)
   const doc = specOf(raw)
   if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${row.committed_path}`)
 
@@ -387,7 +389,8 @@ export async function saveViewLayout(
     throw new Error(`这些字段不在本接口的响应里，不能作为列：${unknown.map((c) => c.field).join('、')}`)
   }
 
-  const raw = JSON.parse(readFileSync(target.contractPath, 'utf8')) as Record<string, unknown>
+  const raw = readContractJsonFile(target.contractPath)
+  if (raw === undefined) throw new Error(`契约文件读不出来（不存在或不是合法 JSON）：${target.contractPath}`)
   const doc = specOf(raw)
   if (doc === undefined) throw new Error(`契约文件里没有 OpenAPI 文档：${target.contractPath}`)
   /** 改动前的文档：用来判断"其实没改"（没改就不写盘、不占版本号、不记变更） */

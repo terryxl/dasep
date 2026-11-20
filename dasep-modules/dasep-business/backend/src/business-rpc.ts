@@ -15,7 +15,8 @@
  * - `business/credentialSet|credentialStatus`：系统登录凭据 —— 密文只进 forge 保险库
  *   （`~/.dasep/openapi-forge/secrets.json`，AES-256-GCM）；**credentialStatus 绝不回
  *   密码/token**，只回「已配置/未配置 + 用户名」；
- * - `business/tableQuery`：`queryTable` 转发（前端表格页取数走这里，入参同 `dasep_table_list`）；
+ * - `business/tableQuery`：`queryTableLive` 转发（前端表格页取数走这里；已部署且接真实系统的
+ *   表会**真发上游请求**，入参同 `dasep_table_list`，区别只在返回里如实标 `upstream_error`）；
  * - `business/contractList|contractCommit|contractDetail|contractRemove`：契约关联（P1）——
  *   draft 由 openapi_write_contract 自动登记；提交把 spec JSON 固化到
  *   `~/.dasep/openapi-forge/contracts/<system>/<module>/<version>.json` + spec_hash；
@@ -25,15 +26,18 @@
  * - `business/forgeConfigGet|Set`：openapi-forge 配置（真源 `~/.dasep/openapi-forge/config.json`）；
  * - `business/reflectCatalog|reflectQuery`：全域数映（P3）—— 左树真源 = `dasep_business_system`
  *   + 契约行 `module_scope` + 已提交契约编译的 `ResourceSpec`；取数走已部署连接器的真实 HTTP；
- * - `business/deployment`：部署形态（`local` / `saas`）—— 与写操作闸门**同一个函数**
- *   （`dasep-core#resolveDeploymentMode`）。本地不做人工审批，SaaS 才建审批单；
+ * - `business/deployment`：部署形态（`local` / `saas`）—— **只影响执行侧与云端联通**，
+ *   不再影响写操作判定（2026-11-19 起两种形态都走同一套授权 × 审批）；
  * - `business/approvalList`：审批清单（`scope=pending` 待我审批 / `scope=recent` 最近处理，
- *   支持 `systemId` 过滤）。本地模式不会产生新单，历史单仍可查。
+ *   支持 `systemId` 过滤）。本地写操作现在也会建单。
  */
 import { getApprovalCenter, resolveDeploymentMode, type ModuleRpcMethods } from '@dasep-ai/core'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { TableQueryError, queryTable } from './table-query.ts'
+import { TableQueryError, queryTableLive } from './table-query.ts'
+import { aliasOfToolId } from './table-query.ts'
+import { businessCatalogState } from './data/business-catalog.ts'
+import { businessDispatchHandler } from './approval/dispatch.ts'
 import {
   deleteForgeCredential,
   forgeSystemContractFile,
@@ -58,6 +62,7 @@ import {
 } from './openapi-forge/reflect-catalog.ts'
 import { listViewLayouts, readViewLayout, saveViewLayout, systemIdOfView } from './openapi-forge/view-layout.ts'
 import { readContractSource, saveContractSource } from './openapi-forge/contract-source.ts'
+import { MCP_ROUTE_PATH, readOrCreateMcpToken } from './mcp/http.ts'
 import { commitDraftContract, readManifest, resolveDraftPath } from './openapi-forge/contract-commit.ts'
 import { hashContent } from './openapi-forge/contract.ts'
 import { mergeOpenApiSpec } from './openapi-forge/merge-spec.ts'
@@ -280,9 +285,77 @@ function approvalTicketDto(t: {
 }
 
 
+/**
+ * 页面写操作闸门（「新增 / 修改 / 删除」三个按钮走这里）。
+ *
+ * 判定与对话窗口完全相同：`businessDispatchHandler` → `judgeTableWrite` → `decideToolExecution`
+ * （同一份授权清单 + 同一份审批策略）。差别只有执行时机：
+ *
+ * - `allow`（授权 + 策略放行）→ 返回 `undefined`，调用方照原样发真实请求；
+ * - `approve-required` → **已建单挂起**，返回 `pending` 结果，页面**不发**请求
+ *   （批完后由审批执行器 `executeLocal` 走 `callReflectView` 发同一条契约请求）；
+ * - `block`（未授权 / 策略禁止）→ 直接拒绝。
+ *
+ * 契约里查不到该能力（binding 缺失）时不下判断：那种情况 `callReflectView` 会给出
+ * 「契约里没有该接口」的明确错误，比闸门替它编一句更准。
+ */
+async function pageWriteGate(
+  viewId: string,
+  kind: 'create' | 'update' | 'delete',
+  params: Record<string, unknown>,
+): Promise<
+  { ok: boolean; status: number; body: string; error: string; pending?: boolean; taskId?: string; ticketCode?: string }
+  | undefined
+> {
+  const view = businessCatalogState().views.find((v) => v.viewId === viewId)
+  const binding = view?.bindings.find((b) => b.capability === kind)
+  if (binding === undefined) return undefined
+  const table = aliasOfToolId(binding.toolId)
+  // 页面把「新建 / 修改的字段」统一放在 `body`；对话侧入参是 `patch`（修改）/ `body`（新建）。
+  // 这里做一次形状对齐，判定与建单里看到的都是同一种字段名。
+  const body = params.body
+  const out = await businessDispatchHandler({
+    moduleId: 'dasep.business',
+    toolId: binding.toolId,
+    subject: { kind: 'operation', toolId: binding.toolId },
+    args: {
+      table,
+      ...(params.id === undefined ? {} : { id: params.id }),
+      ...(kind === 'create' ? { body } : body === undefined ? {} : { patch: body }),
+      reason: '页面操作',
+    },
+    sessionId: 'page',
+    callId: `page-${Date.now()}`,
+  })
+  if (out.verdict === 'allow') return undefined
+  return {
+    ok: false,
+    status: 0,
+    body: '',
+    error: out.reason ?? '该操作已提交人工审核',
+    pending: out.verdict === 'approve-required',
+    ...(out.taskId === undefined ? {} : { taskId: out.taskId }),
+    ...(out.ticketCode === undefined ? {} : { ticketCode: out.ticketCode }),
+  }
+}
+
 /** 组装企业业务方法表。 */
 export function businessChannelMethods(): ModuleRpcMethods {
   return {
+    // MCP 出站端点信息（设置页展示「地址 + token」，客户端配置用）。
+    // 地址**同源**：MCP 路由挂在同一个 webserver 的 `/mcp`，所以前端用 `location.origin + path`
+    // 拼即可 —— 不在这里猜端口（端口由宿主 webserver 决定，猜错比不猜更糟）。
+    'business/mcpOutbound': async () => {
+      const record = readOrCreateMcpToken()
+      return {
+        ready: true,
+        path: MCP_ROUTE_PATH,
+        token: record.token,
+        tokenGeneratedAt: record.generatedAt,
+        auth: 'bearer',
+      }
+    },
+
     // 系统列表：唯一真源 dasep_business_system；表为空 = 空清单（不回落 mock 种子）
     'business/systemList': async () => {
       const store = requireStore()
@@ -411,12 +484,13 @@ export function businessChannelMethods(): ModuleRpcMethods {
       return { configured, username, hasPassword: cred?.password !== undefined, hasToken: cred?.token !== undefined }
     },
 
-    // 表格页取数：转发 queryTable（入参同 dasep_table_list 的查询部分；返回 TableQueryResult）
+    // 表格页取数：转发 queryTableLive（真实系统走上游，演示目录走本地行）。
+    // 入参同 dasep_table_list 的查询部分；返回 TableQueryResult。
     'business/tableQuery': async (args) => {
       const a = (args ?? {}) as Record<string, unknown>
       const table = typeof a.table === 'string' ? a.table : ''
       try {
-        return queryTable(table, {
+        return await queryTableLive(table, {
           ...(Array.isArray(a.filter) ? { filter: a.filter as never } : {}),
           ...(a.orderBy !== undefined && a.orderBy !== null ? { orderBy: a.orderBy as never } : {}),
           ...(typeof a.limit === 'number' ? { limit: a.limit } : {}),
@@ -751,6 +825,12 @@ export function businessChannelMethods(): ModuleRpcMethods {
       if (kindStr !== 'create' && kindStr !== 'update' && kindStr !== 'delete') {
         throw new Error(`缺少写操作类型（收到 ${JSON.stringify(kind ?? null)}；入参层：${seen.join(' → ')}）`)
       }
+
+      // ★ 页面按钮与对话窗口**同一出口**：先过判定（授权 × 审批），只有 `allow` 才真发请求。
+      //   以前这里直接 `callReflectView` 写上游 —— 同一个「删除」，页面不问、对话要批，两套待遇。
+      const gated = await pageWriteGate(viewId, kindStr, params)
+      if (gated !== undefined) return gated
+
       return callReflectView(requireStore(), { viewId, kind: kindStr, args: params })
     },
 

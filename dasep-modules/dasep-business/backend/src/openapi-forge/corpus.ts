@@ -19,6 +19,15 @@ import type { CorpusStats, ForgeToolExec } from './types.ts'
 export const NOISE_RULES = {
   /** 静态资源：按扩展名 + content-type。 */
   static: /\.(js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map)(\?|$)/i,
+  /**
+   * 前端框架自用通道（不是业务接口）：
+   * - Next.js 开发覆盖层 `__nextjs_original-stack-frames`、`_next/webpack-hmr`
+   * - Webpack / Vite 的 `hot-update`、`@vite/client`、`sockjs-node`、`@react-refresh`
+   *
+   * ★ 2026-11-19 用户实报：这类流量占了语料的大头，`kept` 被噪声挤压、覆盖率失真；
+   *   以前只有当扩展名是 `.js` 时才被 static 命中，带查询串的 `__nextjs…` 反而漏了下来。
+   */
+  framework: /(__nextjs|_next\/webpack|webpack-hmr|hot-update\.(json|js)|sockjs-node|@vite|vite\/client|@react-refresh)/i,
   /** 埋点 / 上报：路径关键词。 */
   beacon: /(beacon|collect|track|analytics|telemetry|monitor)/i,
   /** 心跳：同一 path 在窗口内出现次数超阈值且响应体极小。 */
@@ -127,7 +136,7 @@ export async function summarizeCorpus(input: {
   corpusDir: string
   exec?: ForgeToolExec
 }): Promise<CorpusStats> {
-  const dropped: CorpusStats['dropped'] = { static: 0, poll: 0, heartbeat: 0, beacon: 0, duplicate: 0 }
+  const dropped: CorpusStats['dropped'] = { static: 0, framework: 0, poll: 0, heartbeat: 0, beacon: 0, duplicate: 0 }
   const hosts = new Set<string>()
 
   const exchangesFile = join(input.corpusDir, CORPUS_LAYOUT.exchanges)
@@ -162,13 +171,19 @@ export async function summarizeCorpus(input: {
       dropped.static++
       continue
     }
-    // ② 埋点 / 上报
+    // ② 前端框架自用通道（Next.js dev overlay / HMR / Vite）
+    //    只看**路径**（不带查询串）：业务接口的筛选词里出现 `hot-update` 之类不能被误杀。
+    const pathLike = row.url.split(/[?#]/)[0] ?? row.url
+    if (NOISE_RULES.framework.test(pathLike)) {
+      dropped.framework++
+      continue
+    }
+    // ③ 埋点 / 上报
     if (NOISE_RULES.beacon.test(row.url)) {
       dropped.beacon++
       continue
     }
-    // ③ 心跳：路径像心跳 + 响应体极小
-    const pathLike = row.url.split(/[?#]/)[0] ?? row.url
+    // ④ 心跳：路径像心跳 + 响应体极小
     if (NOISE_RULES.heartbeat.pathPattern.test(pathLike) && bodyBytes(row.responseBody) <= NOISE_RULES.heartbeat.maxBodyBytes) {
       dropped.heartbeat++
       continue

@@ -126,6 +126,18 @@ export interface ReflectCallDto {
   error?: string
   method?: string
   path?: string
+  /**
+   * 命中审批、**本次没有执行**（后端 `pageWriteGate` 返回 `approve-required`）。
+   *
+   * ★ 重要：这种结果的 `ok` 是 `false`（因为上游一个字都没发），但它**不是失败** ——
+   *   页面必须显示「已提交审核 + 单号」，否则用户看到的是"删除失败"，
+   *   会以为要重试，而重试只会多建一张单（2026-11-20 实报）。
+   */
+  pending?: boolean
+  /** 审批单 id（审批中心能按它定位）。 */
+  taskId?: string
+  /** 人读单号（`AP-YYYYMMDD-NNNN`），直接给用户看这一串。 */
+  ticketCode?: string
 }
 
 const RPC = {
@@ -257,6 +269,11 @@ export function createRpcClient(): BusinessClient {
         ...(typeof res?.error === 'string' && res.error !== '' ? { error: res.error } : {}),
         ...(typeof res?.method === 'string' ? { method: res.method } : {}),
         ...(typeof res?.path === 'string' ? { path: res.path } : {}),
+        // ★ 命中审批：`pending` / `taskId` / `ticketCode` 必须原样带到调用方 ——
+        //   早先这里只挑 `ok/status/body/error`，页面就把"已建单"显示成"失败"。
+        ...(res?.pending === true ? { pending: true } : {}),
+        ...(typeof res?.taskId === 'string' && res.taskId !== '' ? { taskId: res.taskId } : {}),
+        ...(typeof res?.ticketCode === 'string' && res.ticketCode !== '' ? { ticketCode: res.ticketCode } : {}),
       }
     },
     viewLayoutList: async (systemId) => {

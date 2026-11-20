@@ -294,6 +294,11 @@ openapi-forge/{system-id}/
 | `AuditLogger` | 每次调用：入参键、返回摘要、账号、耗时 | 只记元信息，不落正文 |
 | 限流白名单 | 实例级 QPS / 并发 / 危险接口名单 | 危险接口默认不开 |
 
+> **本地版落地差异（2026-11-19）**：上表是 SaaS 生产形态的完整清单。本地版目前由
+> `openapi-forge/call-tool.ts#execForgeOp` 承担 `SessionPool` 的最小面（`login` 类凭据按账号密码换
+> token 并按 JWT `exp` 缓存、basic/bearer/apikey 三种头），`RequestAdapter` 只覆盖 header 形态，
+> 签名 / CSRF / 多步骤依赖仍待补；其余子模块尚未落地。不要按上表推断本地已有这些能力。
+
 ### 7.3 为什么 A/B 必须共用契约
 
 一旦 A 读 `spec_url`、B 读 `approved.yaml`，两边的工具名与参数就会随时间漂移，最终"调试通过的接口在生产上参数不对"。**唯一输入**是这个架构能成立的前提。
@@ -306,6 +311,48 @@ openapi-forge/{system-id}/
 - 工具命名空间：`{systemId}.{tool}`，避免撞名。
 - 默认只监听回环；对外/内网暴露需显式开启并鉴权。
 - 对接目标：Cline / Claude Desktop / 企业 Agent 平台。
+
+### 8.1 已落地（2026-11-19）：单出口 `/mcp`
+
+设计上的"两条分支运行层"在本地版落成了**一条出口**：契约 → 部署清单（ops）→ 同一个执行内核，
+对话窗口、全域数映页面按钮、外部 MCP 客户端三扇门走同一份判定与执行。
+
+| 项 | 实现 | 位置 |
+|---|---|---|
+| 传输 | **Streamable HTTP**，挂宿主既有 webserver 的 `/mcp` 前缀（**不新开端口、不起子进程**） | `backend/src/mcp/http.ts` |
+| 协议面 | `initialize` / `tools/list` / `tools/call`；通知回 202；坏 JSON 400；`GET` 405（不提供推送流）；`DELETE` 204；`Accept: text/event-stream` 回单帧 SSE | 同上 |
+| 工具清单 | 直接读 `~/.dasep/openapi-forge/deployments/*.json`，名字用 op 物理名（不另造 `mcp__` 前缀） | `backend/src/mcp/outbound.ts` |
+| 鉴权 | ① `connection.requestRejection(req)`（与 `/api/dasep/*` 同一裁决：403 栅栏 / 401 无 cookie）→ ② 仅 401 时认 `Authorization: Bearer <token>` | `http.ts`，token 在 `~/.dasep/mcp/token.json`（0600） |
+| 写操作闸门 | **`businessDispatchHandler`**（与页面「新增/修改/删除」同一个函数）：`allow` 执行；`approve` 只回 `pending + 单号`；`block` 直接拒 | `backend/src/index.ts#mcpGate` |
+| fail-closed | 闸门没注入 ⇒ 写操作**拒绝执行**；裁决没注入 ⇒ 按未认证处理（不是放行） | `outbound.ts` / `http.ts` |
+| 设置页 | 「设置 · 契约生成 → MCP 出口」卡片：端点（同源 `origin + /mcp`）+ 打码 token + 复制；token **只读**（轮换会让所有客户端同时失效） | `frontend/.../OpenapiForgeSettings.tsx` |
+
+**为什么鉴权不能只共用 DSH token**：DSH 的 `authenticateApi` **只读 cookie、不读 `Authorization`**
+（vendor `client/connection/src/browser-auth.ts`），而外部 MCP 客户端不走"先开页面换 cookie"的流程，
+所以必须补一段 Bearer —— 这也是"单出口"在传输层唯一需要额外写的一点。
+
+**未落地**：stdio / SSE 长连接（当前只有 Streamable HTTP 单帧）；`dasep-connector-mcp` 插件的
+`enable_outbound` 壳仍为空（出口已在模块 backend 挂好，插件层不重复包一层）。
+
+#### 8.1.1 写闸门的三条实证规则（2026-11-20 真机修复）
+
+删除「公司A」从 `read_not_wired` / `-32603 内部错误` 变成「已提交审核 + 单号」的过程中，
+暴露出三处**必须按真实契约走**的细节，已全部落地并复验：
+
+| 规则 | 为什么（事故现象） | 实现 |
+|---|---|---|
+| 绑定名**取部署清单**，不自己拼 | 部署按**路径族**命名（`company/getlist` → `…_getlist_list`、`company/delete/{id}` → `…_delete_delete`）；目录里若按"列表族 id + 动词"拼会得到 `…_getlist_delete` —— 这个工具根本不存在，反查落空 → `unknown_table` | `reflect-catalog.ts#deployedNameOf`（按 `op.kind + op.path` 匹配部署里的 `op.name`） |
+| 工具名 → 表**按目录 bindings 精确反查** | 靠"去掉末尾 `_delete` 就是表名"的字符串规则，对 `…_delete_delete` 会得到不存在的表 | `table-query.ts#resolveWriteSubjectOfToolId`，`dispatch.ts#resolveWriteTarget` 优先走它 |
+| 主键名**按契约参数名兜底** | 路径参数是 `{deleteId}`，工具参数就叫 `deleteId`；只认 `id` 时闸门拿不到主键 → `describeRow` 抛错 → 500 | `dispatch.ts#idOf`（`id` 优先，其次任意 `*id` 键） |
+| 预读失败**不拦建单** | 真实系统的行不在本地（本地只有合成行 `MOCK-0001`），预读必然失败；若因此拒批，"公司A 删除"永远批不了 | 预读包 try/catch，单据里如实写「未能预读该行：真实系统的行不在本地」，执行时由真实系统判定（**不把"可能已被删除"当原因报**） |
+
+复验记录（本机 18818，探针用不存在的 id，不会真删）：
+
+```
+tools/list = 28（11 POST / 17 GET，含 company/plant 两个 delete）
+tools/call  openapi_oas-sys-mwin3zks-27t_api_archive_company_delete_delete
+         → 200 「已提交人工审核（单号 AP-20261120-0001），审批通过后执行；本工具本次不直接执行。」
+```
 
 ---
 
@@ -373,6 +420,23 @@ systems:
 
 ### 12.6 并发与重放
 同一 (method, path, body) 反复出现按重复合并；录制期间的长轮询要标 `x-noise: poll`，否则契约里会出现一堆无意义接口。
+
+### 12.7 大整数 id 必须保真（2026-11-20 实报）
+
+真实行 id 常见 19 位（永逊MES 公司A：`2123379708786774016`），**超过 `Number.MAX_SAFE_INTEGER`**（16 位）。
+`JSON.parse` 会把它舍成 `…774000`，之后 `String()` 也救不回来 —— 实测后果是引用该行删除时返回 `row_not_found`，
+因为发给上游的 id 已不是那一行。
+
+落地（`backend/src/openapi-forge/lossless-json.ts`，接在**唯一执行内核** `execForgeOp` / `callForgeOp` 上）：
+
+| 方向 | 规则 |
+|---|---|
+| 入（响应 / 契约） | 整数位超过安全范围（同长度按字典序比 `9007199254740991`）且无小数点 / 指数 → **保留为字符串**；安全范围内仍是 number |
+| 出（请求 body） | 只有当（a）键名像 id（`id` / `*Id` / `*_id` / `pk` / `key`）**且**（b）纯数字 16–20 位、无前导零时，才还原成裸数字字面量；否则一律带引号 |
+| 不做 | 不 monkey-patch `JSON.parse`、不引 `json-bigint`：影响面必须可枚举，只有显式调用该模块的边界才无损 |
+
+已知剩余缺口：**页面级引用链路**（RPC JSON 里如果某处仍用裸 `JSON.parse`）需逐个收口；本次只改执行内核这条主链路，
+13 项单测（含真实事故 id 的往返回放）守住这一条。
 
 ---
 

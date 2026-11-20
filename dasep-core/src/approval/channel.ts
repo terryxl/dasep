@@ -48,7 +48,7 @@ export type ApprovalChannelMethods = Record<
   (args: Record<string, unknown>) => Promise<unknown>
 >
 
-/** 发起审批单（幂等：同 session + 幂等键已存在 → 复用单号）。 */
+/** 发起审批单（幂等：同一操作 + 同一归属主体已存在 → 复用单号）。 */
 async function openTicket(deps: ApprovalChannelDeps, args: ApprovalChannelPayloads['create']): Promise<{ ok: boolean; task?: import('@dasep-ai/common').ApprovalTask; existing?: boolean; error?: string }> {
   const { store } = deps
   const subject = args.subject
@@ -60,8 +60,10 @@ async function openTicket(deps: ApprovalChannelDeps, args: ApprovalChannelPayloa
   const sessionId = args.sessionId ?? ''
   if (sessionId === '') return { ok: false, error: '缺少 sessionId' }
 
-  const idempotencyKey = buildApprovalIdempotencyKey(subject, JSON.stringify(args.args ?? {}), sessionId, args.turnId)
-  const live = await store.findLive(sessionId, idempotencyKey)
+  // 幂等键 = 操作内容 + 归属主体（不含 session/turn）：跨会话同一条操作共用一张单
+  const ownerKey = `${args.merchantId ?? 'local'}:${args.userId ?? ''}`
+  const idempotencyKey = buildApprovalIdempotencyKey(subject, JSON.stringify(args.args ?? {}), ownerKey)
+  const live = await store.findLive(idempotencyKey)
   if (live !== undefined) return { ok: true, task: live, existing: true }
 
   const { task } = createApprovalTask({
@@ -96,6 +98,7 @@ export function createApprovalChannelMethods(deps: ApprovalChannelDeps): Approva
       callId: (args as Record<string, unknown>).callId as string | undefined,
       userId: (args as Record<string, unknown>).userId as string | undefined,
       departmentId: (args as Record<string, unknown>).departmentId as string | undefined,
+      merchantId: (args as Record<string, unknown>).merchantId as string | undefined,
       reason: (args as Record<string, unknown>).reason as string | undefined,
     }),
 

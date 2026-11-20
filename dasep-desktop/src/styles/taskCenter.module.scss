@@ -617,3 +617,25 @@
   font-size: 12px;
   color: var(--text-dim, #8a8f98);
 }
+
+/* 速览弹层底部「打开审批中心」桥：悬停只看，点击进页（2026-11-20 交互改造）。 */
+.popOpenPage {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-dim, #8a8f98);
+  background: transparent;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 10px 10px;
+  cursor: pointer;
+}
+
+.popOpenPage:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}

@@ -206,3 +206,21 @@
 - [ ] P1 云星辰凭证保存的辅助核算（assist_list）参数核对。
 - [ ] 三方平台回调事件接入 `connector-hub`（待办刷新 / 状态变更）。
 - [ ] 具体客户接入时，按各自租户/账套在开放平台申请 API 授权。
+
+---
+
+## 9. 反向：DASEP 自身作为 MCP Server（出站，已落地 2026-11-19）
+
+以上各节讲的是**入站**（把三方系统变成 DASEP 可调工具）。出站是反方向——把 DASEP 已部署的
+契约能力暴露给外部 MCP 客户端，且**与入站共用同一份部署清单与执行内核**：
+
+| 项 | 事实 |
+|---|---|
+| 端点 | 宿主 webserver 同源的 `/mcp`（Streamable HTTP；不新开端口、不起子进程） |
+| 工具来源 | `~/.dasep/openapi-forge/deployments/*.json` 的 ops（名字即 op 物理名） |
+| 鉴权 | `connection.requestRejection`（与 `/api/dasep/*` 同一裁决）→ 仅 401 时认 `Authorization: Bearer <token>`；token 在 `~/.dasep/mcp/token.json`（0600） |
+| 写入 | 一律走审批：`approve` ⇒ 只回 `pending + 单号`；未接闸门即拒绝（fail-closed） |
+| 实现 | `dasep-modules/dasep-business/backend/src/mcp/{outbound,http}.ts` |
+
+细节（为什么不能只共用 DSH 的 cookie、语义裁剪、fail-closed 两条）见 `openapi-forge.zh.md` §8.1
+与 `tools-api.zh.md` §4.6。入站与出站是"同一内核的两扇门"，不是两套实现。

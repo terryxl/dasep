@@ -164,10 +164,11 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
             )
             return { ok: true }
         } catch {
-            // 唯一冲突 (session_id, idempotency_key)：查回已有单，闸门复用单号不重复建。
+            // 唯一冲突 (idempotency_key)：查回已有单，闸门复用单号不重复建。
+            // ★ 不按 session 查：跨会话同一业务操作要复用同一张单（2026-11-19 B 方案）。
             const rows = await db.query<RawApprovalTaskRow>(
-                `SELECT ${SELECT_COLS} FROM dasep_approval_task WHERE session_id=? AND idempotency_key=? ORDER BY asked_at ASC LIMIT 1`,
-                [task.sessionId, task.idempotencyKey],
+                `SELECT ${SELECT_COLS} FROM dasep_approval_task WHERE idempotency_key=? ORDER BY asked_at ASC LIMIT 1`,
+                [task.idempotencyKey],
             )
             const existing = rows.length > 0 ? toApprovalTask(rows[0]) : undefined
             return existing === undefined ? { ok: false, existing: task } : { ok: false, existing }
@@ -204,12 +205,12 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
         return list.length > 0 ? list[0] : undefined
     }
 
-    async function findLive(sessionId: string, idempotencyKey: string): Promise<ApprovalTask | undefined> {
+    async function findLive(idempotencyKey: string): Promise<ApprovalTask | undefined> {
         const rows = await db.query<RawApprovalTaskRow>(
             `SELECT ${SELECT_COLS} FROM dasep_approval_task
-             WHERE session_id=? AND idempotency_key=? AND status='approved' AND consumed_at IS NULL
+             WHERE idempotency_key=? AND status='approved' AND consumed_at IS NULL
              ORDER BY asked_at DESC LIMIT 1`,
-            [sessionId, idempotencyKey],
+            [idempotencyKey],
         )
         return rows.length > 0 ? toApprovalTask(rows[0]) : undefined
     }

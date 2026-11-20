@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createDshRpc } from "@dasep-ai/common";
 import { settingsStyles as styles } from "@dasep-ai/component";
+import McpEndpointCard from "../../blocks/mcp-endpoint/McpEndpointCard.tsx";
 
 /**
  * 设置 · 契约生成（openapi-forge 的配置面，模块 dasep-business 自带）。
@@ -260,6 +261,10 @@ export default function OpenapiForgeSettings() {
             </div>
           </div>
         </div>
+
+        {/* MCP 出口卡与「系统接入」页共用同一个组件（frontend/blocks/mcp-endpoint）：
+            端点 / token / 口径只维护一处，两页不会漂。 */}
+        <McpEndpointCard />
 
         {(failed || loading) && (
           <div className={styles.hint}>

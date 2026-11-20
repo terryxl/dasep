@@ -41,6 +41,9 @@ import { buildOperationsOf, setBusinessCatalogState } from './data/business-cata
 import { APPROVAL_POLICY } from './data/approval-policy.ts'
 import { setForgeDb, type ToolRegistry } from './openapi-forge/connector.ts'
 import { registerForgeModuleTools } from './openapi-forge/register.ts'
+// MCP 出站出口（#17）：Streamable HTTP 挂宿主 webserver，写操作走 businessDispatchHandler
+import { registerMcpRoute, type McpRouteContext } from './mcp/http.ts'
+import type { McpGate } from './mcp/outbound.ts'
 
 export const name = 'dasep-business-store'
 
@@ -53,10 +56,38 @@ const WHERE = { file: 'dasep-modules/dasep-business/backend/src/index.ts', fn: '
 /** 进程级默认 logger（惰性取用）。 */
 const log = () => getDefaultLogger('dasep-business-store')
 
+/**
+ * MCP 写操作闸门：与页面「新增/修改/删除」按钮、对话工具**调用同一个**
+ * `businessDispatchHandler`（授权 → 策略 → 建单），差异只在返回形状。
+ *
+ * `approve` 只回 pending + 单号，**不在这里执行** —— 执行发生在审批通过后的
+ * `executeLocal`（`approval-runner.ts`），与页面按钮完全同一条链路。
+ */
+const mcpGate: McpGate = async (input, args) => {
+    const out = await businessDispatchHandler({
+        moduleId: 'dasep.business',
+        toolId: input.name,
+        subject: { kind: 'operation', toolId: input.name },
+        // `reason` 落进审批单，供审批人看到"这是谁发起的"（MCP 客户端 ≠ 页面点击）
+        args: { ...args, reason: 'MCP 客户端调用' },
+        sessionId: 'mcp',
+        callId: `mcp-${Date.now()}`,
+    })
+    if (out.verdict === 'allow') return { decision: 'allow' }
+    if (out.verdict === 'approve-required') {
+        return {
+            decision: 'approve',
+            ...(out.reason === undefined ? {} : { reason: out.reason }),
+            ...(out.taskId === undefined ? {} : { taskId: out.taskId }),
+            ...(out.ticketCode === undefined ? {} : { ticketCode: out.ticketCode }),
+        }
+    }
+    return { decision: 'block', ...(out.reason === undefined ? {} : { reason: out.reason }) }
+}
+
 /** 应用业务库路径：`~/.dasep/storage/dasep.db`（与本地向量库同文件）。 */
 function resolveDbPath(): string {
-    return join(getDbRoot(), 'dasep.db')
-}
+    return join(getDbRoot(), 'dasep.db')}
 
 /**
  * 装配：开库 → 挂双 channel → 注册写类声明进审批中枢 → 模块审批注册 → 工具面注册。
@@ -84,19 +115,27 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       assets: catalog.assets,
       operations: buildOperationsOf(catalog.views),
       specs: catalog.specs,
-      ...(deployment === 'saas' ? { policy: APPROVAL_POLICY } : {}),
+      // 这张表背后有真实系统（系统接入里登记的行 + 已提交契约）：本地业务表的合成行
+      // 绝不能承接它的写（P0 止血，见 `data/business-catalog.ts#backedByRealSystem`）。
+      backedByRealSystem: catalog.connectors.length > 0,
+      // ★ 审批策略**两种形态都注入**（用户口径 2026-11-19「本地也要按同一份策略走」）：
+      //   以前只在 saas 注入 → 本地 `judgeTableWrite` 直接抛「没有审批策略」，
+      //   页面按钮与对话窗口就成了两套待遇（页面直接放行、对话建单）。
+      //   本地规则集与云端同一份（`data/approval-policy.ts`），不需要单独维护。
+      policy: APPROVAL_POLICY,
     })
 
     // ② 模块 RPC channel（前端取数）
     const rpcDispose = registerModuleChannel(ctx, BUSINESS_CHANNEL, businessChannelMethods())
     // ② 模块审核 channel（裁决 / 撤回 / 查询 / 过期）
     const approvalDispose = registerModuleChannel(ctx, BUSINESS_APPROVAL_CHANNEL, businessApprovalChannelMethods())
-    // ③ 写类工具注册**只在 SaaS**：本地不做业务审批（跨用户审批才需要建单）；
-    //    本地即使注册了也没人建单，反而会让读路径误以为「有审批数据」。
-    if (deployment === 'saas') {
-      registerBusinessTools(getApprovalCenter())
-    } else {
-      log().debug('本地部署：不做业务审批，业务写类工具不注册进审批中枢', {
+    // ③ 写类工具注册进审批中枢注册表：判定的**真源**是上面的目录 state（两种形态都注入），
+    //    这一步额外把「模块有哪些写工具 + 内联 policy」登记进中枢，供权限快照页 / 审计聚合。
+    //    ⚠️ 2026-11-19 起本地写操作也建单（页面按钮与对话同一出口），所以两种形态都注册 ——
+    //    以前只在 SaaS 注册，本地某些聚合读面就会拿到空注册表。
+    registerBusinessTools(getApprovalCenter())
+    if (deployment !== 'saas') {
+      log().debug('本地部署：业务写类工具已注册（本地写操作同样走审批建单）', {
         where: `${WHERE.file}#apply()`,
         deployment,
       })
@@ -127,6 +166,11 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     //    并恢复已部署系统的 op 工具（DSH 重启后无需重新部署）。ctx.tools 已由顶层 inject 就绪。
     registerForgeModuleTools(ctx as unknown as { tools?: ToolRegistry })
 
+    // ⑦ MCP 出站出口（#17）：Streamable HTTP 挂宿主 webserver 的 `/mcp`。
+    //    传输鉴权与 `/api/dasep/*` 同一裁决（`ctx.connection.requestRejection`）+ Bearer；
+    //    写操作闸门 = `businessDispatchHandler`（**与页面按钮同一个函数**），没有第二套判定。
+    const mcpDispose = registerMcpRoute(ctx as unknown as McpRouteContext, { gate: mcpGate })
+
     log().debug(
         `企业业务就绪：${dbPath}；RPC channel=${BUSINESS_CHANNEL}；模块审核 channel=${BUSINESS_APPROVAL_CHANNEL}；`
         + `工具注册=${ACTIONS.length}；模块审批注册=${registeredToolIds.length}`,
@@ -141,6 +185,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     return async () => {
         rpcDispose()
         approvalDispose()
+        mcpDispose()
         await db.close()
     }
 }

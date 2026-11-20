@@ -61,6 +61,7 @@ import {
   useLongConversationConfig,
   initLongConversationSettings,
   setLongConversationConfig,
+  type CompactionSyncView,
 } from "../../store/longConversationSettingsStore";
 import type { LongConversationConfig } from "@dasep-ai/common";
 import s from "../../styles/long-conversation-settings.module.scss";
@@ -231,6 +232,8 @@ export default function GeneralSettings() {
   const { values: lc, error: lcError } = useLongConversationConfig();
   const [lcBusy, setLcBusy] = useState(false);
   const [lcFailed, setLcFailed] = useState(false);
+  /** #9：保存后 profile patch 的补写结论（null = 还没保存过 / 未回话）。 */
+  const [lcSync, setLcSync] = useState<CompactionSyncView | null>(null);
 
   useEffect(() => {
     void initLongConversationSettings();
@@ -240,7 +243,10 @@ export default function GeneralSettings() {
     if (lcBusy) return;
     setLcBusy(true);
     void setLongConversationConfig(next)
-      .then((ok) => setLcFailed(!ok))
+      .then((res) => {
+        setLcFailed(!res.ok);
+        setLcSync(res.sync);
+      })
       .finally(() => setLcBusy(false));
   };
 
@@ -687,6 +693,23 @@ export default function GeneralSettings() {
             长期记忆开关管 MAIN.md 蒸馏 + 检索注入。 */}
         <section className={styles.card}>
           <div className={styles.gt}>长会话</div>
+          {/* #9：保存后立刻把同一组数值补写进 DSH profile patch，这里如实回显结论。
+              改的是「装配投影」，所以措辞固定为「需重启 DSH 生效」，不假装热生效。 */}
+          {lcSync !== null && (
+            <div className={styles.row}>
+              <div className={styles.rowMain}>
+                <div className={styles.lb}>压缩参数装配</div>
+                <div className={styles.ds} title={lcSync.message}>
+                  {lcSync.message}
+                </div>
+              </div>
+              <div className={styles.val}>
+                <span className={lcSync.changed ? s.okTag : s.hintTag}>
+                  {lcSync.changed ? "已写入，重启生效" : "无需改写"}
+                </span>
+              </div>
+            </div>
+          )}
           {lc === null ? (
             <div className={styles.row}>
               <div className={styles.rowMain}>

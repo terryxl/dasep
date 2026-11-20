@@ -542,9 +542,15 @@ export default function ReflectFormView({
         if (ids.length === 0) return
         if (realMode && deleteEnabled) {
             const failed: string[] = []
+            const tickets: string[] = []
             for (const id of ids) {
                 try {
                     const res = await client.reflectCall(viewId, 'delete', { id })
+                    // 命中审批 = **已建单**，不是失败（`ok` 为 false 只是因为本次没发上游请求）
+                    if (res.pending === true) {
+                        tickets.push(res.ticketCode ?? res.taskId ?? '')
+                        continue
+                    }
                     if (!res.ok) failed.push(res.error ?? `HTTP ${res.status}`)
                 } catch (e) {
                     failed.push(String((e as Error)?.message ?? e))
@@ -552,6 +558,19 @@ export default function ReflectFormView({
             }
             if (failed.length > 0) {
                 toast(`删除失败：${failed[0]}`, { kind: 'error' })
+                return
+            }
+            if (tickets.length > 0) {
+                // 一条或多条统一文案：单号给人看，让他去「审批中心」批，不要重试
+                const codes = tickets.filter((t) => t !== '')
+                toast(
+                    ids.length > 1 && codes.length > 1
+                        ? `已提交审核 ${codes.length} 条，待审批：${codes.join('、')}`
+                        : `已提交审核（单号 ${codes[0] ?? '见审批中心'}），通过后自动执行`,
+                    { kind: 'info', duration: 7000 },
+                )
+                setState((prev) => ({ ...prev, selection: [] }))
+                reload()
                 return
             }
             toast(ids.length > 1 ? `已删除 ${ids.length} 条` : '已删除', { kind: 'success' })
@@ -605,6 +624,16 @@ export default function ReflectFormView({
                 try {
                     setSaving(true)
                     const res = await client.reflectCall(viewId, 'update', { id: key, body: values })
+                    if (res.pending === true) {
+                        // 已建单：不刷新列表（上游还没变），但要清表单并如实告知
+                        toast(`已提交审核（单号 ${res.ticketCode ?? res.taskId ?? '见审批中心'}），通过后自动生效`, {
+                            kind: 'info',
+                            duration: 7000,
+                        })
+                        setForm(null)
+                        setViewing(null)
+                        return
+                    }
                     if (!res.ok) {
                         toast(`修改失败：${res.error ?? `HTTP ${res.status}`}`, { kind: 'error' })
                         return
@@ -636,6 +665,15 @@ export default function ReflectFormView({
                 try {
                     setSaving(true)
                     const res = await client.reflectCall(viewId, 'create', { body: values })
+                    if (res.pending === true) {
+                        toast(`已提交审核（单号 ${res.ticketCode ?? res.taskId ?? '见审批中心'}），通过后自动生效`, {
+                            kind: 'info',
+                            duration: 7000,
+                        })
+                        setForm(null)
+                        setViewing(null)
+                        return
+                    }
                     if (!res.ok) {
                         toast(`新增失败：${res.error ?? `HTTP ${res.status}`}`, { kind: 'error' })
                         return

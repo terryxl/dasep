@@ -51,8 +51,17 @@ export interface BusinessCatalogState {
     readonly operations: readonly OperationDescriptor[]
     /** 每张表单的契约（`id` 已对齐 `viewId`）。 */
     readonly specs: readonly ResourceSpec[]
-    /** 审批策略（**仅 SaaS** 的判定需要；本地不审批 ⇒ 不注入）。 */
+    /** 审批策略（两种部署形态都会注入：本地与 SaaS 同一份规则，见 `index.ts`）。 */
     readonly policy?: ApprovalPolicyDto
+    /**
+     * 这份目录背后的表**是否都有真实系统支撑**（生产装配 = `true`；测试 / 演示目录缺省 `false`）。
+     *
+     * ★ 2026-11-19 P0 止血：本地业务表（`dasep_table_update/delete`）的行来自
+     *   `synthesizeRows()` 的合成数据（`MOCK-0001`…），不是上游数据。真实系统已经接入
+     *   （`true`）时在它上面写 = 改假数据、上游零变化，必须拒绝并让用户走契约工具。
+     *   演示目录（`false`）保持可写，否则本地 demo 的「改完再查」就废了。
+     */
+    readonly backedByRealSystem?: boolean
 }
 
 /** 空目录（未构建 / 没有系统时的默认值；所有消费者都容忍空）。 */

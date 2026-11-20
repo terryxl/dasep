@@ -1,0 +1,603 @@
+/**
+ * 审批中心（页面 + 详情弹层）样式。
+ *
+ * ★ 视觉基线：首页那张「审批中心」桌面块（被注释掉的 registerHomeBlock 块，
+ *   样式在 dasep-business/frontend/blocks/approval-center/approval-center.module.scss）。
+ *   本页沿用同一套设计语言 —— 段落标题 + 分段胶囊页签（含计数红/青胶囊）+ 圆角待办行
+ *   （左图标方块 / 中标题副标题 / 右侧状态胶囊或悬停出现的操作按钮）+ fadeup 入场。
+ *   全部走全局主题变量（--card / --line / --brand / --green-soft…），不写死颜色，
+ *   深浅主题切换随壳。
+ *
+ *   差别：首页块是固定 280px 高的演示列表，本页是整页真实单据，列表吃满剩余高度。
+ *   状态胶囊的类名带 `st` 前缀（stWait/stOk/…），避免与按钮的 `ok/no` 撞同一个 CSS module key。
+ */
+
+/* ── 页面骨架 ───────────────────────────────────────────────────────────── */
+.page {
+  height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 18px 22px 32px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.secHead {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.secTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-strong, var(--text));
+}
+
+.secTitle svg {
+  width: 16px;
+  height: 16px;
+  color: var(--brand);
+}
+
+.secActions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+/* ── 分段胶囊页签（同首页块 .apv-tabs / .at-tab） ────────────────────────── */
+.apvTabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 3px;
+  flex-wrap: wrap;
+}
+
+.atTab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  padding: 4px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: 0.15s;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.atTab:hover {
+  color: var(--text);
+}
+
+.on {
+  background: var(--card);
+  color: var(--text-strong, var(--text));
+  font-weight: 600;
+  box-shadow: 0 1px 4px var(--black-25);
+}
+
+.cnt {
+  min-width: 16px;
+  text-align: center;
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 20px;
+  background: var(--red-soft);
+  color: var(--red);
+  font-weight: 600;
+}
+
+/* 计数为 0 时降成灰胶囊：红点留给真正"有待办"的状态，避免常年挂个 0 的警报色。 */
+.zero {
+  background: var(--card-2);
+  color: var(--text-3);
+}
+
+.cyan {
+  background: var(--cyan-soft);
+  color: var(--cyan);
+}
+
+.dimCnt {
+  background: var(--card-2);
+  color: var(--text-3);
+}
+
+/* ── 列表（同首页块 .todo-list / .todo，但高度吃满整页） ───────────────────── */
+.todoList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb-blue) transparent;
+  padding-right: 2px;
+}
+
+.todo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 11px 14px;
+  transition: 0.15s;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.todo:hover {
+  border-color: var(--line-hi);
+  background: var(--card-2);
+}
+
+/* 已裁决/已过期：整行降饱和，靠状态胶囊区分，不抢待审单的注意力。 */
+.settled {
+  opacity: 0.78;
+}
+
+.tIc {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--card-2);
+}
+
+.tIc svg {
+  width: 15px;
+  height: 15px;
+  color: var(--brand);
+}
+
+.tBody {
+  flex: 1;
+  min-width: 0;
+}
+
+.tTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-strong, var(--text));
+}
+
+.verb {
+  color: var(--brand);
+}
+
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2, var(--text));
+}
+
+.target {
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--text-2, var(--text));
+}
+
+.tSub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+
+.diffInline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.before {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+
+.arrow {
+  color: var(--text-3);
+}
+
+.after {
+  color: var(--text);
+}
+
+.who {
+  color: var(--text-2, var(--text));
+}
+
+/* ── 行内操作（同首页块：默认隐藏、hover 才现形；本页「审批」= 开详情弹层） ───── */
+.tOps {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 14px;
+  border-radius: 8px;
+  transition: 0.15s;
+  cursor: pointer;
+  background: var(--card-2);
+  color: var(--text-2, var(--text));
+  border: 1px solid var(--line);
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--line-hi);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ok {
+  background: var(--green-soft);
+  color: var(--green);
+  border: 1px solid var(--green-border);
+}
+
+.ok:hover {
+  background: var(--green-hover);
+}
+
+.no {
+  background: var(--red-bg);
+  color: var(--red);
+  border: 1px solid var(--red-border);
+}
+
+.no:hover {
+  background: var(--red-hover);
+}
+
+/* 待审行的两个动作默认隐形（避免满屏按钮），hover 才现形 —— 与首页块一致。 */
+.todo .tOps .ok,
+.todo .tOps .no {
+  visibility: hidden;
+}
+
+.todo:hover .tOps .ok,
+.todo:hover .tOps .no {
+  visibility: visible;
+}
+
+.todo:focus-within .tOps .ok,
+.todo:focus-within .tOps .no {
+  visibility: visible;
+}
+
+/* ── 状态胶囊（同首页块 .t-status；全量状态） ─────────────────────────────── */
+.tStatus {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 14px;
+  flex-shrink: 0;
+}
+
+.stWait {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.stDoing {
+  background: var(--cyan-soft);
+  color: var(--cyan);
+}
+
+.stOk {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.stNo {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.stDim {
+  background: var(--card-2);
+  color: var(--text-3);
+}
+
+/* ── 空态 / 提示 ────────────────────────────────────────────────────────── */
+.empty {
+  margin: 44px 0 auto;
+  text-align: center;
+}
+
+.emptyTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-2, var(--text));
+  margin-bottom: 6px;
+}
+
+.emptyHint {
+  font-size: 12.5px;
+  color: var(--text-3);
+  line-height: 1.8;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.error {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--red);
+  background: var(--red-bg);
+  border: 1px solid var(--red-border);
+  white-space: pre-wrap;
+}
+
+.okNote,
+.warnNote {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.okNote {
+  color: var(--green);
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+}
+
+.warnNote {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-soft);
+}
+
+/* ── 详情弹层 ───────────────────────────────────────────────────────────── */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  background: var(--black-55, rgba(8, 10, 14, 0.66));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+.modal {
+  width: min(720px, 100%);
+  max-height: min(78vh, 760px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  box-shadow:
+    0 2px 8px var(--black-35),
+    0 24px 64px var(--black-55);
+}
+
+.modalHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.modalTitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong, var(--text));
+}
+
+.modalSub {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.closeBtn {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 15px;
+  cursor: pointer;
+  line-height: 1;
+  padding: 4px;
+}
+
+.closeBtn:hover {
+  color: var(--text);
+}
+
+.modalBody {
+  padding: 14px 18px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 弹层内的「审什么 / 会改成什么 / 为什么」三段（与页面 detail 段共用 section 名，
+   所以这里用 modalSection 区分，避免和整页 section 的 flex 规则打架）。 */
+.modalSection {
+  margin-bottom: 14px;
+}
+
+.sectionTitle {
+  font-size: 12px;
+  color: var(--text-3);
+  margin-bottom: 7px;
+  letter-spacing: 0.02em;
+}
+
+.kv {
+  display: flex;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.9;
+}
+
+.k {
+  flex: 0 0 88px;
+  color: var(--text-3);
+}
+
+.v {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.diffBox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+
+.diffBefore {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+
+.diffArrow {
+  color: var(--text-3);
+}
+
+.diffAfter {
+  color: var(--text);
+}
+
+.rule {
+  font-size: 12.5px;
+  color: var(--text);
+  line-height: 1.7;
+}
+
+.ruleTag {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.args {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text-2, var(--text));
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.comment {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  outline: none;
+}
+
+.comment:focus {
+  border-color: var(--line-hi);
+}
+
+.modalFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* 弹层底部动作：与页面行内按钮同款，但**常显**（这里不是 hover 场景）。 */
+.modalFoot .ok,
+.modalFoot .no {
+  visibility: visible;
+}
+
+.footHint {
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.6;
+}
+
+/* ── 入场动画（同首页块 anim / anim-2） ──────────────────────────────────── */
+.section {
+  animation: apvFadeUp 0.45s ease both;
+}
+
+@keyframes apvFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

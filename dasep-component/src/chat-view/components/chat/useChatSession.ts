@@ -357,6 +357,11 @@ export interface ChatSession {
   streaming: boolean;
   /** 当前是否有一个正在执行的轮次（提交后 → true，该轮结束 turn/end → false）。 */
   working: boolean;
+  /**
+   * 「已提交、受理中」：prompt 请求在途、尚未拿到 turn/start 的那几秒。
+   * 渲染层应与 {@link working} 合并看待（否则这段会误显示「回复中断」，见实现处的注释）。
+   */
+  submitting: boolean;
   /** 最近一轮是否以「用户停止」结束（turn/end 的 reason.kind==='aborted'）；新一轮开始复位。 */
   stopped: boolean;
   /** 最近一轮是否被 host 硬停（连续调用未启用工具达上限 → host 拒绝后续工具调用，强制输出当前结论）；
@@ -846,6 +851,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
   // 当前是否有一个正在执行的轮次（提交后 → true；该轮结束 turn/end → false）。
   // 供「思考执行」折叠块判断"执行步骤阶段（展开）/ 输出正文（折叠二级）/ 本轮结束（折叠一级）"。
   const [working, setWorking] = useState(false);
+  /**
+   * 「已提交、受理中」（prompt 请求在途，尚未拿到 turn/start）。
+   *
+   * 为什么单独一个状态：`client.prompt()` 是**一次 RPC**，真机实测要 4~5 秒才返回
+   * （2026-11-20 13:30:54 发送 → 13:30:59 返回）。这段时间里 `working` 还是 false，
+   * 乐观提问气泡已经上屏，`useTurns` 就把这一轮判成「已结束且无 AI 正文」→ 界面先闪
+   * 「回复中断：回复被中断，请稍后重试」+「思考执行 · 共用时 0s」，等 prompt 返回才切成
+   * 「正在执行」（用户截图实报「先回复中断、后正在执行」）。渲染层把「受理中」与
+   * 「执行中」同看待（见 Chat.tsx 的 working 合并），这 4~5 秒就显示准备态而不是中断。
+  */
+  const [submitting, setSubmitting] = useState(false);
   // 最近一轮是否以「用户停止」结束：DSH 中断时 turn/end 的 reason.kind === 'aborted'。
   // 供 UI 在该轮显示「已停止」（如头行/消息尾标记）；新一轮开始即复位。
   const [stopped, setStopped] = useState(false);
@@ -1407,14 +1423,17 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         setRetryableText(null);
         {
           const msgId = asStr(msg?.id);
-          const msgText = msg?.text;
+          // ⚠️ 正文在 `message.content` 的 text 块里，**不是** `message.text`
+          //   （2026-11-20 排查教训：按 `msg.text` 记长度恒为 0，日志里看着像「空回复」，
+          //    实际正文 508 字、渲染正常 —— 诊断口径必须与投影层同源）。
+          const msgText = textOfContent((asArr(msg?.content)) ?? []);
           log.info("模型回复产出", {
             op: "reply",
             where: "useChatSession.ts#applyEvent",
             fields: {
               seq,
               messageId: msgId ?? null,
-              textLength: typeof msgText === "string" ? msgText.length : 0,
+              textLength: msgText.length,
             },
           });
         }
@@ -2564,6 +2583,9 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         flush();
       }
       try {
+        // ★ 受理中即置位（不是等 prompt 返回才置 working，见 submitting 注释）：
+        //   prompt 在途的几秒里，这一轮必须算「还在跑」，不能渲染成「回复中断」。
+        setSubmitting(true);
         // 发送前把暂存附件上传并序列化为 content part（无附件则返回 []）。
         const extra: readonly DshPromptContentPart[] = attachmentPartsRef.current
           ? await attachmentPartsRef.current(sid)
@@ -2609,6 +2631,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         });
         // 本轮开始执行：标记 working，供折叠块展示执行步骤；新一轮开始即清掉上一轮的「已停止」。
         setWorking(true);
+        // 交接给 working：受理已完成，后面的「还在跑」由 turn 事件驱动。
+        setSubmitting(false);
         setStopped(false);
         setHardStopped(false);
         // 记录本次成功提交的用户文本：超时后供「重试本消息」重新 submit。
@@ -2693,6 +2717,8 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
         // 未命中再复用模型探测的友好错误映射。
         setError(describeRpcError(e) ?? friendlyModelError(e));
         setErrorKind("error");
+        // 提交没成 → 受理中结束（否则这一轮会一直挂「准备中」，用户看不到报错）。
+        setSubmitting(false);
         // toast 由 Chat.tsx 的 session.error effect 统一弹出（常驻，手动关闭）。
         flush();
         return false;
@@ -3071,6 +3097,7 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
     errorKind,
     streaming,
     working,
+    submitting,
     stopped,
     hardStopped,
     /** 模型请求限流/失败自动重试的实时状态（2026-11-05v2）：null=当前无重试；非空=正在重试中

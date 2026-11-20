@@ -29,6 +29,7 @@ import {
     deleteRow,
     listTables,
     queryTable,
+    queryTableLive,
     updateRow,
     writableFieldsOf,
 } from '../table-query.ts'
@@ -189,7 +190,9 @@ function formRefWhen(context: { agent?: unknown }): boolean {
  * 写工具执行：经模块审核注册表 `dispatchForTool` 路由到 `approval/dispatch.ts`
  * （判定 + 建单 / C3d 短路收在 dispatch）。按返回 verdict 分派：
  * - `allow` → 直接执行 updateRow/deleteRow（C3d 短路命中放行即此路）；
- * - `approve-required` / `block` → dispatch 的 `reason` 已带完整用户文案（含前缀），透传抛出。
+ * - `approve-required` → 按**成功**返回 `{pending:true, ticketCode, message}`（挂起等审批不是失败，
+ *   见下方 `runWriteThroughGate` 内注释；早先透传抛错让模型以为"删不掉"并反复重试）；
+ * - `block` → dispatch 的 `reason` 已带完整用户文案（含 `[unauthorized]` / `[blocked]` 前缀），透传抛出。
  *
  * 注册表未注册 / 未路由到本模块 ⇒ `[approval_unavailable]` fail-closed（不静默放行）。
  */
@@ -221,7 +224,21 @@ async function runWriteThroughGate(
         throw new Error('[approval_unavailable] 模块审核未接管该写工具，本次写操作已拒绝（fail-closed）。')
     }
     if (result.verdict === 'allow') {
-        return op === 'update' ? updateRow(table, id, args.patch) : deleteRow(table, id)
+        return op === 'update' ? updateRow(table, id, args.patch) : deleteRow(table, id);
+    }
+    // 需人工审核：**这不是失败**。早先这里一律抛 Error，工具结果变成「执行失败！
+    // Error: 已提交人工审核（单号 …）」，模型据此认定"删不掉"、甚至换个说法再试一次
+    // （2026-11-20 实报：同一行连试两轮 + 后面干脆断言"无法通过当前工具完成"）。
+    // 现在按成功返回结构化 pending（与页面侧 `ReflectCallDto.pending` 同一口径），
+    // 模型只需如实告诉用户「已提交审核、单号是多少、通过后自动执行」。
+    if (result.verdict === 'approve-required') {
+        return {
+            pending: true,
+            verdict: 'approve-required',
+            ...(result.taskId === undefined ? {} : { taskId: result.taskId }),
+            ...(result.ticketCode === undefined ? {} : { ticketCode: result.ticketCode }),
+            message: result.reason ?? '已提交人工审核。审核通过后系统会自动执行，不需要再发一次指令。',
+        };
     }
     // approve-required / block：reason 由 dispatch 组装成完整用户文案（含 [unauthorized]/[blocked]/「已提交人工审核」前缀）
     throw new Error(result.reason ?? (result.verdict === 'block' ? '[blocked] 该操作被审批策略禁止。' : '已提交人工审核。'))
@@ -251,7 +268,10 @@ const LIST_ACTION: ConnectorAction = {
         + '\n返回：列定义（columns，含中文表头与 field）+ 行（rows）+ total / returned / offset / hasMore。'
         + '\n"前 N 条"：limit=N，不传 orderBy 时按表单默认排序取前 N 条（结果里 orderBy 会告诉你实际排序）。'
         + '\n只取需要的列时传 fields（仍受字段权限约束：不可见字段要不到、脱敏字段返回 ******）。'
-        + '\n注意：返回的行已经在服务端按授权做过字段裁剪与脱敏，不要再假设存在隐藏字段。',
+        + '\n注意：返回的行已经在服务端按授权做过字段裁剪与脱敏，不要再假设存在隐藏字段。'
+        + '\n⚠️ 返回 [read_not_wired] = 这张表来自真实系统，本地业务表工具只持有合成行、不承接查询：'
+        + '照原文告诉用户「本地不持有该表的真实行」，并改用该契约生成的工具（openapi_* 的 getlist）查询、或在业务系统页面查看。'
+        + '**不要**据此编造任何行数据，也**不要**换个 table 名再试。',
     parameters: {
         type: 'object',
         properties: {
@@ -279,7 +299,8 @@ const LIST_ACTION: ConnectorAction = {
         const a = args as { table?: unknown } & Parameters<typeof toQuery>[0]
         const table = typeof a.table === 'string' ? a.table : ''
         try {
-            return queryTable(table, toQuery(a))
+            // `queryTableLive`：真实系统走契约 list 接口取真实行，演示目录照旧走本地合成行。
+            return await queryTableLive(table, toQuery(a))
         } catch (error) {
             if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
             throw error
@@ -349,7 +370,7 @@ const EXPORT_ACTION: ConnectorAction = {
         }
         let result: TableQueryResult
         try {
-            result = queryTable(table, toQuery(a))
+            result = await queryTableLive(table, toQuery(a))
         } catch (error) {
             if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
             throw error
@@ -405,7 +426,9 @@ const UPDATE_ACTION: ConnectorAction = {
         + `\n可写字段：\n${writableCatalogue()}`
         + '\n⚠️ 返回「已提交人工审核（单号 AP-…）」= 已挂起等审批，**不是失败** —— 不要重试、不要换工具，直接告诉用户单号与改了什么。'
         + '审核通过后系统会自动执行本条修改，用户不需要再发一次。'
-        + '\n⚠️ 返回 [unauthorized] = 没有权限，直接告知用户，不要重试。',
+        + '\n⚠️ 返回 [unauthorized] = 没有权限，直接告知用户，不要重试。'
+        + '\n⚠️ 返回 [no_capability] = 这张表契约里就没有 update 接口：照原文告诉用户「该表单没有修改能力」，不要重试。'
+        + '\n⚠️ 返回 [write_not_wired] = 这张表来自真实系统，本地业务表不承接修改：照原文说明「没有发出任何请求、数据未改动」。',
     parameters: {
         type: 'object',
         properties: {
@@ -452,9 +475,18 @@ const DELETE_ACTION: ConnectorAction = {
         '删除业务表的一行。'
         + '\n用法：table 取 <mcp> 块的 table 属性；id 取 <quote data> 的 ref.data.ids[0]。'
         + '\n⚠️ 删除是不可逆的写操作：只在用户明确要求删除**这一条**时才调用。'
-        + '\n⚠️ 返回 [unauthorized] = 该表没有删除能力 / 当前账号无删除权限 —— **这是最终结果**，'
-        + '直接告知用户「没有删除权限」，不要重试、不要改用 update 或其它工具绕过。'
-        + '\n⚠️ 返回「已提交人工审核（单号 AP-…）」= 已挂起等审批（若策略要求），同样不要重试。',
+        + '\n⚠️ 返回 [unauthorized] = 当前账号没有删除权限 —— **这是最终结果**，'
+        + '直接告知用户「没有权限」，不要重试、不要改用 update 或其它工具绕过。'
+        + '\n⚠️ 返回 [no_capability] = 这张表**契约里就没有 delete 接口**（不是权限问题，也不是"数据已被删"）。'
+        + '照原文告诉用户「该表单没有删除能力」，不要猜测行是否存在、不要重试。'
+        + '\n⚠️ 返回 [write_not_wired] = 这张表来自真实系统，本地业务表只持有合成行、不承接删除。'
+        + '照原文说明「没有发出任何请求、数据未改动」，并让用户走契约工具或到业务系统页面操作。'
+        + '\n⚠️ 返回 pending:true（含 ticketCode 如 AP-…）= **已提交人工审核，不是失败**：'
+        + '如实告诉用户单号、要删的是哪一行、审核通过后系统会自动执行（用户不需要再发一次指令）。'
+        + '**不要重试**——重试只会多建一张单，也不要断言"删不掉"。'
+        + '\n⚠️ 返回 [row_not_found] = 本地持有行里没有这个 id。真实系统契约表不会走到这一步'
+        + '（它们一律先走审核），所以出现它只说明：表名/主键不是这张表的主键，或传的是合成行 id。'
+        + '照原文说明，不要由此推断"记录已被删除"。',
     parameters: {
         type: 'object',
         properties: {

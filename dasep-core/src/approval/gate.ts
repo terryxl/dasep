@@ -20,8 +20,9 @@
  *
  * ## 幂等（一单一次）
  *
- * 建单前先用 `findLive(sessionId, idempotencyKey)` 查「已批准未消费」的活单：
+ * 建单前先用 `findLive(idempotencyKey)` 查「已批准未消费」的活单：
  * 命中则**复用**（C3d 短路放行，防止模型重发时重复建单 / 重复执行）。
+ * 幂等键 = 操作内容 + 归属主体（不含 session/turn）：跨会话同一条业务操作共用一张单。
  */
 import {
   decideApproval,
@@ -115,9 +116,11 @@ export function createApprovalGate(opts: ApprovalGateOptions): ApprovalGate {
         }
 
         // approve-required：建单挂起
-        const idempotencyKey = buildApprovalIdempotencyKey(subject, JSON.stringify(call.args ?? {}), call.sessionId, call.turnId)
+        // 幂等键 = 操作内容 + 归属主体（不含 session/turn）：跨会话同一条操作共用一张单
+        const ownerKey = `${call.tenantId ?? 'local'}:${call.userId ?? ''}`
+        const idempotencyKey = buildApprovalIdempotencyKey(subject, JSON.stringify(call.args ?? {}), ownerKey)
         // C3d 短路：已批准未消费的活单 → 复用（放行交由执行层，见 channel respond）
-        const live = await store.findLive(call.sessionId, idempotencyKey)
+        const live = await store.findLive(idempotencyKey)
         if (live !== undefined) {
           return { kind: 'approve-required', task: live }
         }

@@ -190,8 +190,8 @@ export interface CorpusStats {
   requests: number
   /** 去噪后条数。 */
   kept: number
-  /** 按噪声类型分组的丢弃计数。 */
-  dropped: Record<'static' | 'poll' | 'heartbeat' | 'beacon' | 'duplicate', number>
+  /** 按噪声类型分组的丢弃计数（framework = Next.js dev/HMR、Vite 等前端自用通道）。 */
+  dropped: Record<'static' | 'framework' | 'poll' | 'heartbeat' | 'beacon' | 'duplicate', number>
   /** 观测到的不同 host（跨域请求要单独确认）。 */
   hosts: string[]
   /** 观测到的页面 URL 数（覆盖报告的分母来源之一）。 */

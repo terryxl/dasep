@@ -1,0 +1,98 @@
+/**
+ * MCP 出口卡片的样式（自带一份，不依赖调用方的 scss 模块）。
+ *
+ * 为什么不复用 `settingsStyles`：那是组件库给"设置表单"的通用类，
+ * 它没有 `num` / `gt` 这类本卡要用的层级；混用会让两页显示不一致。
+ * 变量全部取自全局主题（--card / --border / --text-*），深色/浅色都跟随。
+ */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 20px 14px;
+  margin: 14px 22px 18px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
+  border-radius: 12px;
+  background: var(--card, rgba(127, 127, 127, 0.06));
+}
+
+.gt {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--text-primary, inherit);
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.16));
+}
+
+.rowMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.lb {
+  font-size: 13px;
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+
+.ds {
+  font-size: 12px;
+  line-height: 1.65;
+  opacity: 0.72;
+  word-break: break-word;
+}
+
+.val {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.input {
+  width: 320px;
+  max-width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  border-radius: 8px;
+  background: var(--input-bg, transparent);
+  color: inherit;
+  font-size: 12px;
+}
+
+.btn {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: var(--accent, #4a7dff);
+  color: var(--accent, #4a7dff);
+}
+
+.hint {
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.num {
+  font-family: ui-monospace, monospace;
+  font-size: 20px;
+  font-weight: 600;
+}

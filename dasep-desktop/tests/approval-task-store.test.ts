@@ -72,7 +72,7 @@ test('schema：首次建表 true，重复调用 false（幂等）', async () => 
     }
 })
 
-test('insert：新单 ok:true；同 (session, idempotencyKey) 重复建单返回 existing（复用单号）', async () => {
+test('insert：新单 ok:true；同 idempotencyKey 重复建单返回 existing（跨会话也复用单号）', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dasep-approval-store-'))
     try {
         const db = createAppDbAt(join(dir, 'test.db'))
@@ -91,6 +91,50 @@ test('insert：新单 ok:true；同 (session, idempotencyKey) 重复建单返回
             assert.equal(second.existing.taskId, task.taskId)
             assert.equal(second.existing.idempotencyKey, 'hash-abc')
         }
+
+        // ★ B 方案：换会话、同一条业务操作 → 仍然复用同一张单（unique 索引不含 session_id）
+        const otherSession = makeTask({ idempotencyKey: 'hash-abc', sessionId: 'sess-other' })
+        const third = await store.insert(otherSession)
+        assert.equal(third.ok, false)
+        if (!third.ok) assert.equal(third.existing.taskId, task.taskId)
+
+        // 不同键照常新建（不误伤）
+        const fresh = await store.insert(makeTask({ idempotencyKey: 'hash-def', sessionId: 'sess-other' }))
+        assert.deepEqual(fresh, { ok: true })
+        await db.close()
+    } finally {
+        cleanup(dir)
+    }
+})
+
+test('schema 迁移：旧唯一索引 (session_id, idempotency_key) → 新 (idempotency_key)，不改数据', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dasep-approval-schema-mig-'))
+    try {
+        const db = createAppDbAt(join(dir, 'test.db'))
+        await db.open()
+        // 先按「老结构」建表 + 老索引（模拟升级前的库）
+        await db.exec(`CREATE TABLE dasep_approval_task (
+            task_id TEXT NOT NULL PRIMARY KEY, ticket_code TEXT NOT NULL, tenant_id TEXT NOT NULL,
+            user_id TEXT NOT NULL DEFAULT '', department_id TEXT NOT NULL DEFAULT '',
+            subject_json TEXT NOT NULL, matched_rule_json TEXT, session_id TEXT NOT NULL, turn_id TEXT,
+            call_id TEXT, tool_name TEXT NOT NULL, asked_at INTEGER NOT NULL, task_kind TEXT NOT NULL,
+            business_json TEXT, amount_json TEXT, risk TEXT NOT NULL, args_summary TEXT, args_json TEXT,
+            diff_json TEXT, preview_json TEXT, status TEXT NOT NULL DEFAULT 'pending',
+            approver_json TEXT NOT NULL, decision_json TEXT, idempotency_key TEXT NOT NULL,
+            expires_at TEXT NOT NULL, consumed_at TEXT, decision_source TEXT,
+            revision INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
+        ) WITHOUT ROWID`)
+        await db.exec('CREATE UNIQUE INDEX idx_dasep_approval_live ON dasep_approval_task (session_id, idempotency_key)')
+
+        const changed = await ensureApprovalTaskSchema(db)
+        assert.equal(changed, true, '索引重建必须报告结构变更')
+
+        const cols = await db.query<{ name: string }>("SELECT name FROM pragma_index_info('idx_dasep_approval_live')")
+        assert.deepEqual(cols.map((c) => c.name), ['idempotency_key'], '唯一索引必须改成全局幂等键')
+
+        // 再调一次：已是最新结构 → 不报变更、不重建
+        assert.equal(await ensureApprovalTaskSchema(db), false)
         await db.close()
     } finally {
         cleanup(dir)
@@ -208,7 +252,7 @@ test('findLive + markConsumed：approved 且未消费才命中；消费后一次
         const ok = await store.updateStatus(live.taskId, { status: 'approved', decisionSource: 'local' }, 0)
         assert.equal(ok, true)
 
-        const hit = await store.findLive('sess-integration', 'k-live2')
+        const hit = await store.findLive('k-live2')
         assert.ok(hit !== undefined)
         assert.equal(hit!.taskId, live.taskId)
 
@@ -217,7 +261,7 @@ test('findLive + markConsumed：approved 且未消费才命中；消费后一次
         const second = await store.markConsumed(live.taskId)
         assert.equal(second, false)
 
-        const miss = await store.findLive('sess-integration', 'k-live2')
+        const miss = await store.findLive('k-live2')
         assert.equal(miss, undefined)
         await db.close()
     } finally {

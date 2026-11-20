@@ -14,9 +14,10 @@ import SettingsPage from "./components/setting/SettingsPage";
 import { Toaster, registerBusinessHost } from "@dasep-ai/component";
 import { settingsMenu } from "./components/setting/settingsMenu";
 import { setActiveSession } from "./store/sessionActivityStore";
-
 // 主页面懒加载：只在切到对应页面时才加载代码 chunk。
 const Market = lazy(() => import("./pages/market/Market"));
+/** 审批中心（独立页面，2026-11-20）：只有顶栏点进才加载，不进首屏。 */
+const ApprovalCenterPage = lazy(() => import("./pages/approvals/ApprovalCenterPage.tsx"));
 
 const log = getDefaultLogger("dasep-ui.navigation");
 
@@ -192,6 +193,9 @@ export default function App() {
 
   const openMarket = () => setPage("market");
 
+  /** 打开审批中心独立页面（顶栏任务中心按钮的「点击」动作；悬停只出速览弹层）。 */
+  const openApprovals = () => setPage("approvals");
+
   // 全域数映由 dasep-business 的 biz.overview workspace 提供；跳转 = 打开该 workspace。
   const openReflect = () => setPage("biz.overview");
 
@@ -245,6 +249,7 @@ export default function App() {
         currentSessionId={session}
         onOpenNewSession={() => openChat()}
         moduleNav={moduleNav}
+        onOpenApprovals={openApprovals}
       >
         <Suspense fallback={<div style={{ padding: 40, textAlign: "center", color: "#9aa3b2", fontSize: 13 }}>加载中…</div>}>
           {page === "chat" ? (
@@ -258,6 +263,8 @@ export default function App() {
             <Market onOpenChat={openChat} currentSessionId={session} />
           ) : page === "settings" ? (
             <SettingsPage initial={settingsPage} />
+          ) : page === "approvals" ? (
+            <ApprovalCenterPage />
           ) : moduleWs ? (
             <ModuleWorkspace ws={moduleWs} />
           ) : (

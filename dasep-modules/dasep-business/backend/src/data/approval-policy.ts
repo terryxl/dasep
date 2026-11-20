@@ -59,6 +59,19 @@ const ADMIN: ApproverSpec = {
     onTimeout: 'reject',
 }
 
+/**
+ * 本人确认（#13）：不建单，同轮问发起人一次。
+ *
+ * `resolve: 'user:self'` 是**约定值**（`dasep-common#self-confirm.ts` 的 `SELF_CONFIRM_APPROVER`）：
+ * 闸门看到它就换成「弹一次确认」，不再走跨用户审批单。
+ * 删改即使配置成 self 也会被强制回落到审批单。
+ */
+const SELF: ApproverSpec = {
+    resolve: 'user:self',
+    timeout: '10m',
+    onTimeout: 'reject',
+}
+
 /** ★ 当前用户生效的审批规则集（短路匹配输入，顺序即匹配顺序）。 */
 export const APPROVAL_POLICY = {
     merchantId: 'merchant-demo',
@@ -168,6 +181,37 @@ export const APPROVAL_POLICY = {
             displayReason: {
                 zh: '高风险写操作需人工审核',
                 en: 'High-risk write operations require human approval',
+            },
+            approver: FINANCE_MANAGER,
+        },
+        {
+            // ★ 2026-11-19 用户口径：「低频低风险的新增」不必拉跨用户审批，同轮本人确认一次即可。
+            //   位置必须在 r9（一律写类 approve）之前，否则被 r9 吞掉永远轮不到。
+            //   删除 / 修改不在本条覆盖（`selfConfirmOf` 也会强制回落审批单）。
+            ruleId: 'r10-create-self-confirm',
+            level: 'platform',
+            match: { layer: 'L4', verb: ['create'], risk: ['low', 'medium'] },
+            action: 'approve',
+            reason: '低风险新增只需发起人本人确认一次（不建跨用户审批单）',
+            displayReason: {
+                zh: '本次新增需要你确认一次（仅本次）',
+                en: 'This create needs your confirmation once',
+            },
+            approver: SELF,
+        },
+        {
+            // ★ 2026-11-19 用户口径：「删除 / 修改一律 approve」——不看风险等级。
+            //   r5 只圈了 risk=high；medium 的 update（本地目录的常态）会漏到 defaultAction=pass。
+            //   放在 r5 / r10 之后：high 先命中 r5（审核人与文案更具体），
+            //   低风险新增先命中 r10（本人确认），其余写类落到这条。
+            ruleId: 'r9-any-write-approve',
+            level: 'platform',
+            match: { layer: 'L4', verb: ['create', 'update', 'delete'] },
+            action: 'approve',
+            reason: '写操作（新增 / 修改 / 删除）需人工审核后才能执行',
+            displayReason: {
+                zh: '写操作需要人工审核',
+                en: 'Write operations require human approval',
             },
             approver: FINANCE_MANAGER,
         },

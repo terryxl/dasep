@@ -102,18 +102,35 @@ export const MOCK_CONNECTORS = [
 ] as const
 
 /**
- * 审批策略。本期只做「授权过滤」，不做「每次使用要人批」：
- * - rules 为空、defaultAction='pass' ⇒ 已授权的 skill/connector 直接放行，不建单；
- * - 未授权的条目由授权层（assets）在 `decideToolExecution` 里判 unauthorized/deny。
+ * 审批策略。**默认两条规则**（用户口径）：
  *
- * 将来要「某连接器每次导出都要人批」时，再往 rules 里加 approve 规则，不动这里的默认。
+ * - 读（`list` / `get`，即 `verb='query'`）→ 不命中规则 → 走 `defaultAction='pass'`，不建单；
+ * - 写（`create` / `update` / `delete`）→ `approve`，建单等审；
+ * - `delete` 的风险等级由目录给 `high`（`defaultRiskOf`），所以删除单在审核卡上是高危。
+ *
+ * ⚠️ **不要**用 `defaultAction='approve'` 来表达"写要审"：那会把 list/get 也拉去建单
+ * （用户明确否掉过）。规则按 `verb` 命中，只圈写类动作。
+ *
+ * 规则匹配需要目录反查（`verb` 来自 `OperationDescriptor`），所以只在
+ * 「operation 且目录里查得到」时才命中 —— `hasCatalogRef=false` 的调用不会被误判成写。
  */
 export const MOCK_APPROVAL_POLICY: ApprovalPolicyDto = {
     ...MOCK_SCOPE,
-    revision: 'mock-rev-1',
-    policyRevision: 'mock-policy-1',
-    fetchedAt: '2026-10-27T00:00:00.000Z',
-    rules: [],
+    revision: 'mock-rev-2',
+    policyRevision: 'mock-policy-2',
+    fetchedAt: '2026-11-19T00:00:00.000Z',
+    rules: [
+        {
+            ruleId: 'default-write-approve',
+            level: 'tenant',
+            match: { layer: 'L4', verb: ['create', 'update', 'delete'] },
+            action: 'approve',
+            reason: '写操作（新增 / 修改 / 删除）需要人工审核后才能执行',
+            displayReason: { en: 'Write operations require approval', zh: '写操作需要人工审核' },
+            // 本地形态没有真正的"上级"：落到 admin 角色；解析不出来再上溯 tenant-approver。
+            approver: { resolve: 'role:admin', fallback: 'tenant-approver', timeout: '24h', onTimeout: 'reject' },
+        },
+    ],
     defaultAction: 'pass',
 } as const
 

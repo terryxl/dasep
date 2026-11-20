@@ -32,11 +32,14 @@
  * @module backend/src/table-query
  */
 
-import { createAuthorizationAccess, decideToolExecution, evalAssets, type ApprovalCatalogLookup, type AuthorizationEntry, type CapabilityKind, type ToolExecutionVerdict, type ViewDescriptor, maskValue, type EnumOption, type FieldSpec, type FieldType, type MaskKind, type ResourceSpec } from '@dasep-ai/common'
+import { createAuthorizationAccess, decideToolExecution, evalAssets, type ApprovalCatalogLookup, type ApprovalPolicyDto, type AuthorizationEntry, type CapabilityKind, type ToolExecutionVerdict, type ViewDescriptor, maskValue, type EnumOption, type FieldSpec, type FieldType, type MaskKind, type ResourceSpec } from '@dasep-ai/common'
 // 判定/结构数据一律取**当前业务目录**（真实表 + 已提交契约，启动期注入）——
 // 本地没有业务审批，所以这里不再走审批中枢（`business-approval-data.ts`）。
 import { businessCatalogState, specOfViewId } from './data/business-catalog.ts'
 import type { BusinessCatalogState } from './data/business-catalog.ts'
+// 真接上游读：执行内核与部署清单一律复用既有单出口那两处（不另造发请求的代码）
+import { listDeployments } from '@dasep-ai/storage'
+import { execForgeOp } from './openapi-forge/call-tool.ts'
 
 /** 一行的形状（字段名 → 值）。与上游 item 完全同构。 */
 export type TableRow = Readonly<Record<string, unknown>>
@@ -125,6 +128,28 @@ export type TableErrorCode =
     | 'empty_patch'
     /** 写路径：给的值与字段类型不符（如往数字字段塞汉字）。 */
     | 'bad_value'
+    /** 写路径：契约里根本没有这个动作（如公司表没有 `delete` 接口）——与「没权限」是两回事。 */
+    | 'no_capability'
+    /**
+     * 写路径：这张表来自**真实系统契约**，本地业务表工具不承接它的写。
+     * 本地业务表的行是 `synthesizeRows()` 合的假数据，写它等于改假数据。
+     */
+    | 'write_not_wired'
+    /**
+     * 读路径：这张表来自**真实系统契约**，本地业务表工具不承接它的读。
+     *
+     * 与 {@link write_not_wired} 同一个根因：本地业务表的行是 `synthesizeRows()` 合的，
+     * 读出来的 id 形如 `MOCK-0001`，与上游真实行（如 `2123379708786774016`）不是同一份数据。
+     * 照原样返回 = 让模型在假行上回答"查公司A"，比报错更危险（2026-11-19 用户实报）。
+     */
+    | 'read_not_wired'
+    /**
+     * 读路径：已按契约向上游发了请求，但**上游返回失败**（网络 / 401 / 500 / 超时）。
+     *
+     * 只有在表背后真有真实系统、且部署清单里能找到那条 list op 时才可能出现；
+     * 抛这个码**不是**回落本地合成行（那等于拿假数据回答），而是把上游状态行如实交出去。
+     */
+    | 'upstream_error'
 
 /** 取数失败。`code` 是给模型看的**稳定分类**，`message` 是人话。 */
 export class TableQueryError extends Error {
@@ -186,6 +211,8 @@ export interface ResolvedTable {
     /** 需要脱敏的字段（`fieldPolicy.masked`）—— 读出来的值必须过 `maskValue()`。 */
     readonly masked: Readonly<Record<string, MaskKind>>
     readonly entry: AuthorizationEntry
+    /** 这张表背后有没有真实系统（见 {@link BusinessCatalogState.backedByRealSystem}）。 */
+    readonly backedByRealSystem: boolean
 }
 
 /** 对象 / 数组字段不作为表格列（子表落 xlsx 会变成嵌套，先不做）。 */
@@ -229,16 +256,60 @@ function locateView(table: string): LocatedView {
     return { table: name, connectorId: view.connectorId, title: view.title, view, data }
 }
 
+/**
+ * 表名 → 表单（**不抛**；查不到就是 `undefined`）。
+ *
+ * 供「执行已批准单据」这类**不能因为表名不对就抛异常**的调用方使用：
+ * 审批执行失败要如实返回一句人读原因，而不是把解析异常冒到审批 UI。
+ */
+export function findViewOfTable(table: string): ViewDescriptor | undefined {
+    const name = (table ?? '').trim()
+    if (name === '') return undefined
+    return businessCatalogState().views.find((v) =>
+        v.bindings.some((b) => b.capability === 'list' && aliasOfToolId(b.toolId) === name),
+    )
+}
+
+/**
+ * **工具名 → (表, 动词)**：按目录 `bindings` 精确反查（不剥后缀、不猜）。
+ *
+ * 为什么需要它：`resolveWriteTarget` 早先用「去掉末尾 `_delete` 就是表名」的字符串规则推断，
+ * 对真实契约的物理工具名是错的 ——
+ * `POST /api/archive/company/delete/{id}` 编译出的工具名是
+ * `openapi_oas-..._api_archive_company_delete_delete`（族 id 自带 `delete` 段 + 能力后缀），
+ * 剥一次后缀得到 `..._api_archive_company_delete`，那**不是任何表单的 list 别名**，
+ * 于是 `locateView` 抛 `unknown_table`，写闸门变成 500（2026-11-20 MCP 实报）。
+ *
+ * 现在改为：目录已经把写能力绑到列表表单（`reflect-catalog` 的 `writeBindingsOf`），
+ * 这里按 binding 的 `toolId` 一比一匹配 —— 工具名与可授权名本来就是同一个字符串。
+ */
+export function resolveWriteSubjectOfToolId(
+    toolId: string,
+): { table: string; op: TableWriteOp } | undefined {
+    const id = (toolId ?? '').trim()
+    if (id === '') return undefined
+    const views = businessCatalogState().views
+    for (const view of views) {
+        const write = view.bindings.find(
+            (b) => b.toolId === id && (b.capability === 'create' || b.capability === 'update' || b.capability === 'delete'),
+        )
+        if (write === undefined) continue
+        const listBinding = view.bindings.find((b) => b.capability === 'list')
+        if (listBinding === undefined) continue
+        return { table: aliasOfToolId(listBinding.toolId), op: write.capability as TableWriteOp }
+    }
+    return undefined
+}
+
 /** 能力后缀（真实惯例 `表名_能力`，兼容旧 `表名.能力`）。 */
 const CAP_SUFFIX = /[._](list|get|create|update|delete|export|import)$/
 
 /** 工具名 → 表名别名（去掉末尾能力段）。 */
-function aliasOfToolId(toolId: string): string {
+export function aliasOfToolId(toolId: string): string {
     return toolId.replace(CAP_SUFFIX, '')
 }
 
-/** 这张表某能力的工具名（**取表单 bindings 的原值**，不在本地另拼一套命名规则）。 */
-function toolIdOfCapability(located: LocatedView, capability: CapabilityKind): string {
+/** 这张表某能力的工具名（**取表单 bindings 的原值**，不在本地另拼一套命名规则）。 */function toolIdOfCapability(located: LocatedView, capability: CapabilityKind): string {
     const binding = located.view.bindings.find((b) => b.capability === capability)
     if (binding !== undefined) return binding.toolId
     // 表单没声明这个能力：**不抛**，按同一分隔符拼出「不存在的工具名」——
@@ -285,6 +356,7 @@ export function resolveTable(table: string): ResolvedTable {
         fields,
         masked,
         entry,
+        backedByRealSystem: located.data.backedByRealSystem === true,
     }
 }
 
@@ -451,6 +523,21 @@ function defaultSort(resolved: ResolvedTable): { field: string; dir: 'asc' | 'de
  */
 export function queryTable(table: string, query: TableQuery = {}): TableQueryResult {
     const resolved = resolveTable(table)
+    assertReadableDestination(resolved)
+    return shapeRows(resolved, query, rowsOf(resolved))
+}
+
+/**
+ * 投影 / 筛选 / 排序 / 分页 —— **本地合成行与上游真实行只差 `raw` 来源**。
+ *
+ * 抽出来是为了让「真接上游」不必复制一份相同的判定逻辑（复制必然漂：一边加了脱敏、
+ * 另一边忘了，就又变成"页面看见 ******、工具拿到明文"）。
+ */
+function shapeRows(
+    resolved: ResolvedTable,
+    query: TableQuery,
+    raw: readonly TableRow[],
+): TableQueryResult {
     const visible = new Map(resolved.fields.map((f) => [f.name, f]))
     const all = resolved.fields.map((f) => f.name)
 
@@ -481,7 +568,6 @@ export function queryTable(table: string, query: TableQuery = {}): TableQueryRes
             )
         }
     }
-    const raw = rowsOf(resolved)
     const filtered = filters.length === 0 ? [...raw] : raw.filter((row) => filters.every((f) => matches(row, f, visible.get(f.field))))
 
     // ③ 排序（显式 > 布局默认 > 主键）
@@ -534,6 +620,115 @@ export function queryTable(table: string, query: TableQuery = {}): TableQueryRes
 }
 
 /**
+ * 从上游响应里挑出「行数组」。
+ *
+ * 各系统包的分页外壳不一样（`data.rows` / `data.list` / `result.records` / 直接数组…），
+ * 先按契约的 `resultPath` 走；没有就按常见键名逐层找。找不到就返回空数组 ——
+ * **不猜**、也绝不合成假行。
+ */
+export function pickUpstreamItems(json: unknown, resultPath?: string): TableRow[] {
+    const at = (root: unknown, path: string): unknown =>
+        path
+            .split('.')
+            .filter((k) => k !== '')
+            .reduce<unknown>((acc, key) => {
+                if (acc === null || typeof acc !== 'object') return undefined
+                return (acc as Record<string, unknown>)[key]
+            }, root)
+
+    const from = (node: unknown, depth: number): TableRow[] => {
+        if (Array.isArray(node)) {
+            return node.filter((r): r is TableRow => r !== null && typeof r === 'object') as TableRow[]
+        }
+        if (depth <= 0 || node === null || typeof node !== 'object') return []
+        for (const key of ['rows', 'items', 'list', 'records', 'data', 'result', 'content']) {
+            const hit = from((node as Record<string, unknown>)[key], depth - 1)
+            if (hit.length > 0) return hit
+        }
+        return []
+    }
+
+    const direct = resultPath === undefined || resultPath === '' ? undefined : at(json, resultPath)
+    const rows = from(direct ?? json, direct === undefined ? 2 : 3)
+    return rows
+}
+
+/**
+ * **读真实数据**（`dasep_table_list` / 导出 / 页面表格取数的唯一入口）。
+ *
+ * - 表背后没有真实系统（演示目录）⇒ 与 {@link queryTable} 完全一致，走本地合成行；
+ * - 有真实系统 ⇒ 用该契约 list 能力的**部署清单 op** 真发一次请求，
+ *   再复用同一份 {@link shapeRows} 做投影 / 脱敏 / 筛选 / 排序 / 分页。
+ *
+ * 为什么不把 `queryTable` 直接改成 async：它是同步纯函数，被审核预演等同步路径依赖；
+ * 这里用**新增**一个 async 入口的方式接入，两条路径共用同一份形状逻辑。
+ *
+ * 取数失败（网络 / 401 / 500）⇒ 抛 `upstream_error` 并原样带上下游状态行 ——
+ * **绝不**回落成合成行（那会让模型拿假数据回答，正是 2026-11-19 那次事故）。
+ */
+export async function queryTableLive(table: string, query: TableQuery = {}): Promise<TableQueryResult> {
+    const resolved = resolveTable(table)
+    if (!resolved.backedByRealSystem) return shapeRows(resolved, query, rowsOf(resolved))
+
+    const listOp = (resolved.spec.ops as Record<string, { target?: { method?: string; path?: string }; baseUrl?: string; pagination?: { pageParam?: string; sizeParam?: string; cursorParam?: string }; resultPath?: string; paramIn?: Record<string, string> } | undefined>).list
+    if (listOp?.target === undefined) {
+        throw new TableQueryError('no_contract', `业务表「${resolved.title}」的契约里没有 list 接口，不能查询真实数据。`)
+    }
+
+    // 部署清单里找这条 op（名字 = bindings 的 toolId，逐字相同）：baseUrl / 凭据都从部署取，
+    // 不从目录再拼一份（两处取必然漂）。
+    let dep: { baseUrl?: string; credRef?: string } | undefined
+    let stored: { op: { kind?: string; method?: string; path?: string; baseUrl?: string; paramIn?: Record<string, string>; resultPath?: string; pagination?: unknown } } | undefined
+    for (const d of listDeployments()) {
+        const hit = d.ops.find((o) => o.name === resolved.toolId)
+        if (hit !== undefined) {
+            dep = d
+            stored = hit as never
+            break
+        }
+    }
+    if (dep === undefined || stored === undefined) {
+        throw new TableQueryError(
+            'no_contract',
+            `业务表「${resolved.title}」对应的工具「${resolved.toolId}」还没生成（部署清单里没有）：`
+            + '先到「设置 → 业务系统 → 系统接入」点「生成工具」，再查真实数据。',
+        )
+    }
+
+    const limit = Math.min(Math.max(Math.trunc(query.limit ?? LIMIT_DEFAULT), 1), LIMIT_MAX)
+    const offset = Math.max(Math.trunc(query.offset ?? 0), 0)
+    const args: Record<string, unknown> = {}
+    const pg = listOp.pagination
+    if (pg?.sizeParam !== undefined) args[pg.sizeParam] = limit
+    if (pg?.pageParam !== undefined) args[pg.pageParam] = Math.floor(offset / limit) + 1
+
+    const result = await execForgeOp({
+        baseUrl: (stored.op.baseUrl ?? dep.baseUrl) as string,
+        op: stored.op as never,
+        args,
+        credRef: dep.credRef,
+    })
+    if (!result.ok) {
+        throw new TableQueryError(
+            'upstream_error',
+            `查询「${resolved.title}」的请求没有成功（${result.head}）：`
+            + (result.error ?? '上游返回失败，未取到数据。')
+            + `\n这是上游系统的真实返回，不是本地判定；接口是 ${listOp.target.method ?? ''} ${listOp.target.path ?? ''}。`,
+        )
+    }
+
+    const raw = pickUpstreamItems(result.json, stored.op.resultPath ?? listOp.resultPath)
+    if (raw.length === 0) {
+        throw new TableQueryError(
+            'no_rows',
+            `业务表「${resolved.title}」的上游返回里没有行数据（接口 ${listOp.target.path ?? ''} 返回成功但没有 items）。`
+            + '若上游确实为空，这就是真实结果；若不是，请核对契约里 list 接口的 resultPath。',
+        )
+    }
+    return shapeRows(resolved, query, raw)
+}
+
+/**
  * 可查的表清单（工具描述 / 提示词 / 错误文案都从这里取，避免第二份名单）。
  *
  * 只列**有契约**的表：没契约的表连字段都不知道，编一份就等于造一个假形状。
@@ -554,7 +749,7 @@ export function listTables(): readonly { table: string; title: string; system: s
 /* ── 写路径：判定（授权 × 审批）──────────────────────────────────────────── */
 
 /** 写操作类型。与 `CapabilityKind` 的写类子集同字面量（`toolId` 直接拼得上）。 */
-export type TableWriteOp = 'update' | 'delete'
+export type TableWriteOp = 'create' | 'update' | 'delete'
 
 /** 一次写操作的联合判定结果（「有没有权限」× 「要不要人批」）。 */
 export interface TableWriteDecision {
@@ -568,6 +763,14 @@ export interface TableWriteDecision {
      * 取值就是中枢注册声明的 `risk` —— 写类缺省 `'high'`，不在这里另立规则。
      */
     readonly risk: 'low' | 'medium' | 'high'
+    /**
+     * 本次判定所用的策略（建单身份字段 tenantId / userId / departmentId 的唯一来源）。
+     *
+     * 为什么随判定结果一起返回：策略与授权**同源同版**（目录 state 里的 `policy`），
+     * 建单再走另一条聚合路径（`businessDecisionData()` 读审批中枢注册表）会在本地形态
+     * 直接抛 `[approval_unavailable]` —— 同一份数据两处取，必然漂移。
+     */
+    readonly policy: ApprovalPolicyDto
     readonly verdict: ToolExecutionVerdict
 }
 
@@ -589,10 +792,12 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
     const data = located.data
     const toolId = toolIdOfCapability(located, op)
     const risk = data.operations.find((o) => o.toolId === toolId)?.risk ?? 'high'
-    // 审批策略只有 SaaS 会注入；本地走到这里说明调用方口径错了（dispatch 本地已短路）
+    // 审批策略：两种部署形态都由装配注入（`index.ts` 的 `policy: APPROVAL_POLICY`）。
+    // 仍然 fail-closed：目录没带策略 ⇒ 不做判定（绝不猜一个默认策略放行）。
     if (data.policy === undefined) {
-        throw new TableQueryError('unauthorized', '当前部署没有审批策略（本地不做业务审批）。')
+        throw new TableQueryError('unauthorized', '当前部署没有审批策略（判定数据未装配，写操作已拒绝）。')
     }
+    const policy = data.policy
 
     // 连接器级一票否决：与读路径同口径（`authorizedFor` 只看 operation 条目，
     // 连接器被停用这件事由清单的 `connectorDenied` 表达 —— 两条路径必须一致）。
@@ -605,6 +810,7 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
             title: located.title,
             // 目录里查不到这条动作（连接器停用不影响目录），写类兜底 high —— 保守方向
             risk,
+            policy,
             verdict: {
                 action: 'unauthorized',
                 reason: `业务系统「${located.connectorId}」已被停用（连接器级拒绝），不能执行写操作。`,
@@ -629,7 +835,7 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
     }
 
     const verdict = decideToolExecution({
-        policy: data.policy,
+        policy,
         auth,
         entries: data.assets,
         subject: { kind: 'operation', toolId },
@@ -637,7 +843,7 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
         args: { table: located.table, op },
         catalog,
     })
-    return { table: located.table, op, toolId, title: located.title, risk, verdict }
+    return { table: located.table, op, toolId, title: located.title, risk, policy, verdict }
 }
 
 /**
@@ -723,6 +929,78 @@ interface UpdatePlan {
 }
 
 /**
+ * 写路径的两道**前置**校验（必须在"找行"之前跑，否则会把"没这个能力"说成"这行不存在"）。
+ *
+ * ★ 2026-11-19 用户实报两件事，都出自这里缺校验：
+ *   1. 模型对「公司A」调 `dasep_table_delete`，回 `row_not_found：按 id … 找不到该行`，
+ *      模型据此编出"记录可能已被删除"。真相是**契约里没有 delete 接口**（company/delete 被
+ *      `derive-openapi` 的 empty-schema 丢掉了），能力根本不存在 —— 该给它一句准话，
+ *      而不是行级报错。
+ *   2. 即便契约里有该接口，本地业务表的行也是 `synthesizeRows()` 合的假数据（`MOCK-0001`…），
+ *      在这上面"删成功/改成功"等于什么都没发生，比报错更危险。目录标记了
+ *      `backedByRealSystem`（生产装配恒为 true）的写**一律不承接**，等执行入口接上真接口再放开。
+ *
+ * 演示目录（`backedByRealSystem` 缺省 false，见 fixtures）保持可写：本地 demo 的
+ * "改完再查能看见"依赖它。
+ */
+const WRITE_CN = { update: '修改', delete: '删除' } as const
+
+function assertWritableDestination(
+    located: LocatedView,
+    spec: ResourceSpec,
+    op: 'update' | 'delete',
+): void {
+    const cn = WRITE_CN[op]
+    const target = (spec.ops as Partial<Record<string, { target?: { method?: string; path?: string } }>>)[op]
+    if (target === undefined) {
+        // 与业务系统页面侧的文案**逐字对齐**（`reflect-catalog.ts#callReflectView`），
+        // 两条路径说同一句话，模型和用户不会得到两种解释。
+        throw new TableQueryError(
+            'no_capability',
+            `该表单没有「${cn}」能力：契约里没有 ${op} 接口（重录一遍并手动点一次${cn}按钮即可补上）。`,
+        )
+    }
+    if (located.data.backedByRealSystem !== true) return
+    const method = typeof target.target?.method === 'string' ? target.target.method.toUpperCase() : ''
+    const path = typeof target.target?.path === 'string' ? target.target.path : ''
+    const real = method === '' || path === '' ? '' : `${method} ${path}`
+    throw new TableQueryError(
+        'write_not_wired',
+        `业务表「${located.title}」来自真实系统契约（${located.connectorId}），本地业务表工具只持有合成行、不承接它的「${cn}」：`
+        + '本次没有发出任何请求，也没有改动任何数据。'
+        + (real === '' ? '' : `契约里这个接口是 ${real}。`)
+        + `要真正${cn}，请走该契约生成的工具（部署清单里还没有它时先在「生成工具」重新生成），或直接在业务系统页面上操作。`,
+    )
+}
+
+/**
+ * 读路径的目的地校验（P0 止血，与 {@link assertWritableDestination} 同一根因）。
+ *
+ * 真实系统接入后，本地业务表的行仍来自 `synthesizeRows()`（`MOCK-0001`…），
+ * 与上游真实行不是同一份数据；把合成行当查询结果返回，模型会拿假行回答/甚至编原因
+ * （2026-11-19：`dasep_table_delete` 在假行上 `row_not_found` → 模型编"记录可能已被删除"）。
+ * 因此**读也不承接**，直接给可执行的出路：契约工具或业务页面。
+ */
+function assertReadableDestination(resolved: ResolvedTable): void {
+    if (!resolved.backedByRealSystem) return
+    const target = (resolved.spec.ops as Partial<Record<string, { target?: { method?: string; path?: string } }>>).list
+    const method = typeof target?.target?.method === 'string' ? target.target.method.toUpperCase() : ''
+    const path = typeof target?.target?.path === 'string' ? target.target.path : ''
+    const real = method === '' || path === '' ? '' : `${method} ${path}`
+    throw new TableQueryError(
+        'read_not_wired',
+        // ★ 第一句就给**该用哪个工具**（`resolved.toolId` 就是这本契约 list 能力的真实工具名，
+        //   与 /mcp 的 tools/list 逐字一致）。早先只说"请改走契约工具"，
+        //   模型会退回去反复猜表名（2026-11-20 截图：连试三次都撞在合成表上）。
+        `这张表要查真实数据，请直接用工具「${resolved.toolId}」（table 取它的名字，或走 /mcp 的 tools/list）；`
+        + `本地业务表工具「${resolved.table}」只持有合成行（主键形如 MOCK-0001），不承接它的查询。`
+        + `业务表「${resolved.title}」来自真实系统契约（${resolved.connectorId}）`
+        + (real === '' ? '。' : `，契约里这个接口是 ${real}。`)
+        + '本次没有向上游发出任何请求，也没有返回任何数据。',
+    )
+}
+
+/**
  * 校验 patch + 定位行 + 算出改后行（**只读，不写**）。
  *
  * `updateRow` 与 `previewUpdate` 共用同一份校验：否则「预演通过、批准后执行失败」
@@ -731,6 +1009,7 @@ interface UpdatePlan {
 function planUpdate(table: string, id: string, patch: unknown): UpdatePlan {
     const located = locateView(table)
     const spec = contractOf(located)
+    assertWritableDestination(located, spec, 'update')
     const idField = spec.primaryKey ?? 'id'
     const key = String(id ?? '').trim()
     if (key === '') {
@@ -864,6 +1143,7 @@ export interface TableDeleteResult {
 export function deleteRow(table: string, id: string): TableDeleteResult {
     const located = locateView(table)
     const spec = contractOf(located)
+    assertWritableDestination(located, spec, 'delete')
     const idField = spec.primaryKey ?? 'id'
     const key = String(id ?? '').trim()
     if (key === '') {

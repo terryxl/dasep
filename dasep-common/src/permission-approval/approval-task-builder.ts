@@ -6,7 +6,7 @@
  *
  * ## 关键不变量
  *
- * - `idempotencyKey` = `hash(subject + argsSummary + sessionId + turnId)` —— **一单一次**，
+ * - `idempotencyKey` = `hash(subject + argsSummary + 归属主体)` —— **同一操作一单一次**，
  *   闸门据此判「这次调用是否已经建过单」（配合表上唯一索引防重复弹 / 重复计票）。
  * - `expiresAt` = **绝对** ISO 时刻（`now + parseDuration(timeout)`）—— 跨天重启后
  *   相对时间已无意义（§3.13）；**绝不存「剩余多少小时」**。
@@ -154,18 +154,30 @@ function makeId(): string {
 }
 
 /**
- * 建单幂等键：`hash(subject + 参数摘要 + sessionId + turnId)` —— **一单一次**。
- * 导出给闸门侧：C3d 短路（`findLive`）前必须用**同一把钥匙**查「是否已建过单」，
+ * 建单幂等键：`hash(subject + 参数摘要 + 归属主体)` —— **同一业务操作一单一次**。
+ *
+ * ## 为什么**不含** sessionId / turnId
+ *
+ * 2026-11-19 用户口径（B 方案）：同一个人在不同会话里发起**同一条业务操作**
+ * （同能力、同参数、同一归属主体），应该共用同一张单 —— 在 A 会话建的单，
+ * 在 B 会话再点一次不该又建一张，更不该出现"两张单各批一次、执行两次"。
+ *
+ * 归属主体（`ownerKey`，形如 `tenantId:userId`）必须进键：
+ * 去掉 session 后若也不带主体，不同用户的相同参数会撞成同一张单 —— 那是越权复用。
+ *
+ * ⚠️ 键只由「操作内容 + 归属主体」决定，**参数微改即换键**（防绕过）；
+ * 消费仍靠 `consumed_at` 一次性标记，不因键复用而变成可反复执行。
+ *
+ * 导出给闸门/派发侧：C3d 短路（`findLive`）前必须用**同一把钥匙**查「是否已有活单」，
  * 否则 key 不一致会导致重复建单绕过唯一索引。
  */
 export function buildApprovalIdempotencyKey(
     subject: ApprovalSubject,
     argsSummary: string | undefined,
-    sessionId: string,
-    turnId?: string,
+    ownerKey?: string,
 ): string {
     return hashString(
-        [JSON.stringify(subject), argsSummary ?? '', sessionId, turnId ?? ''].join('|'),
+        [JSON.stringify(subject), argsSummary ?? '', ownerKey ?? ''].join('|'),
     )
 }
 
@@ -192,8 +204,9 @@ export function createApprovalTask(input: CreateApprovalTaskInput): CreatedAppro
 
     const argsSummary = input.argsSummary ?? buildArgsSummary(input.args)
 
-    // 幂等键：hash(subject + 参数摘要 + sessionId + turnId) —— 参数微改即换键（防绕过）
-    const idempotencyKey = buildApprovalIdempotencyKey(input.subject, argsSummary, input.sessionId, input.turnId)
+    // 幂等键：hash(subject + 参数摘要 + 归属主体) —— 跨会话复用同一张单，参数微改即换键（防绕过）
+    const ownerKey = [input.tenantId ?? 'local', input.userId ?? ''].join(':')
+    const idempotencyKey = buildApprovalIdempotencyKey(input.subject, argsSummary, ownerKey)
 
     const task: ApprovalTask = {
         taskId: makeId(),

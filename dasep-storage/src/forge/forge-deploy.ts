@@ -39,6 +39,14 @@ export interface StoredOp {
   description: string
   parameters: Record<string, unknown>
   op: ForgeOpSpec
+  /**
+   * 能力 id：`<system>.<resource>.<kind>`（见 backend `openapi-forge/capability-id.ts`）。
+   *
+   * 三套 id 里的**唯一换算枢纽**：物理工具名（`name`，DSH 要的短名）、契约里的
+   * `x-mcp-tool-name`、表单能力（按钮/审批资产）都从这里对过来。
+   * 老清单（本次改动之前落的盘）没有这个字段 → 读取时按 op.kind 现算（见 `ensureCapabilityId`）。
+   */
+  capabilityId?: string
 }
 
 /** 一份连接器部署清单。 */

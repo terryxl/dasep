@@ -312,6 +312,28 @@ export async function requestTaskKill(jobId: string): Promise<void> {
   }
 }
 
+/**
+ * 拉一页「最近审核单」（**全部状态**：待审 / 已通过 / 已驳回 / 已过期）。
+ *
+ * 为什么不进快照、不跟 3s 轮询：审批中心「我发起的 / 审批历史」是**偶尔打开**的审计视图，
+ * 全量最近单每 3s 拉一次纯属浪费（而且快照是全局面板共用的，塞进去会拖累弹层）。
+ * 页面在挂载 / 裁决后 / 点刷新时各拉一次即可。失败**抛出**（页面显示错误 + 保留上一条结果），
+ * 不写 `lastError` —— 那是给常驻面板的降级信号，别让一次性查询污染它。
+ */
+export async function fetchApprovalRecent(limit = 100): Promise<readonly ApprovalTask[]> {
+  try {
+    const res = await client().approvalTicketRecent(limit);
+    return res.tickets;
+  } catch (error: unknown) {
+    log().error(`拉取最近审核单失败：${error instanceof Error ? error.message : String(error)}`, {
+      op: "approvalTicketRecent",
+      where: "store/taskCenterStore.ts#fetchApprovalRecent",
+      fields: errorFields(error, { limit }),
+    });
+    throw error;
+  }
+}
+
 /** 手动触发一拍（面板展开输出流 / 用户刷新时用）。 */
 export function refreshTaskCenter(): void {
   if (polling) void pollOnce();

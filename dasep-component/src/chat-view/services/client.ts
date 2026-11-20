@@ -698,6 +698,14 @@ export interface DasepClient {
    */
   setDesktopConfig(patch: Record<string, unknown>): Promise<Record<string, unknown>>
   /**
+   * 把「长会话」压缩参数补写进 DSH profile patch（`profiles/<name>/cordis.patch.yml` 里
+   * 由 dev-all 托管的三条顶层 id-targeted 覆盖行）。**保存设置后立即调用**：
+   * config.yml 只是设置值，DSH 真正装配的是 patch 快照，不补写就要等下次 dev-all 启动。
+   * @returns `{ patchPath, changed, message }`；`patchPath=null` 表示未找到可写的 profile
+   *          （message 里给出原因，UI 原样展示即可）。
+   */
+  syncCompaction(): Promise<{ patchPath: string | null; changed: boolean; message: string }>
+  /**
    * 读个人偏好 PREFERENCE.md 原文（`~/.dasep/storage/PREFERENCE.md`；不存在返回空串）。
    * 设置页「我的偏好」的**原始文本**编辑用（不做行解析 / 截断，与喂模型的 render 语义无关）。
    */
@@ -921,6 +929,13 @@ export interface DasepClient {
   approvalRespond(id: string, allow: boolean, sessionId?: string, remember?: 'session'): Promise<ApprovalRespondResult>
   /** 查询业务审核单（跨天落盘；省略 sessionId = 全部待审，任务中心汇总）。 */
   approvalTicketList(sessionId?: string): Promise<ApprovalTicketListResult>
+  /**
+   * 查询**最近**业务审核单（全部状态，含已通过 / 已驳回 / 已过期）。
+   *
+   * 审批中心「我发起的 / 审批历史」两个页签的数据源 —— `approvalTicketList` 只给待审，
+   * 裁决完的单据从那里就查不到了。
+   */
+  approvalTicketRecent(limit?: number): Promise<ApprovalTicketListResult>
   /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
   approvalTicketRespond(taskId: string, approve: boolean, comment?: string): Promise<ApprovalTicketRespondResult>
   /** 查询挂起的模型问询（QuestionOverlay 的数据源）；省略 sessionId = 全部。 */
@@ -1232,6 +1247,14 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
           configCache = null;
           return value;
         }),
+    // 「长会话 · 压缩参数」保存后的补写（#9）：config.yml 存的是**设置值**，DSH 真正装配的
+    // 是 profile patch 里那三条顶层覆盖行（dev-all 只在启动时快照一次）。不补写 → 改完保存、
+    // 重启前压缩仍按旧值跑。宿主侧只手术式改被托管的三条 id，其余行逐字保留。
+    syncCompaction: () =>
+      caller.call<{ patchPath: string | null; changed: boolean; message: string }>(
+        `${DASEP_CONFIG_CHANNEL}/syncCompaction`,
+        { args: {} },
+      ),
     readPreference: () =>
       caller.call<string>(`${DASEP_CONFIG_CHANNEL}/readPreference`, { args: {} }),
     writePreference: (text: string) =>
@@ -1472,6 +1495,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<ApprovalTicketListResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalTicketList}`,
         { args: { ...(sessionId ? { sessionId } : {}) } },
+      ),
+    approvalTicketRecent: (limit?: number) =>
+      caller.call<ApprovalTicketListResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_TOOLS_METHODS.approvalTicketRecent}`,
+        { args: { ...(typeof limit === 'number' ? { limit } : {}) } },
       ),
     approvalTicketRespond: (taskId: string, approve: boolean, comment?: string) =>
       caller.call<ApprovalTicketRespondResult>(

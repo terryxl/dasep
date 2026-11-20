@@ -310,6 +310,57 @@ function mergeParameters(pathItem: OpenApiPathItem, op: OpenApiOperation): OpenA
     return [...merged.values()]
 }
 
+/**
+ * 接口参数 → 最小字段集（**只在响应体推导不出字段时**兜底用）。
+ *
+ * 典型：`POST /api/archive/company/delete/{deleteId}` 这类删除接口没有响应 schema，
+ * 但路径参数 `deleteId` 就是"要删哪一行"。以前这类族被 empty-schema 整条跳过，
+ * 结果"录制到了删除接口、却没有删除能力"（2026-11-19）。**不编造字段**：只取接口真声明的参数。
+ */
+function paramFields(chosen: ReadonlyMap<OpKind, Entry>): FieldSpec[] {
+    const out: FieldSpec[] = []
+    const seen = new Set<string>()
+    /** 分页/排序类参数不是「数据字段」，兜底字段集里不该出现 `page` / `size`。 */
+    const PAGING_PARAM = /^(page|pagenum|pageno|pagesize|page_size|size|limit|offset|start|skip|cursor|sort|order|orderby|order_by|direction|total)$/i
+    for (const entry of chosen.values()) {
+        for (const param of mergeParameters(entry.pathItem, entry.op)) {
+            if (seen.has(param.name)) continue
+            if (param.in !== 'path' && PAGING_PARAM.test(param.name)) continue
+            seen.add(param.name)
+            const schema = param.schema ?? {}
+            const { type, nullable } = normalizeField(schema, extractEnum(schema) !== undefined)
+            const field: FieldSpec = {
+                name: param.name,
+                label: param.description?.trim() || schema.title?.trim() || param.name,
+                type,
+            }
+            if (param.required === true) field.required = true
+            if (nullable) field.nullable = true
+            out.push(field)
+        }
+    }
+    return out
+}
+
+/**
+ * 「末段是单条查询」的那一类（`GET /api/archive/company/getbyid`、`/.../getbykey`）。
+ *
+ * 这类接口没有 `{id}` 路径参数，但语义是查一条：若按「GET 且非 item ⇒ list」归类，
+ * 它会抢掉真正的列表接口当基准（左树标题变成 `Getbyid`、字段只剩 `id`）。
+ */
+function isItemLookupPath(path: string): boolean {
+    const segments = path.split('/').filter((s) => s !== '' && !/^\{/.test(s))
+    const last = (segments[segments.length - 1] ?? '').toLowerCase().replace(/(_v\d+)+$/, '')
+    return /^(getbyid|getbyids|getbykey|getbycode|getbykpn|getid|getone|detail|getdetail|getinfo)$/.test(last)
+}
+
+/** 末段是不是「动词段」（用于取标题时跳过它，避免左树出现 Getlist / Delete 这种名字）。 */
+function isVerbSegment(segment: string): boolean {
+    if (writeVerbOf(`/${segment}`) !== undefined) return true
+    const last = segment.toLowerCase().replace(/(_v\d+)+$/, '')
+    return /^(get[a-z0-9_]*|list|query|search|find|fetch|load|select|tree|page|detail|view|info)$/.test(last)
+}
+
 /** 从 query 参数名猜分页口径；猜不出返回 undefined（不编造）。 */
 function detectPagination(params: readonly OpenApiParameter[]): OperationPagination | undefined {
     const names = new Set(params.filter((param) => param.in === 'query').map((param) => param.name))
@@ -413,6 +464,28 @@ export function isQueryPost(path: string): boolean {
     return /(getlist|list|listbypage|bypage|page|query|search|tree|find|detail)/.test(last)
 }
 
+/**
+ * 「POST 但末段是写动词」的那一类 —— 国内业务系统的删除/修改常是 POST。
+ *
+ * 例：`POST /api/archive/company/delete/{deleteId}`、`POST /api/archive/company/update`、
+ * `POST /api/archive/plant/deleteById`。
+ *
+ * ★ 2026-11-19 用户实报：这一类过去一律当 `create`（`company_update_create`），
+ *   而且 `delete` 那族没有响应字段 → {@link compileFamily} 的 empty-schema 直接跳过，
+ *   于是「录制到了删除接口，但没有删除能力」（部署清单 23 个 op、0 个 delete）。
+ *   只在**末段精确命中动词**才改判，不猜语义（`save`/`submit` 这种歧义词不算）。
+ */
+function writeVerbOf(path: string): 'create' | 'update' | 'delete' | undefined {
+    const segments = path.split('/').filter((s) => s !== '' && !/^\{/.test(s))
+    const last = (segments[segments.length - 1] ?? '').toLowerCase()
+    const hit = /^(add|create|insert|new|update|edit|modify|delete|remove|del|drop|destroy)(byid|byids)?$/.exec(last)
+    if (!hit) return undefined
+    const verb = hit[1]
+    if (verb === 'add' || verb === 'create' || verb === 'insert' || verb === 'new') return 'create'
+    if (verb === 'update' || verb === 'edit' || verb === 'modify') return 'update'
+    return 'delete'
+}
+
 /** 一个路径族编译成一个 `ResourceSpec`。 */
 function compileFamily(
     family: string,
@@ -426,8 +499,14 @@ function compileFamily(
     const byKind = new Map<OpKind, Entry[]>()
     for (const entry of entries) {
         let kind: OpKind
-        if (entry.method === 'get') kind = entry.item ? 'get' : 'list'
-        else if (entry.method === 'post') kind = 'create'
+        if (entry.method === 'get') kind = entry.item || isItemLookupPath(entry.path) ? 'get' : 'list'
+        else if (entry.method === 'post') {
+            // POST 末段是写动词 ⇒ 按语义判（delete / update / create），不再一律当新增；
+            // 其余 POST 沿用旧口径（带路径参数当 update，否则 create），查询类 POST
+            // （`getlistbypage`）留在 create 由目录侧 promoteQueryCreate 改判成 list。
+            const verb = writeVerbOf(entry.path)
+            kind = verb ?? (entry.item ? 'update' : 'create')
+        }
         else if (entry.method === 'put' || entry.method === 'patch') kind = 'update'
         else if (entry.method === 'delete') kind = 'delete'
         else continue
@@ -467,8 +546,27 @@ function compileFamily(
     }
 
     if (fields.length === 0) {
-        warnings.push({ code: 'empty-schema', message: `路径族「${family}」未推导出任何字段，已跳过`, at: family })
-        return null
+        // 响应体推不出字段。
+        // - 只有**写能力**的族（删除 / 修改这类 POST，通常没有响应 schema）才退到接口参数：
+        //   丢掉它 = 「录制到了删除接口，却没有删除能力」（2026-11-19 用户实报）。
+        // - 纯读族仍按旧口径跳过 —— 查询接口的"参数字段"（如 `mes_flag`、`page`）不是数据列，
+        //   拿来当列表字段会造出一张只有参数列的空壳表。
+        const hasWrite = chosen.has('create') || chosen.has('update') || chosen.has('delete')
+        if (!hasWrite) {
+            warnings.push({ code: 'empty-schema', message: `路径族「${family}」未推导出任何字段，已跳过`, at: family })
+            return null
+        }
+        const fromParams = paramFields(chosen)
+        if (fromParams.length === 0) {
+            warnings.push({ code: 'empty-schema', message: `路径族「${family}」既没有响应字段也没有参数，已跳过`, at: family })
+            return null
+        }
+        fields = fromParams
+        warnings.push({
+            code: 'empty-schema',
+            message: `路径族「${family}」没推导出响应字段，已按接口参数生成最小字段集（${fromParams.map((f) => f.name).join(', ')}）`,
+            at: family,
+        })
     }
 
     // ── 主键：item 路径参数名优先
@@ -514,7 +612,14 @@ function compileFamily(
     const tags = new Set<string>()
     for (const entry of entries) for (const tag of entry.op.tags ?? []) tags.add(tag)
     const segments = family.split('/').filter((segment) => segment !== '' && !/^\{/.test(segment))
-    const lastSegment = segments[segments.length - 1] ?? ''
+    let lastSegment = segments[segments.length - 1] ?? ''
+    // 末段是动词段（`/api/archive/company/delete`、`/api/archive/group/getlist`）时，
+    // 标题取上一段（Company / Group），否则左树里会出现「Delete」「Getlist」这种把
+    // 接口动作当资源名的标题。
+    while (segments.length > 1 && isVerbSegment(segments[segments.length - 1] ?? '')) {
+        segments.pop()
+    }
+    lastSegment = segments[segments.length - 1] ?? ''
     const title = tags.size === 1 ? [...tags][0] : humanize(lastSegment) || doc.info?.title || family
 
     const summaries = entries.map((entry) => entry.op.summary ?? entry.op.description).filter(Boolean)

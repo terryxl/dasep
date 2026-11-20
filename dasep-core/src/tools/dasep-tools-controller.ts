@@ -6,7 +6,7 @@
  * webserver 的 `/api/dasep/*`；同一控制器未来也可被 Tauri IPC 等其它宿主复用。
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
-import { type ApprovalAskView, type ApprovalPendingArgs, type ApprovalRespondArgs, type ApprovalRespondResult, type ApprovalTicketListArgs, type ApprovalTicketListResult, type ApprovalTicketRespondArgs, type ApprovalTicketRespondResult, type DasepLogEntry, type DasepLogWriteArgs, type DasepLogWriteResult, type GetLogLevelResult, type IApprovalTaskStore, type ILogger, type OpenFileAtLineArgs, type OpenFileAtLineResult, type ReadAttachmentArgs, type ReadAttachmentResult, type ReadLocalFileArgs, type ReadLocalFileResult, type RevealPathArgs, type RevealPathResult, type UploadDayLogsArgs, type UploadDayLogsResult, DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, normalizeLogConfig, respondApproval, setSandboxMode } from '@dasep-ai/common'
+import { type ApprovalAskView, type ApprovalPendingArgs, type ApprovalRespondArgs, type ApprovalRespondResult, type ApprovalTicketListArgs, type ApprovalTicketListResult, type ApprovalTicketRecentArgs, type ApprovalTicketRespondArgs, type ApprovalTicketRespondResult, type DasepLogEntry, type DasepLogWriteArgs, type DasepLogWriteResult, type GetLogLevelResult, type IApprovalTaskStore, type ILogger, type OpenFileAtLineArgs, type OpenFileAtLineResult, type ReadAttachmentArgs, type ReadAttachmentResult, type ReadLocalFileArgs, type ReadLocalFileResult, type RevealPathArgs, type RevealPathResult, type UploadDayLogsArgs, type UploadDayLogsResult, DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, normalizeLogConfig, respondApproval, setSandboxMode } from '@dasep-ai/common'
 import {
     listPendingUserQuestions, respondUserQuestion,
     type UserQuestionAskView, type UserQuestionPendingArgs,
@@ -49,6 +49,7 @@ export interface DasepToolsController {
         [DASEP_TOOLS_METHODS.approvalPending]: (args: ApprovalPendingArgs) => Promise<readonly ApprovalAskView[]>
         [DASEP_TOOLS_METHODS.approvalRespond]: (args: ApprovalRespondArgs) => Promise<ApprovalRespondResult>
         [DASEP_TOOLS_METHODS.approvalTicketList]: (args: ApprovalTicketListArgs) => Promise<ApprovalTicketListResult>
+        [DASEP_TOOLS_METHODS.approvalTicketRecent]: (args: ApprovalTicketRecentArgs) => Promise<ApprovalTicketListResult>
         [DASEP_TOOLS_METHODS.approvalTicketRespond]: (args: ApprovalTicketRespondArgs) => Promise<ApprovalTicketRespondResult>
         [DASEP_TOOLS_METHODS.userQuestionPending]: (args: UserQuestionPendingArgs) => Promise<readonly UserQuestionAskView[]>
         [DASEP_TOOLS_METHODS.userQuestionRespond]: (args: UserQuestionRespondArgs) => Promise<UserQuestionRespondResult>
@@ -221,6 +222,25 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
               const tickets = sessionId === undefined ? await store.listPending() : await store.listBySession(sessionId)
               logger.debug(`[dasep-tools] approval/ticket-list 返回 ${tickets.length} 条（session=${sessionId ?? '*'})`)
+              return { tickets }
+            },
+            /**
+             * 查询**最近**审核单（全部状态：pending / approved / rejected / expired）。
+             *
+             * 为什么必须有这一条：`approval/ticket-list` 不传 sessionId 时走的是
+             * `listPending()`（**只有待审**），审批中心一裁决完，单据就从列表里消失，
+             * 「我发起的 / 审批历史」两个页签无数据可渲染。`listRecent` 能力 DAO 早就有，
+             * 这里把它接到 RPC（读时惰性置过期，按发起时刻倒序）。
+             */
+            [DASEP_TOOLS_METHODS.approvalTicketRecent]: async (args) => {
+              const store = opts.getApprovalTaskStore?.()
+              if (store === null || store === undefined) {
+                throw new Error('[dasep-tools] 审批单存储未初始化（dasep-approval-store 未就绪）')
+              }
+              const raw = typeof args?.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 100
+              const limit = Math.min(Math.max(Math.trunc(raw), 1), 500)
+              const tickets = await store.listRecent(limit)
+              logger.debug(`[dasep-tools] approval/ticket-recent 返回 ${tickets.length} 条（limit=${limit}）`)
               return { tickets }
             },
             /**

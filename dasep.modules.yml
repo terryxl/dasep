@@ -37,6 +37,9 @@ builtin:
     - setting-manage
     # - left-market
     # - left-home
-    - top-task-center
+    # 2026-11-20 放开「任务中心」：它是业务审核单（单号 AP-…）唯一的裁决入口
+    # （弹层里「业务审批（等待审核）」分区 → 通过/驳回 → ticket/respond → 自动执行）。
+    # 之前排除后，闸门建出的待审单在界面上无处处理，业务表删除/修改看起来"提交成功但永不生效"。
+    # - top-task-center
     - top-pending-approval
   # startPage: hub.materials

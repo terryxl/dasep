@@ -34,3 +34,25 @@
   border-color: var(--red);
   box-shadow: inset 0 0 0 1px var(--red);
 }
+
+/*
+ * #9 保存后「压缩参数装配」结论的两个小标签（写在「长会话」分组首行右侧）。
+ * 不用红色：补写失败不改变「配置已保存」，措辞里已经把原因说清，红字只会让人以为整组没存上。
+ */
+.okTag {
+  padding: 2px 8px;
+  border: 1px solid var(--brand);
+  border-radius: 6px;
+  color: var(--brand);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hintTag {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}

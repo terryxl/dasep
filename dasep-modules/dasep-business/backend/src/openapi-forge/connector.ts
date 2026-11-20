@@ -23,6 +23,8 @@ import {
   type IAppDb,
 } from '@dasep-ai/common'
 import {
+  capabilityIdFromToolName,
+  capabilityIdOf,
   deleteForgeCredential,
   getForgeCredential,
   listDeployments,
@@ -35,7 +37,7 @@ import {
   type StoredOp,
 } from '@dasep-ai/storage'
 import { textOutput, type ForgeToolDefinition, type JsonSchemaNode } from './types.ts'
-import { callForgeOp } from './call-tool.ts'
+import { execForgeOp } from './call-tool.ts'
 import { attachOpOrigins, attachSpecTitles } from './compile.ts'
 import { BusinessSystemStore } from './schema.ts'
 import { forgeWorkspace } from './paths.ts'
@@ -94,8 +96,41 @@ export function toServerName(systemId: string): string {
 // ── 契约 → ops 编译（部署期一次，结果落盘，重启复用）──────────────────────
 const KINDS = ['list', 'get', 'create', 'update', 'delete'] as const
 
-/** 把 OpenAPI 文档编译成 op 工具清单（每个 op 一个工具）。 */
-function compileOps(spec: Record<string, unknown>, serverName: string): StoredOp[] {
+/**
+ * 能力 id 的**资源段**：同一资源的 list/create/update/delete 必须得到同一个值。
+ *
+ * 取法（依次，取到就用）：
+ *   1. `rs.title`（标题计算时已剥掉末段的动词，`/company/delete` → `Company`）；
+ *   2. 资源内第一条 op 路径里**最后一个非动词、非 `{param}` 段**（中文标题净化后为空时用）；
+ *   3. `rs.id`（最后兜底，保证一定有值）。
+ *
+ * 不做「标题去重加后缀」：同一系统里两个同名资源是另一个已知问题（左树重复），
+ * 这里若偷偷加后缀，审批资产会莫名其妙分成两份，反而更难查。
+ */
+function resourceSegmentOf(rs: unknown, baseId: string): string {
+  const fromTitle = sanitizeId(String((rs as { title?: unknown }).title ?? ''))
+  if (fromTitle.length >= 2) return fromTitle
+  const ops = (rs as { ops?: Partial<Record<string, { target?: { path?: unknown } } | undefined>> }).ops ?? {}
+  for (const kind of KINDS) {
+    const path = ops[kind]?.target?.path
+    if (typeof path !== 'string' || path === '') continue
+    const segs = path.split('/').filter((s) => s !== '' && !s.startsWith('{'))
+    // 末段往往是 getlist / add / delete 这类动词或 `getlistbypage`，一路往前剥
+    let i = segs.length - 1
+    while (i >= 0 && /^(get|list|query|search|find|fetch|load|select|tree|page|detail|view|info|add|create|insert|new|update|edit|modify|delete|remove|del|drop|destroy|save|submit)/i.test(segs[i] ?? '')) i--
+    const seg = sanitizeId(segs[i] ?? '')
+    if (seg.length >= 2) return seg
+  }
+  return baseId
+}
+
+/**
+ * 把 OpenAPI 文档编译成 op 工具清单（每个 op 一个工具）。
+ *
+ * `systemId` 只用来生成能力 id（`<system>.<resource>.<kind>`）——物理工具名仍是短名，
+ * 两者靠 `capabilityId` 对上，审批闸门和表单能力都认它。
+ */
+export function compileOps(spec: Record<string, unknown>, serverName: string, systemId: string): StoredOp[] {
   const specs = attachSpecTitles(
     spec,
     attachOpOrigins(spec, deriveFromOpenApiDocument(spec as never, { serverId: serverName })),
@@ -104,6 +139,11 @@ function compileOps(spec: Record<string, unknown>, serverName: string): StoredOp
   const seen = new Set<string>()
   for (const rs of specs) {
     const baseId = sanitizeId(rs.id)
+    // ★ 能力 id 的资源段**必须按资源取，不能按族取**：派生按路径族切分，
+    //   `company/getlist`、`company/add`、`company/delete` 各是独立 spec，用 rs.id 会让
+    //   同一个资源的四种能力落成四个不同"资源"（审批资产就聚不到一起）。
+    //   资源名优先用 rs.title（标题计算已把动词段剥掉），中文标题净化后为空再按路径退。
+    const resourceId = resourceSegmentOf(rs, baseId)
     for (const kind of KINDS) {
       const op = (rs.ops as Record<string, { target: { method: string; path: string }; baseUrl?: string; paramIn?: Record<string, string>; resultPath?: string; idField?: string; pagination?: unknown } | undefined>)[kind]
       if (!op) continue
@@ -149,6 +189,7 @@ function compileOps(spec: Record<string, unknown>, serverName: string): StoredOp
           pagination: op.pagination,
           ...(op.baseUrl !== undefined && op.baseUrl !== '' ? { baseUrl: op.baseUrl } : {}),
         } as ForgeOpSpec,
+        capabilityId: capabilityIdOf(systemId, resourceId, kind),
       })
     }
   }
@@ -228,13 +269,25 @@ function buildOpTool(serverName: string, baseUrl: string, credRef: string, op: S
       if (!enabledServers.has(serverName)) {
         throw new Error(`[forge_disabled] 连接器 ${serverName} 已停用或不存在（如需恢复请重新部署）`)
       }
-      return callForgeOp({
+      // ★ 统一执行内核：与页面按钮（`business/reflectCall` → `callReflectView`）读同一份
+      //   `callForgeOp` 结果，只是这里走 `execForgeOp` 拿结构化状态码。
+      //   以前直接 `return callForgeOp(...)`（一段拼好的文本），模型看不到 `status`，
+      //   `row_not_found` 这类业务失败只能靠读中文正文猜 —— 与页面侧的判定口径分叉。
+      const result = await execForgeOp({
         baseUrl,
         op: op.op,
         args: (args as Record<string, unknown>) ?? {},
         credRef,
         signal: exec?.signal,
       })
+      return {
+        ok: result.ok,
+        status: result.status,
+        capabilityId: op.capabilityId ?? '',
+        text: result.text,
+        ...(result.json === undefined ? {} : { json: result.json }),
+        ...(result.error === undefined ? {} : { error: result.error }),
+      }
     },
   }
 }
@@ -252,6 +305,11 @@ function registerOpTools(dep: ForgeDeployment): void {
   const disposers: Array<() => void> = []
   for (const op of dep.ops) {
     try {
+      // 老清单（capabilityId 上线前落的盘）在注册时补算一次：物理名尾部就是 `_<kind>`，
+      // 由名字反推资源段，比"重启即失效"强；补算不到就留空（审批侧会判"不认识"而不是错认）。
+      if (typeof op.capabilityId !== 'string' || op.capabilityId === '') {
+        op.capabilityId = capabilityIdFromToolName(dep.systemId, op.name) ?? undefined
+      }
       // ★ op 工具也是「技能的工具」：与契约生产/连接器管理工具共用同一份 when 准入闸门，
       //   用户本轮没手动使用 openapi-forge 技能时一律不进 wire（含重启后恢复的部署实例）。
       const d = reg.register(buildOpTool(dep.serverName, dep.baseUrl, dep.credRef, op),
@@ -285,7 +343,7 @@ export async function deployLocalConnector(args: DeployLocalArgs): Promise<{ ok:
 
   const serverName = toServerName(args.systemId)
 
-  const ops = compileOps(read.spec, serverName)
+  const ops = compileOps(read.spec, serverName, args.systemId)
   if (ops.length === 0) {
     return { ok: false, error: `未能从契约推导出任何可调用 op（systemId=${args.systemId}）` }
   }
