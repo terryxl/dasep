@@ -111,6 +111,8 @@ export default function ViewLayoutSettings({
   systemId,
   systemName,
   onBack,
+  embedded = false,
+  section,
 }: {
   /** 系统 id（`dasep_business_system.id`）；空 = 列全部系统 */
   systemId: string
@@ -118,13 +120,22 @@ export default function ViewLayoutSettings({
   systemName?: string
   /** 回「系统接入」列表 */
   onBack?: () => void
+  /**
+   * 嵌入到「系统详情页」时置 true：**不画自己的页签条和返回链接**，
+   * 由外层详情页的 5 个页签统一切换（2026-11-20 用户要求把这里的两个页签并进详情页）。
+   */
+  embedded?: boolean
+  /** 嵌入时由外层指定看哪一段（`layout` = UI 设置，`source` = 契约源码）。 */
+  section?: 'layout' | 'source'
 }) {
   const [menu, setMenu] = useState<MenuItem[]>([])
   const [menuError, setMenuError] = useState('')
   const [keyword, setKeyword] = useState('')
   const [selected, setSelected] = useState('')
-  /** 页签：显示设置（列/名字/顺序）｜契约源码（整份文本，可增删接口） */
+  /** 独立打开时的页签：UI 设置（列/名字/顺序）｜契约源码（整份文本，可增删接口） */
   const [tab, setTab] = useState<'layout' | 'source'>('layout')
+  /** 嵌入模式下由外层决定当前段；独立打开沿用内部页签。 */
+  const active: 'layout' | 'source' = embedded && section !== undefined ? section : tab
   const dragFrom = useRef<number | null>(null)
   const dragOver = useRef<number | null>(null)
 
@@ -194,29 +205,31 @@ export default function ViewLayoutSettings({
   }
 
   return (
-    <div className={styles.page}>
-      <div className={styles.tabs}>
-        <button
-          type="button"
-          className={tab === 'layout' ? styles.tabOn : styles.tab}
-          onClick={() => setTab('layout')}
-        >
-          显示设置
-        </button>
-        <button
-          type="button"
-          className={tab === 'source' ? styles.tabOn : styles.tab}
-          onClick={() => setTab('source')}
-        >
-          契约源码
-        </button>
-        {onBack !== undefined && (
-          <button type="button" className={styles.backLink} onClick={onBack}>
-            ← 回系统接入
+    <div className={embedded ? styles.pageEmbedded : styles.page}>
+      {!embedded && (
+        <div className={styles.tabs}>
+          <button
+            type="button"
+            className={active === 'layout' ? styles.tabOn : styles.tab}
+            onClick={() => setTab('layout')}
+          >
+            UI设置
           </button>
-        )}
-      </div>
-      {tab === 'source' ? (
+          <button
+            type="button"
+            className={active === 'source' ? styles.tabOn : styles.tab}
+            onClick={() => setTab('source')}
+          >
+            契约源码
+          </button>
+          {onBack !== undefined && (
+            <button type="button" className={styles.backLink} onClick={onBack}>
+              ← 回系统接入
+            </button>
+          )}
+        </div>
+      )}
+      {active === 'source' ? (
         <div className={styles.wrapSource}>
           <ContractSourceEditor systemId={systemId} systemName={systemName} />
         </div>
@@ -467,7 +480,7 @@ function LayoutEditor({
     setError('')
     try {
       const res = await client.viewLayoutSave(viewId, columns)
-      toast('显示设置已写回契约（旧版本已留档）', { kind: 'success' })
+      toast('UI设置已写回契约（旧版本已留档）', { kind: 'success' })
       if (res.version !== '') setLayout((prev) => (prev === null ? prev : { ...prev, version: res.version }))
       // 让下一页全域数映拿到新口径（目录是模块级缓存，这里主动刷一次）
       void loadRealCatalog()
@@ -484,7 +497,7 @@ function LayoutEditor({
     <div className={styles.editor}>
       <div className={styles.workHead}>
         <div className={styles.workTitle}>
-          显示设置 ·
+          UI设置 ·
           {editingName ? (
             <input
               className={styles.titleInput}
@@ -532,6 +545,36 @@ function LayoutEditor({
 
       {/* 一整条列表：先列已经显示的列，没用到的字段直接跟在后面，不分块、不隔断 */}
       <div className={styles.flow}>
+        {/* ★ 2026-11-20 用户要求：页面功能按钮放到上面，列表显示的列放到下面 */}
+        <div className={styles.flowHead}>页面功能按钮（{actions.length}）</div>
+        <div className={styles.rows}>
+          {actions.length === 0 && (
+            <div className={styles.hint}>
+              {actionsError !== ''
+                ? `读按钮清单失败：${actionsError}`
+                : '这份契约里没有新增 / 修改 / 删除接口（要补的话：重录一遍并手动点一次对应按钮）。'}
+            </div>
+          )}
+          {actions.map((op) => (
+            <div className={`${styles.row} ${styles.rowRest}`} key={op.kind}>
+              <span className={styles.gripOff} />
+              <span className={styles.opKind}>{op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'}</span>
+              <span className={styles.fieldGrow} title={`${op.method} ${op.path}`}>
+                {op.method} {op.path}
+              </span>
+              <button
+                type="button"
+                className={op.hidden ? styles.iconBtn : styles.iconBtnDanger}
+                disabled={busy}
+                title={op.hidden ? '显示：让这个按钮重新出现在列表上' : '隐藏：列表上不再出现这个按钮（随时可恢复）'}
+                onClick={() => void toggleAction(op)}
+              >
+                {op.hidden ? '✓' : '✕'}
+              </button>
+            </div>
+          ))}
+        </div>
+
         <div className={styles.flowHead}>
           <span>列表显示的列（{columns.length}）</span>
           <span className={styles.flowHeadSub}>接口里还有的字段（{rest.length}）</span>
@@ -618,36 +661,6 @@ function LayoutEditor({
               </div>
             ))}
             {rest.length === 0 && <div className={styles.hint}>接口返回的字段都已经在列表里了。</div>}
-          </div>
-
-          {/* 页面功能按钮：同一条列表的下一段，不单独成块；点 ✕ 收起来（全域数映列表上就不再出这个按钮） */}
-          <div className={styles.flowHead}>页面功能按钮（{actions.length}）</div>
-          <div className={styles.rows}>
-            {actions.length === 0 && (
-              <div className={styles.hint}>
-                {actionsError !== ''
-                  ? `读按钮清单失败：${actionsError}`
-                  : '这份契约里没有新增 / 修改 / 删除接口（要补的话：重录一遍并手动点一次对应按钮）。'}
-              </div>
-            )}
-            {actions.map((op) => (
-              <div className={`${styles.row} ${styles.rowRest}`} key={op.kind}>
-                <span className={styles.gripOff} />
-                <span className={styles.opKind}>{op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'}</span>
-                <span className={styles.fieldGrow} title={`${op.method} ${op.path}`}>
-                  {op.method} {op.path}
-                </span>
-                <button
-                  type="button"
-                  className={op.hidden ? styles.iconBtn : styles.iconBtnDanger}
-                  disabled={busy}
-                  title={op.hidden ? '显示：让这个按钮重新出现在列表上' : '隐藏：列表上不再出现这个按钮（随时可恢复）'}
-                  onClick={() => void toggleAction(op)}
-                >
-                  {op.hidden ? '✓' : '✕'}
-                </button>
-              </div>
-            ))}
           </div>
       </div>
     </div>

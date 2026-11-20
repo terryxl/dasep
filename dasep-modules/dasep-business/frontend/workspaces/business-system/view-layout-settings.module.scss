@@ -14,6 +14,16 @@
   min-height: 0;
 }
 
+/* 嵌在系统详情页某个页签里：撑满页签内容区（左右两列各自滚动） */
+.pageEmbedded {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
 .tabs {
   display: flex;
   align-items: center;
@@ -70,6 +80,7 @@
 .menu {
   flex: 0 0 236px;
   min-width: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
@@ -150,7 +161,8 @@
 }
 
 .menuList {
-  flex: 1;
+  /* 左树：占满左列剩余高度、自己滚（与右侧各自滚动，互不影响） */
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   padding: 0 8px 10px;
@@ -492,9 +504,9 @@
 }
 
 .rows {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
+  /* ★ 2026-11-20 用户要求：页内不再套第二层滚动条（只留最外层页面一个） */
+  flex: 0 0 auto;
+  overflow: visible;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -909,12 +921,13 @@
 }
 /* 一整条列表容器：字段与功能按钮都在同一条里，只有小标题、没有卡片边框 */
 .flow {
-  flex: 1;
+  /* 右列内容区：占满剩余高度、自己滚（左树滚左树，右边滚右边） */
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  overflow: hidden;
+  overflow: auto;
 }
 
 .flowHead {

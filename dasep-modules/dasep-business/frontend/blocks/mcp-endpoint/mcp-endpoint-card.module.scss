@@ -1,35 +1,47 @@
 /**
  * MCP 出口卡片的样式（自带一份，不依赖调用方的 scss 模块）。
  *
- * 为什么不复用 `settingsStyles`：那是组件库给"设置表单"的通用类，
- * 它没有 `num` / `gt` 这类本卡要用的层级；混用会让两页显示不一致。
- * 变量全部取自全局主题（--card / --border / --text-*），深色/浅色都跟随。
+ * ★ 2026-11-20 用户要求「与上面的块保持一致」：本卡在「契约生成」页里排在
+ *   「描述增强」卡下面，原来自己带一层深色底 + 12px 圆角 + 左右 22px 外边距，
+ *   看起来像贴在页里的另一个面板。现在改成跟 settingsStyles 的 `.card` / `.gt` / `.row`
+ *   完全同一套观感：透明底、var(--line) 细边、var(--radius-sm) 圆角、同样的内边距与行分隔线。
+ *   这样它在两页（契约生成 / 系统接入）里都能直接当"普通设置卡"用。
+ *
+ * 变量全部取自全局主题（--line / --text-*），深色/浅色都跟随。
  */
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 18px 20px 14px;
-  margin: 14px 22px 18px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
-  border-radius: 12px;
-  background: var(--card, rgba(127, 127, 127, 0.06));
+  gap: 0;
+  /* 与上下卡片同宽：外层容器已带 16px 22px 24px 的内边距，卡片自己不再加外边距 */
+  margin: 0;
+  padding: 4px 16px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
 }
 
+/* 卡片抬头：与 settingsStyles 的 `.gt`（分组标题）同一号字、同一灰 */
 .gt {
-  font-size: 14px;
-  font-weight: 600;
-  margin-bottom: 6px;
-  color: var(--text-primary, inherit);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-3);
+  letter-spacing: var(--ls-text);
+  padding: 12px 0 4px;
+}
+
+/* 首行不画分隔线（紧跟标题），与 settingsStyles 的 `.card .gt + .row` 口径一致 */
+.gt + .row {
+  border-top: none;
 }
 
 .row {
   display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  padding: 10px 0;
-  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.16));
+  align-items: center;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line-soft);
 }
 
 .rowMain {
@@ -39,15 +51,17 @@
 
 .lb {
   font-size: 13px;
-  font-weight: 550;
-  margin-bottom: 4px;
+  font-weight: 500;
+  color: var(--text);
 }
 
 .ds {
-  font-size: 12px;
+  font-size: 11.5px;
   line-height: 1.65;
-  opacity: 0.72;
-  word-break: break-word;
+  color: var(--text-3);
+  margin-top: 2px;
+  max-width: 720px;
+  overflow-wrap: anywhere;
 }
 
 .val {
@@ -63,36 +77,40 @@
   max-width: 100%;
   height: 34px;
   padding: 0 10px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
-  border-radius: 8px;
-  background: var(--input-bg, transparent);
-  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, var(--white-04));
+  color: var(--text);
   font-size: 12px;
+  font-family: var(--mono, ui-monospace, monospace);
 }
 
 .btn {
   height: 34px;
   padding: 0 12px;
-  border: 1px solid var(--border, rgba(127, 127, 127, 0.35));
-  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: inherit;
+  color: var(--text-2);
   font-size: 12px;
   cursor: pointer;
+  transition: 0.15s;
 }
 
 .btn:hover {
-  border-color: var(--accent, #4a7dff);
-  color: var(--accent, #4a7dff);
+  color: var(--text-strong);
+  border-color: var(--line-hi);
+  background: var(--white-04);
 }
 
 .hint {
-  font-size: 12px;
-  opacity: 0.6;
+  font-size: 11.5px;
+  color: var(--text-3);
 }
 
 .num {
-  font-family: ui-monospace, monospace;
+  font-family: var(--mono, ui-monospace, monospace);
   font-size: 20px;
   font-weight: 600;
+  color: var(--text-strong);
 }
