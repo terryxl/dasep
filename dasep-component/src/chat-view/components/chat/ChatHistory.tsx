@@ -2207,8 +2207,8 @@ const MessageRow = memo(function MessageRow({
         <button
           key={key}
           className={chat.quoteCard}
-          data-tip="回到全域数映定位"
-          aria-label="回到全域数映定位"
+          data-tip="回到业务系统定位"
+          aria-label="回到业务系统定位"
           onClick={() => onLocateReflect?.(q.data ?? {})}
         >
           {body}

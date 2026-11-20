@@ -240,7 +240,7 @@ export function findView(viewId: string | undefined): LocatedView | undefined {
 
 /** 当前选区标题（右侧顶部长条）。 */
 export function reflectTitle(viewId: string | undefined): string {
-    return findView(viewId)?.view.title ?? '全域数映'
+    return findView(viewId)?.view.title ?? '业务系统'
 }
 
 /**
@@ -339,7 +339,7 @@ export function formRefs(): readonly ReflectFormRef[] {
     const pushReal = (view: ReflectViewNode, sys: ReflectSystemNode, moduleId?: string): void => {
         out.push({
             title: view.title,
-            sourceLabel: `全域数映·${sys.instanceName}·${view.title}`,
+            sourceLabel: `业务系统·${sys.instanceName}·${view.title}`,
             data: {
                 system: sys.connectorId,
                 kind: 'mcp',

@@ -180,3 +180,30 @@ test('返回 shape 与云端对齐：rows / columns(label) / total / hasMore / d
     assert.deepEqual(Object.keys(result.columns[0] ?? {}).sort(), ['field', 'label', 'type'])
     assert.equal(result.columns[0]?.label, '科目编码')
 })
+
+test('结果必须是「无损 JSON」：不得带值为 undefined 的自有键（宿主会直接判 INVALID_TOOL_OUTPUT）', () => {
+    // 2026-11-20 实报：`dasep_table_list` 每次返回 `value is not lossless JSON`。
+    // 根因是 `dataScope` 在本地模式下是 undefined，却作为一个自有键写进了结果；
+    // 宿主的 snapshotJsonValue() 见到 undefined 值就整份拒绝（JSON.stringify 会悄悄丢掉它，
+    // 但校验发生在 stringify 之前）。
+    const walk = (value: unknown, path: string): void => {
+        if (value === null) return
+        if (Array.isArray(value)) {
+            value.forEach((item, i) => walk(item, `${path}[${i}]`))
+            return
+        }
+        if (typeof value !== 'object') return
+        assert.ok(Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null,
+            `${path} 必须是普通对象（类实例不是无损 JSON）：${String(Object.getPrototypeOf(value))}`)
+        for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+            assert.notEqual(inner, undefined, `${path}.${key} 的值是 undefined（应整键省略）`)
+            walk(inner, `${path}.${key}`)
+        }
+    }
+
+    const result = queryTable(BALANCE, { limit: 2 })
+    walk(result, 'result')
+    // 没有 dataScope 时也不能出现这个键
+    const keys = Object.keys(result)
+    assert.ok(!keys.includes('dataScope') || result.dataScope !== undefined, 'dataScope 要么有值、要么整键省略')
+})

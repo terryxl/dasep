@@ -350,10 +350,11 @@ describe('业务轴工具不进矩阵', () => {
         }
     })
 
-    it('四个业务表工具都被认成业务轴（清单不空转）', () => {
+    it('五个业务表工具都被认成业务轴（清单不空转）', () => {
         assert.deepEqual([...BUSINESS_TABLE_TOOL_IDS], [
             'dasep_table_list',
             'dasep_export_xlsx',
+            'dasep_table_create',
             'dasep_table_update',
             'dasep_table_delete',
         ])

@@ -64,7 +64,7 @@ export type QuoteAskSource = "reflect" | "knowledge";
 
 /** 来源页面的显示名（引用条抬头 / 日志用）。 */
 const SOURCE_LABEL: Record<QuoteAskSource, string> = {
-  reflect: "全域数映",
+  reflect: "业务系统",
   knowledge: "知识库",
 };
 

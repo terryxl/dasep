@@ -101,7 +101,7 @@ export interface TableQueryResult {
     readonly rows: readonly TableRow[]
     readonly hasMore: boolean
     /** 数据范围（授权条目上的 `dataScope`）—— mock 阶段仅回显，不参与过滤，见文件头注释。 */
-    readonly dataScope: AuthorizationEntry['dataScope']
+    readonly dataScope?: AuthorizationEntry['dataScope']
 }
 
 /** 每页上限（防止模型一次要 10 万行把上下文撑爆）。 */
@@ -615,7 +615,11 @@ function shapeRows(
         columns,
         rows,
         hasMore: offset + rows.length < filtered.length,
-        dataScope: resolved.entry.dataScope,
+        // ★ 本地模式不写 dataScope（= undefined），这里**必须整键省略**而不是给 undefined：
+        //   宿主对工具输出做「无损 JSON」校验（`isJsonValue` / `snapshotJsonValue`），
+        //   带一个值为 undefined 的自有键会让整份结果被判 `value is not lossless JSON`，
+        //   工具直接失败（2026-11-20 实报：dasep_table_list 每次都 INVALID_TOOL_OUTPUT）。
+        ...(resolved.entry.dataScope === undefined ? {} : { dataScope: resolved.entry.dataScope }),
     }
 }
 

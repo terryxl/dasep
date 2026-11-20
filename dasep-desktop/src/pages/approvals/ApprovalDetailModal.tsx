@@ -26,7 +26,7 @@ function verbOf(task: ApprovalTask): string {
 /** 发起来源：会话 id 的三种约定（mcp = 外部客户端 / page = 全域数映页面按钮 / 其它 = 对话会话）。 */
 function sourceOf(task: ApprovalTask): string {
     if (task.sessionId === "mcp") return "MCP 客户端";
-    if (task.sessionId === "page") return "全域数映页面";
+    if (task.sessionId === "page") return "业务系统页面";
     return `对话 ${task.sessionId.length > 10 ? `${task.sessionId.slice(0, 8)}…` : task.sessionId}`;
 }
 

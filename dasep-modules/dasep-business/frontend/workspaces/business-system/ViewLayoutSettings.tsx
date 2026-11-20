@@ -521,7 +521,7 @@ function LayoutEditor({
           <button
             type="button"
             className={styles.titleEdit}
-            title="改这个名字（确认后立刻写回契约，左树与全域数映同步生效）"
+            title="改这个名字（确认后立刻写回契约，左树与业务系统同步生效）"
             onClick={() => setEditingName(true)}
           >
             {ICONS['pencil'] ?? '✎'}

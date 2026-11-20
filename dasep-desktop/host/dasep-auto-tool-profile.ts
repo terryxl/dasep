@@ -1413,7 +1413,7 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
             result.tools = wire
             const removed = beforeBiz - wire.length
             if (removed > 0) {
-              log().info('assemble 裁掉业务表工具：本轮未引用全域数映表单', {
+              log().info('assemble 裁掉业务表工具：本轮未引用业务系统表单', {
                 where: 'dasep-auto-tool-profile/system-prompt-assemble/business',
                 fields: { before: beforeBiz, after: wire.length, removed },
               })

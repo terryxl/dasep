@@ -24,7 +24,7 @@
  * @module backend/src/approval/dispatch
  */
 
-import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, getDefaultLogger, logCatch, type ApprovalDispatchInput, type ApprovalDispatchResult, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
+import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, getDefaultLogger, logCatch, type ApprovalDispatchInput, type ApprovalDispatchResult, BUSINESS_TABLE_CREATE_TOOL, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
 import { getApprovalCenter } from '@dasep-ai/core'
 import { getForgeDb, toServerName } from '../openapi-forge/connector.ts'
 import { BusinessSystemStore } from '../openapi-forge/schema.ts'
@@ -98,6 +98,11 @@ function resolveWriteTarget(input: ApprovalDispatchInput): { table: string; op: 
     if (input.toolId === BUSINESS_TABLE_DELETE_TOOL) {
         const table = typeof args.table === 'string' ? args.table.trim() : ''
         return table === '' ? undefined : { table, op: 'delete' }
+    }
+    // 平台新建工具（2026-11-20 补）：`values` 是这行要建的字段。
+    if (input.toolId === BUSINESS_TABLE_CREATE_TOOL) {
+        const table = typeof args.table === 'string' ? args.table.trim() : ''
+        return table === '' ? undefined : { table, op: 'create' }
     }
     // 平台读工具 / 非业务 toolId：非写路径
     if (input.toolId === BUSINESS_TABLE_LIST_TOOL || input.toolId === BUSINESS_TABLE_EXPORT_TOOL) {

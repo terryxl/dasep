@@ -93,8 +93,8 @@ export default function HashMenu({ anchor, items, activeIndex, status, error, on
                   <button
                     type="button"
                     className={styles.rowJump}
-                    title="数据引用 · 到全域数映查看"
-                    aria-label={`数据引用：到全域数映查看${name}`}
+                    title="数据引用 · 到业务系统查看"
+                    aria-label={`数据引用：到业务系统查看${name}`}
                     onClick={(e) => {
                       // 不让冒泡到行：行点击 = 选中表单写进草稿，两个动作互不干扰。
                       e.stopPropagation();

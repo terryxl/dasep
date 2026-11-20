@@ -21,7 +21,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { getSandboxMode, getSessionFormRef, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
+import { getSandboxMode, getSessionFormRef, BUSINESS_TABLE_CREATE_TOOL, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
 import { getModuleApprovalRegistry } from '@dasep-ai/core'
 import type { ConnectorAction, JsonSchemaNode } from '@dasep-plugins/connector-core'
 import {
@@ -35,6 +35,8 @@ import {
 } from '../table-query.ts'
 import type { TableQuery, TableQueryResult, TableUpdateResult } from '../table-query.ts'
 import { buildXlsx } from './xlsx-lite.ts'
+import { toLosslessJson } from './json-safe.ts'
+import { executeLocal } from '../approval-runner.ts'
 import { readConfigFile, resolveConfigPath } from './dasep-config-file.ts'
 
 /* ── 参数 schema（工具共用前半段）────────────────────────────────────── */
@@ -197,9 +199,9 @@ function formRefWhen(context: { agent?: unknown }): boolean {
  * 注册表未注册 / 未路由到本模块 ⇒ `[approval_unavailable]` fail-closed（不静默放行）。
  */
 async function runWriteThroughGate(
-    args: { table?: unknown; id?: unknown; patch?: unknown; reason?: unknown },
+    args: { table?: unknown; id?: unknown; patch?: unknown; values?: unknown; reason?: unknown },
     exec: { agent?: unknown } | undefined,
-    op: 'update' | 'delete',
+    op: 'create' | 'update' | 'delete',
 ): Promise<unknown> {
     const table = typeof args.table === 'string' ? args.table : ''
     const id = args.id === undefined || args.id === null ? '' : String(args.id)
@@ -208,12 +210,14 @@ async function runWriteThroughGate(
     if (registry == null) {
         throw new Error('[approval_unavailable] 模块审核未注册，本次写操作已拒绝（fail-closed）。')
     }
-    const platformToolId = op === 'update' ? BUSINESS_TABLE_UPDATE_TOOL : BUSINESS_TABLE_DELETE_TOOL
+    const platformToolId =
+        op === 'create' ? BUSINESS_TABLE_CREATE_TOOL : op === 'update' ? BUSINESS_TABLE_UPDATE_TOOL : BUSINESS_TABLE_DELETE_TOOL
     const result = await registry.dispatchForTool(platformToolId, {
         subject: { kind: 'operation', toolId: `${table}.${op}` },
         args: {
             table,
-            id,
+            // create 没有主键，dispatch/executeLocal 认的是 `body`
+            ...(op === 'create' ? { body: args.values } : { id }),
             ...(op === 'update' ? { patch: args.patch } : {}),
             ...(reason === undefined ? {} : { reason }),
         },
@@ -224,6 +228,10 @@ async function runWriteThroughGate(
         throw new Error('[approval_unavailable] 模块审核未接管该写工具，本次写操作已拒绝（fail-closed）。')
     }
     if (result.verdict === 'allow') {
+        if (op === 'create') {
+            // 没命中审批策略（低风险能力）⇒ 直接落库：与批后执行同一个执行器（单出口）。
+            return { table, message: await executeLocal({ table, op: 'create', id: '', body: args.values }) }
+        }
         return op === 'update' ? updateRow(table, id, args.patch) : deleteRow(table, id);
     }
     // 需人工审核：**这不是失败**。早先这里一律抛 Error，工具结果变成「执行失败！
@@ -300,7 +308,9 @@ const LIST_ACTION: ConnectorAction = {
         const table = typeof a.table === 'string' ? a.table : ''
         try {
             // `queryTableLive`：真实系统走契约 list 接口取真实行，演示目录照旧走本地合成行。
-            return await queryTableLive(table, toQuery(a))
+            // 出站前过 `toLosslessJson`：宿主校验只收无损 JSON，带 undefined 值的键会让整份结果
+            // 被判 `value is not lossless JSON`（2026-11-20 实报 dasep_table_list 全部失败）。
+            return toLosslessJson(await queryTableLive(table, toQuery(a)))
         } catch (error) {
             if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
             throw error
@@ -385,14 +395,14 @@ const EXPORT_ACTION: ConnectorAction = {
             rows: result.rows,
         })
         writeFileSync(path, bytes)
-        return {
+        return toLosslessJson({
             path,
             rows: result.returned,
             total: result.total,
             title: result.title,
             columns: result.columns.map((c) => c.label),
             truncated: result.hasMore,
-        }
+        })
     },
 }
 
@@ -415,6 +425,58 @@ function writableCatalogue(): string {
         }
     }
     return lines.length === 0 ? '（当前没有可写的表）' : lines.join('\n')
+}
+
+const CREATE_ACTION: ConnectorAction = {
+    name: BUSINESS_TABLE_CREATE_TOOL,
+    description:
+        '新建业务表的一行：`values` 里给这行要填的字段。'
+        + '\n用法：table 取用户消息里 <mcp> 块的 table 属性（不要自己拼）。'
+        + '\n字段名必须用**契约里的字段名**（不是中文表头）：拿不准就先 dasep_table_list 取一条看列，或看下面的可写字段目录。'
+        + `\n可写字段：\n${writableCatalogue()}`
+        + '\n⚠️ 新建是写操作：会先过授权与审批 —— 返回「已提交人工审核（单号 AP-…）」= **已挂起等审批，不是失败**，'
+        + '不要重试、不要换工具；直接告诉用户单号、要建的是哪张表哪几列，审核通过后系统会自动建出来。'
+        + '\n⚠️ 返回 [unauthorized] = 没有新建权限，直接告知用户，不要重试。'
+        + '\n⚠️ 返回 [no_capability] = 这张表契约里没有新增接口（add/create）：照原文告诉用户，不要硬试。',
+    parameters: {
+        type: 'object',
+        properties: {
+            table: { type: 'string', description: "业务表坐标（= <mcp> 块的 table 属性）" },
+            values: {
+                type: 'object',
+                description: '要建这一行的字段值（键用契约字段名），如 { "company_name": "AAA", "company_description": "BBB" }',
+                additionalProperties: true,
+            },
+            reason: { type: 'string', description: '新建原因（写进审核单；可选）' },
+        },
+        required: ['table', 'values'],
+        additionalProperties: false,
+    },
+    output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args, value) => {
+            const v = value as { table: string; message?: string; pending?: boolean; ticketCode?: string }
+            if (v.pending === true) {
+                return [{ type: 'text', text: `已提交人工审核${v.ticketCode === undefined ? '' : `（单号 ${v.ticketCode}）`}：${v.table} 新增一行。审核通过后系统会自动建出来。` }]
+            }
+            return [{ type: 'text', text: v.message ?? `${v.table} 已新建一行` }]
+        },
+    },
+    // 写操作：**不允许自动重试**（重试 = 重复建单 / 重复落库）
+    effect: 'write',
+    when: formRefWhen,
+    execute: async (args, exec) => {
+        try {
+            return toLosslessJson(await runWriteThroughGate(
+                args as { table?: unknown; values?: unknown; reason?: unknown },
+                exec,
+                'create',
+            ))
+        } catch (error) {
+            if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
+            throw error
+        }
+    },
 }
 
 const UPDATE_ACTION: ConnectorAction = {
@@ -457,11 +519,11 @@ const UPDATE_ACTION: ConnectorAction = {
     when: formRefWhen,
     execute: async (args, exec) => {
         try {
-            return await runWriteThroughGate(
+            return toLosslessJson(await runWriteThroughGate(
                 args as { table?: unknown; id?: unknown; patch?: unknown; reason?: unknown },
                 exec,
                 'update',
-            )
+            ))
         } catch (error) {
             if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
             throw error
@@ -512,11 +574,11 @@ const DELETE_ACTION: ConnectorAction = {
     when: formRefWhen,
     execute: async (args, exec) => {
         try {
-            return await runWriteThroughGate(
+            return toLosslessJson(await runWriteThroughGate(
                 args as { table?: unknown; id?: unknown; reason?: unknown },
                 exec,
                 'delete',
-            )
+            ))
         } catch (error) {
             if (error instanceof TableQueryError) throw new Error(`[${error.code}] ${error.message}`)
             throw error
@@ -524,5 +586,5 @@ const DELETE_ACTION: ConnectorAction = {
     },
 }
 
-/** 四个平台级业务表工具（顺序固定：list / export / update / delete）。 */
-export const ACTIONS: readonly ConnectorAction[] = [LIST_ACTION, EXPORT_ACTION, UPDATE_ACTION, DELETE_ACTION]
+/** 五个平台级业务表工具（顺序固定：list / export / create / update / delete）。 */
+export const ACTIONS: readonly ConnectorAction[] = [LIST_ACTION, EXPORT_ACTION, CREATE_ACTION, UPDATE_ACTION, DELETE_ACTION]

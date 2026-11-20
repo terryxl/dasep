@@ -11,7 +11,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
+import { BUSINESS_TABLE_CREATE_TOOL, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
 import { createModuleApprovalRegistry, setModuleApprovalRegistry } from '@dasep-ai/core'
 import { ACTIONS } from '../src/tools/business-table-tools.ts'
 
@@ -61,4 +61,36 @@ test('block（unauthorized）：仍是异常（终态拒绝，不得伪装成功
         ),
         /\[unauthorized\]/,
     )
+})
+
+test('新增（create）：同样返回 pending 结构化结果，且 values 以 body 进单', async () => {
+    const reg = createModuleApprovalRegistry()
+    setModuleApprovalRegistry(reg)
+    let seenArgs: Record<string, unknown> | undefined
+    const dispatch = async (input: unknown) => {
+        seenArgs = (input as { args?: Record<string, unknown> }).args
+        return {
+            ok: true,
+            verdict: 'approve-required',
+            taskId: 'task-c',
+            ticketCode: 'AP-20261120-0010',
+            reason: '已提交人工审核（单号 AP-20261120-0010）。',
+        }
+    }
+    reg.register({
+        moduleId: 'dasep.business',
+        toolIds: [BUSINESS_TABLE_CREATE_TOOL, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_UPDATE_TOOL],
+        dispatch: dispatch as never,
+        executeLocal: async () => 'noop',
+    } as never)
+    const result = await actionOf(BUSINESS_TABLE_CREATE_TOOL).execute!(
+        { table: 'openapi_oas-sys-mwin3zks-27t_api_archive_company_getlist', values: { company_name: 'AAA', company_description: 'BBB' } },
+        undefined,
+    )
+    const out = result as Record<string, unknown>
+    assert.equal(out.pending, true)
+    assert.equal(out.ticketCode, 'AP-20261120-0010')
+    // 建单依据：values 必须落在 `body`（effect-runner 从 args.body 还原 create 意图）
+    assert.deepEqual(seenArgs?.body, { company_name: 'AAA', company_description: 'BBB' })
+    assert.equal(seenArgs?.table, 'openapi_oas-sys-mwin3zks-27t_api_archive_company_getlist')
 })

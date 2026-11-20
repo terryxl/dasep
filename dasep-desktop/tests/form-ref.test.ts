@@ -21,12 +21,12 @@ import {
 
 const VOUCHER = {
     title: '凭证管理',
-    sourceLabel: '全域数映·凭证管理',
+    sourceLabel: '业务系统·凭证管理',
     data: { system: 'yonyou-prod', kind: 'mcp' as const, module: 'yonyou-gl', form: 'voucher' },
 }
 const BALANCE = {
     title: '科目余额表',
-    sourceLabel: '全域数映·科目余额表',
+    sourceLabel: '业务系统·科目余额表',
     data: { system: 'yonyou-prod', kind: 'mcp' as const, module: 'yonyou-gl', form: 'subject-balance' },
 }
 

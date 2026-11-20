@@ -48,10 +48,21 @@ export const BUSINESS_TABLE_UPDATE_TOOL = 'dasep_table_update'
 /** 删一行。目录里没有该能力（如科目余额表无 `delete`）⇒ `unauthorized` 直接拒。 */
 export const BUSINESS_TABLE_DELETE_TOOL = 'dasep_table_delete'
 
-/** 四个业务表工具（顺序固定：list / export / update / delete）。 */
+/**
+ * 新建一行（`values` 只带要建的字段）。
+ *
+ * 2026-11-20 补上：平台工具一直只有 list / export / update / delete 四个动作，
+ * 于是「帮我新建一条记录」在对话里**没有任何工具可调**，模型只能回「没有创建接口」——
+ * 而契约里明明有 `company/add`（部署清单里也有 `..._add_create`）。
+ * 新建走的是**同一条出口**：判定 → 建单 → 批后自动执行（`executeLocal` 的 create 分支）。
+ */
+export const BUSINESS_TABLE_CREATE_TOOL = 'dasep_table_create'
+
+/** 五个业务表工具（顺序固定：list / export / create / update / delete）。 */
 export const BUSINESS_TABLE_TOOL_IDS = [
     BUSINESS_TABLE_LIST_TOOL,
     BUSINESS_TABLE_EXPORT_TOOL,
+    BUSINESS_TABLE_CREATE_TOOL,
     BUSINESS_TABLE_UPDATE_TOOL,
     BUSINESS_TABLE_DELETE_TOOL,
 ] as const

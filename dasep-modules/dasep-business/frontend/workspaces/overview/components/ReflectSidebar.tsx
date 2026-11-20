@@ -125,7 +125,7 @@ export default function ReflectSidebar({
         <div className={styles.lbHero}>
           <span className={styles.lbHeroIc}>{ICONS["book"]}</span>
           <span className={styles.lbHeroMain}>
-            <span className={styles.lbHeroTitle}>全域数映</span>
+            <span className={styles.lbHeroTitle}>业务系统</span>
             <span className={styles.lbHeroSub}>
               {counts.systems} 个系统 · {counts.businesses} 个业务
             </span>

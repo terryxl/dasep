@@ -120,7 +120,7 @@ export function locateRequestOf(data: Readonly<Record<string, unknown>> | null |
  */
 export function requestReflectLocate(request: ReflectLocateRequest): void {
   pending = { request, at: Date.now() };
-  log.info("登记回到全域数映定位", {
+  log.info("登记回到业务系统定位", {
     op: "reflect-locate.request",
     where: "store/reflectLocate.ts#requestReflectLocate",
     fields: {

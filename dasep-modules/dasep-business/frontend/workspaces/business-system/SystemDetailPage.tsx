@@ -605,7 +605,7 @@ export default function SystemDetailPage({
                   <span className={styles.ctSectionTitle}>上传记录</span>
                   <span className={styles.ctCount}>{contracts.length} 份</span>
                   <span className={styles.ctSectionHint}>
-                    提交后才生效：只有提交的那份会合并进本系统的正式契约，并据此生成工具、进入全域数映；
+                    提交后才生效：只有提交的那份会合并进本系统的正式契约，并据此生成工具、进入业务系统；
                     删除记录只是删掉这条上传登记，已提交的契约文件、已生成的工具与表单数据都不受影响。
                   </span>
                 </div>

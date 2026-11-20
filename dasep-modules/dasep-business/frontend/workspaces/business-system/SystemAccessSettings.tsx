@@ -315,8 +315,8 @@ export default function SystemAccessSettings() {
                         className={`${styles.miniBtn} ${s.state === "enabled" ? styles.miniWarn : styles.miniGo}`}
                         title={
                           s.state === "enabled"
-                            ? "停用后该系统不再出现在「全域数映」左树、也不参与取数；契约文件、凭据和已生成工具都不会被删除，随时可再启用"
-                            : "启用后该系统会出现在「全域数映」左树并参与取数（用已生成工具真发 HTTP）；仅登记的系统等于尚未启用"
+                            ? "停用后该系统不再出现在「业务系统」左树、也不参与取数；契约文件、凭据和已生成工具都不会被删除，随时可再启用"
+                            : "启用后该系统会出现在「业务系统」左树并参与取数（用已生成工具真发 HTTP）；仅登记的系统等于尚未启用"
                         }
                         onClick={() => void toggleState(s)}
                       >

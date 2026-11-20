@@ -278,7 +278,7 @@ export default function ApprovalCenterPage() {
                   : "还没有已裁决的记录"}
             </div>
             <div className={styles.emptyHint}>
-              在对话里说「删除这一条」、或在全域数映表单页点「删除 / 保存」后，单据会出现在这里；
+              在对话里说「删除这一条」、或在业务系统表单页点「删除 / 保存」后，单据会出现在这里；
               点行可看完整单据，再在详情里「通过并执行」或「驳回」。
             </div>
           </div>

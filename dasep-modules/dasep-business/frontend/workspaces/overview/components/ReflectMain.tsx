@@ -25,7 +25,7 @@ export default function ReflectMain({
   onQuoteAsk: (payload: QuoteAskPayload) => void;
 }) {
   const located = findView(active.viewId);
-  const title = located?.view.title ?? "全域数映";
+  const title = located?.view.title ?? "业务系统";
   const ic = located === undefined ? "book" : "filetext";
   const sbRef = useAutoScrollbar<HTMLElement>();
   // mock 件优先（开发期三条演示数据）；真实目录（P3）用契约 spec 出页面、行数据由 reflectQuery 拉。

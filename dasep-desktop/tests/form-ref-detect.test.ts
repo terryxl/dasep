@@ -11,7 +11,7 @@ import { hasFormReference } from '../src/lib/formRefDetect.ts'
 
 /** 真实编码形态（与 `formRef.ts#encodeFormRefs` 一致：src + table + data 三属性）。 */
 const MCP_BLOCK =
-  `<mcp from="external" src="全域数映·凭证管理" table="yonyou-prod.voucher" data='{"system":"yonyou-prod","kind":"mcp","module":"yonyou-gl","form":"voucher"}'>\n全域数映 · 凭证管理\n</mcp>\n查一下前 5 条`
+  `<mcp from="external" src="业务系统·凭证管理" table="yonyou-prod.voucher" data='{"system":"yonyou-prod","kind":"mcp","module":"yonyou-gl","form":"voucher"}'>\n全域数映 · 凭证管理\n</mcp>\n查一下前 5 条`
 
 test('hasFormReference: <mcp> 表单引用块 → true', () => {
   assert.equal(hasFormReference(MCP_BLOCK), true)
