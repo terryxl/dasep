@@ -50,7 +50,7 @@ function iconOf(task: ApprovalTask): React.ReactNode {
 
 function sourceOf(task: ApprovalTask): string {
   if (task.sessionId === "mcp") return "MCP 客户端";
-  if (task.sessionId === "page") return "全域数映页面";
+  if (task.sessionId === "page") return "业务系统页面";
   return "对话";
 }
 
