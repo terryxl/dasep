@@ -32,7 +32,7 @@ import type { AskAnswer, AskRequest, AskRespondResult } from '../../components/Q
 // 运行时值（channel/方法名常量）+ 类型同走裸包名 `dasep-common`：常量是纯浏览器安全文件
 // （经 vite alias 的 dist/ui 浏览器入口解析，不会把 common 顶层 index 链拖进 bundle）；
 // 类型 type-only 编译期擦除。
-import { DASEP_TOOLS_CHANNEL, getDefaultLogger, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, getDefaultLogger, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type ApprovalTicketDeleteResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
 import { errorFields } from './log.ts'
@@ -48,6 +48,8 @@ import { errorFields } from './log.ts'
 const BUSINESS_APPROVAL_CHANNEL = 'dasep.business.approval'
 /** 业务审核单裁决方法（模块 channel 的 ticket/respond；入参 taskId/approve/comment 语义不变）。 */
 const BUSINESS_APPROVAL_TICKET_RESPOND_METHOD = `${BUSINESS_APPROVAL_CHANNEL}/ticket/respond`
+/** 业务审核单删除方法（模块 channel 的 ticket/delete；只删单据记录，不回退业务数据）。 */
+const BUSINESS_APPROVAL_TICKET_DELETE_METHOD = `${BUSINESS_APPROVAL_CHANNEL}/ticket/delete`
 // 任务中心线上契约（与 host/task-center/dasep-job-bridge.ts 字符串镜像，见 types.ts 末段）。
 import type {
   AssetAuthListResult,
@@ -938,6 +940,11 @@ export interface DasepClient {
   approvalTicketRecent(limit?: number): Promise<ApprovalTicketListResult>
   /** 裁决一张业务审核单（通过 / 驳回）。**通过时会自动执行**该单据，结果在 `effect` 里。 */
   approvalTicketRespond(taskId: string, approve: boolean, comment?: string): Promise<ApprovalTicketRespondResult>
+  /**
+   * 彻底删除一张业务审核单记录（审批中心行尾红色按钮）。
+   * ⚠️ 只删单据，不回退已经执行的业务动作；调用方必须二次确认。
+   */
+  approvalTicketDelete(taskId: string): Promise<ApprovalTicketDeleteResult>
   /** 查询挂起的模型问询（QuestionOverlay 的数据源）；省略 sessionId = 全部。 */
   userQuestionPending(sessionId?: string): Promise<readonly AskRequest[]>
   /** 提交答案；answer=null 表示跳过。sessionId 省略时后端不做归属校验。 */
@@ -1505,6 +1512,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
       caller.call<ApprovalTicketRespondResult>(
         BUSINESS_APPROVAL_TICKET_RESPOND_METHOD,
         { args: { taskId, approve, ...(comment ? { comment } : {}) } },
+      ),
+    approvalTicketDelete: (taskId: string) =>
+      caller.call<ApprovalTicketDeleteResult>(
+        BUSINESS_APPROVAL_TICKET_DELETE_METHOD,
+        { args: { taskId } },
       ),
   }
 }

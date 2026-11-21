@@ -293,6 +293,18 @@
   background: var(--red-hover);
 }
 
+/* 行尾「删除」：红色系 + 常显（不像审批/驳回那样等 hover），固定排在状态胶囊/裁决按钮之后。 */
+.del {
+  background: var(--red-bg);
+  color: var(--red);
+  border: 1px solid var(--red-border);
+}
+
+.del:hover:not(:disabled) {
+  background: var(--red-hover);
+  border-color: var(--red);
+}
+
 /* 待审行的两个动作默认隐形（避免满屏按钮），hover 才现形 —— 与首页块一致。 */
 .todo .tOps .ok,
 .todo .tOps .no {

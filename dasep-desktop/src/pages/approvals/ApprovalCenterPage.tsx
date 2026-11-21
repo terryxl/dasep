@@ -16,9 +16,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ICONS } from "@dasep-ai/component";
+import { ConfirmDialog, ICONS } from "@dasep-ai/component";
 import type { ApprovalTask } from "@dasep-ai/common";
 import {
+  deleteApprovalTicket,
   fetchApprovalRecent,
   refreshTaskCenter,
   respondApprovalTicket,
@@ -75,6 +76,9 @@ export default function ApprovalCenterPage() {
   const [recentLoading, setRecentLoading] = useState(false);
   /** 正在详情弹层里看的单（null = 未打开）。 */
   const [selected, setSelected] = useState<ApprovalTask | null>(null);
+  /** 行尾删除 / 驳回的二次确认目标（用共享 ConfirmDialog，不用 window.confirm —— Tauri 壳里不弹）。 */
+  const [deleteTarget, setDeleteTarget] = useState<ApprovalTask | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<ApprovalTask | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -119,26 +123,47 @@ export default function ApprovalCenterPage() {
 
   const rows = tab === "in" ? pending : tab === "out" ? mine : history;
 
-  /** 从列表直接驳回（不经详情）：仍要二次确认 —— 驳回是不可撤销的终态。 */
-  const quickReject = useCallback(
-    async (task: ApprovalTask) => {
-      if (busy !== null) return;
-      if (!window.confirm(`驳回 ${task.ticketCode}？驳回后不可撤销，需要重新提交才会再建单。`)) return;
-      setBusy(task.taskId);
-      setError(null);
-      const r = await respondApprovalTicket(task.taskId, false);
-      setBusy(null);
-      if (!r.ok) setError(r.error ?? "驳回失败");
-      else void loadRecent();
-    },
-    [busy, loadRecent],
-  );
+  /** 从列表直接驳回：只打开共享确认弹层，真正执行在 confirmReject。 */
+  const quickReject = useCallback((task: ApprovalTask) => {
+    if (busy !== null) return;
+    setError(null);
+    setRejectTarget(task);
+  }, [busy]);
+
+  const confirmReject = useCallback(async () => {
+    const task = rejectTarget;
+    if (task === null || busy !== null) return;
+    setRejectTarget(null);
+    setBusy(task.taskId);
+    const r = await respondApprovalTicket(task.taskId, false);
+    setBusy(null);
+    if (!r.ok) setError(r.error ?? "驳回失败");
+    else void loadRecent();
+  }, [rejectTarget, busy, loadRecent]);
 
   /** 统一刷新：待审 + 最近单据一起拉（顶栏「刷新」与裁决后都用它）。 */
   const refreshAll = useCallback(() => {
     void refreshTaskCenter();
     void loadRecent();
   }, [loadRecent]);
+
+  /** 行尾红色「删除」：只打开共享确认弹层，真正执行在 confirmDelete。 */
+  const quickDelete = useCallback((task: ApprovalTask) => {
+    if (busy !== null) return;
+    setError(null);
+    setDeleteTarget(task);
+  }, [busy]);
+
+  const confirmDelete = useCallback(async () => {
+    const task = deleteTarget;
+    if (task === null || busy !== null) return;
+    setDeleteTarget(null);
+    setBusy(task.taskId);
+    const r = await deleteApprovalTicket(task.taskId);
+    setBusy(null);
+    if (!r.ok) setError(r.error ?? "删除失败");
+    else refreshAll();
+  }, [deleteTarget, busy, refreshAll]);
 
   const renderRow = (t: ApprovalTask) => {
     const business = t.business as
@@ -192,34 +217,49 @@ export default function ApprovalCenterPage() {
             </span>
           </div>
         </div>
-        {isPending ? (
-          <div className={styles.tOps}>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.ok}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                setError(null);
-                setSelected(t);
-              }}
-            >
-              审批
-            </button>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.no}`}
-              disabled={busy !== null}
-              onClick={(e) => {
-                e.stopPropagation();
-                void quickReject(t);
-              }}
-            >
-              {busy === t.taskId ? "驳回中…" : "驳回"}
-            </button>
-          </div>
-        ) : (
-          <span className={`${styles.tStatus} ${styles[status.cls]}`}>{status.text}</span>
-        )}
+        <div className={styles.tOps}>
+          {isPending ? (
+            <>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.ok}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setError(null);
+                  setSelected(t);
+                }}
+              >
+                审批
+              </button>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.no}`}
+                disabled={busy !== null}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  quickReject(t);
+                }}
+              >
+                {busy === t.taskId ? "驳回中…" : "驳回"}
+              </button>
+            </>
+          ) : (
+            <span className={`${styles.tStatus} ${styles[status.cls]}`}>{status.text}</span>
+          )}
+          {/* 删除固定排最后：红色系 + 常显（不像审批/驳回那样等 hover），二次确认在 quickDelete */}
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.del}`}
+            disabled={busy !== null}
+            title="删除这条审批单记录（不可恢复，且不回退已执行的业务操作）"
+            onClick={(e) => {
+              e.stopPropagation();
+              quickDelete(t);
+            }}
+          >
+            {busy === t.taskId ? "删除中…" : "删除"}
+          </button>
+        </div>
       </div>
     );
   };
@@ -296,6 +336,46 @@ export default function ApprovalCenterPage() {
             // 关掉就看不到了。关闭由弹层自己的「关闭」按钮/✕ 触发。
             refreshAll();
           }}
+        />
+      ) : null}
+
+      {rejectTarget !== null ? (
+        <ConfirmDialog
+          title="驳回审批单"
+          description={
+            <>
+              驳回 <strong>{rejectTarget.ticketCode}</strong>？驳回后不可撤销，需要重新提交才会再建单。
+            </>
+          }
+          confirmText="驳回"
+          danger
+          confirmDisabled={busy !== null}
+          onConfirm={() => void confirmReject()}
+          onCancel={() => setRejectTarget(null)}
+        />
+      ) : null}
+
+      {deleteTarget !== null ? (
+        <ConfirmDialog
+          title="删除审批单"
+          description={
+            deleteTarget.status === "pending" ? (
+              <>
+                确认删除 <strong>{deleteTarget.ticketCode}</strong>？此单还在待审，删除后对应操作不会再执行。
+                只删除这条审批记录，不改业务数据，且不可恢复。
+              </>
+            ) : (
+              <>
+                确认删除 <strong>{deleteTarget.ticketCode}</strong>？只删除这条审批记录，
+                不会撤销已经执行的业务操作，且不可恢复。
+              </>
+            )
+          }
+          confirmText="删除"
+          danger
+          confirmDisabled={busy !== null}
+          onConfirm={() => void confirmDelete()}
+          onCancel={() => setDeleteTarget(null)}
         />
       ) : null}
     </div>

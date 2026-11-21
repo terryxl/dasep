@@ -40,6 +40,17 @@ function actionOf(name: string) {
     return hit!
 }
 
+/** execute 正确还不够：pending 必须能被 output.render 消费（现场就是 render 抛错）。 */
+function assertPendingRender(toolName: string, result: unknown): void {
+    const action = actionOf(toolName)
+    assert.ok(action.output?.render !== undefined, `${toolName} 必须有 output.render`)
+    const blocks = action.output!.render!({}, result) as { type: string; text: string }[]
+    assert.equal(blocks.length, 1, 'pending 必须渲染成一条文本')
+    assert.match(blocks[0]!.text, /已提交人工审核/, '文案必须明确是审核挂起')
+    assert.match(blocks[0]!.text, /AP-/, '文案必须带单号')
+    assert.match(blocks[0]!.text, /不需要再发一次指令/, '必须明确阻止重试')
+}
+
 test('approve-required 的删除：返回 pending 结构化结果，不抛错', async () => {
     registerStubDispatch('approve-required')
     const result = await actionOf(BUSINESS_TABLE_DELETE_TOOL).execute!(
@@ -50,6 +61,7 @@ test('approve-required 的删除：返回 pending 结构化结果，不抛错', 
     assert.equal(out.pending, true, 'pending 必须为 true（模型据此判断"已挂起等审批"）')
     assert.equal(out.ticketCode, 'AP-20261120-0009', '带单号')
     assert.match(String(out.message), /已提交人工审核/, 'message 带完整用户文案')
+    assertPendingRender(BUSINESS_TABLE_DELETE_TOOL, out)
 })
 
 test('block（unauthorized）：仍是异常（终态拒绝，不得伪装成功）', async () => {
@@ -61,6 +73,15 @@ test('block（unauthorized）：仍是异常（终态拒绝，不得伪装成功
         ),
         /\[unauthorized\]/,
     )
+})
+
+test('approve-required 的修改：pending 结果能被 output.render 消费（同类渲染 bug 回归）', async () => {
+    registerStubDispatch('approve-required')
+    const result = await actionOf(BUSINESS_TABLE_UPDATE_TOOL).execute!(
+        { table: 'openapi_oas-sys-mwin3zks-27t_api_archive_company_getlist', id: '2123379708786774016', patch: { company_name: 'x' } },
+        undefined,
+    )
+    assertPendingRender(BUSINESS_TABLE_UPDATE_TOOL, result)
 })
 
 test('新增（create）：同样返回 pending 结构化结果，且 values 以 body 进单', async () => {
@@ -93,4 +114,5 @@ test('新增（create）：同样返回 pending 结构化结果，且 values 以
     // 建单依据：values 必须落在 `body`（effect-runner 从 args.body 还原 create 意图）
     assert.deepEqual(seenArgs?.body, { company_name: 'AAA', company_description: 'BBB' })
     assert.equal(seenArgs?.table, 'openapi_oas-sys-mwin3zks-27t_api_archive_company_getlist')
+    assertPendingRender(BUSINESS_TABLE_CREATE_TOOL, out)
 })

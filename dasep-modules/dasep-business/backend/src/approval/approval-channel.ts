@@ -10,6 +10,8 @@
  * 方法：
  * - `ticket/respond`：同意 → runApprovedEffect 自动执行 + publishResult(approved)；驳回 → publishResult(rejected)。
  * - `ticket/revoke`：pending → rejected(发起人撤回) + publishResult(revoked)。
+ * - `ticket/delete`：彻底删除一张单的记录（审批中心行尾红色按钮 + 二次确认）；不 publish，
+ *   因为删掉的不是"裁决"，没有可下行的终态 —— 前端调完自己重拉列表。
  * - `ticket/query` ：listPending / listBySession。
  * - `ticket/expire` ：惰性过期扫描 → 对 expired 单据 publishResult(expired)。
  */
@@ -115,6 +117,17 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
             if (!ok) return { ok: false, status: task.status, error: '单据状态已变化，请刷新' }
             publish({ taskId, ticketCode: task.ticketCode, status: 'revoked', by, at })
             return { ok: true, status: 'revoked' }
+        },
+
+        // 彻底删除一张审核单记录（只删单，不碰业务数据；已执行的动作不会回退）
+        'ticket/delete': async (args) => {
+            const a = args as Record<string, unknown>
+            const taskId = String(a.taskId ?? '').trim()
+            if (taskId === '') return { ok: false, error: '缺少 taskId' }
+            const store = requireStore()
+            const removed = await store.remove(taskId)
+            if (!removed) return { ok: false, error: '审核单不存在（可能已被删除）' }
+            return { ok: true }
         },
 
         // 查询单据（会话维度 / 全部 pending）

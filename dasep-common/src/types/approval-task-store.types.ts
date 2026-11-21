@@ -73,4 +73,12 @@ export interface IApprovalTaskStore {
 
     /** 一次性消费标记（防重放；已消费则返回 false）。 */
     markConsumed(taskId: string): Promise<boolean>
+
+    /**
+     * 彻底删除一张审核单记录（审批中心「删除单据」入口）。
+     *
+     * ⚠️ 只删本表这一行，**不撤销已经执行的业务动作**，也不会回退幂等键含义；
+     * UI 的二次确认必须把这点说清楚。返回 `false` = 单已不存在（幂等，不报错）。
+     */
+    remove(taskId: string): Promise<boolean>
 }

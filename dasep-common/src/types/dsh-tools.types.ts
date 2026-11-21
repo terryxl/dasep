@@ -298,6 +298,22 @@ export interface ApprovalTicketRespondResult {
     effect?: ApprovalEffectResult
 }
 
+/* ── approval/ticket-delete：彻底删除一张审核单记录（审批中心行尾红色按钮）────── */
+
+/** approval/ticket-delete 请求参数。 */
+export interface ApprovalTicketDeleteArgs {
+    /** 单据 id（`ApprovalTask.taskId`，不是人读单号）。 */
+    taskId: string
+}
+
+/** approval/ticket-delete 结果。 */
+export interface ApprovalTicketDeleteResult {
+    /** 是否真的删掉了（单据已不存在 ⇒ false）。 */
+    ok: boolean
+    /** 失败原因（人话，可直接展示）。 */
+    error?: string
+}
+
 /* ── fs/readAttachment：读取 DSH 附件内容（附件卡片预览 / 打开所在目录） ───────── */
 
 /** fs/readAttachment 请求参数（信封 payload.args）。 */

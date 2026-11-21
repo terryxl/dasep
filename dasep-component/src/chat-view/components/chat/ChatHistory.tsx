@@ -325,7 +325,12 @@ export default function ChatHistory({
     lastScrollTopRef.current = el.scrollTop;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     setShowDown(dist > 24);
-    nearBottomRef.current = dist < 80;
+    // ★ 贴底态只由「用户主动滚动」改写（2026-11-21 实报）：
+    // 打开会话 / 虚拟列表测量 / RO 补底 / messages 跟随都会程序写 scrollTop 并派发 scroll，
+    // 这些事件看到的是测量中间帧（内容还在长高），会把刚置好的贴底态误判成 dist > 80 ⇒
+    // nearBottom=false ⇒ 后续补底全部停掉，表现就是「打开会话没滚到最底下、回到底部按钮挂着」。
+    // 程序化滚底一律不改 nearBottom：它本来就该保持 true；用户翻到中间则由 armed 分支改 false。
+    if (userScrollArmedRef.current) nearBottomRef.current = dist < 80;
     // 上滑到顶：分页读取更早历史。**必须用户主动上滑过**（armed）且这一帧 scrollTop
     // 确实在变小；程序写 scrollTop 不会置 armed，故开屏定位 / prepend 锚定 / RO 补底
     // 都不会触发连锁翻页。触发后消耗 armed，需再次上滑才翻下一页。
@@ -375,7 +380,8 @@ export default function ChatHistory({
             }
             const dist = node.scrollHeight - node.scrollTop - node.clientHeight;
             setShowDown(dist > 24);
-            nearBottomRef.current = dist < 80;
+            // 同上：容器尺寸变化触发的是程序补底，测量中间帧不能改写贴底态。
+            if (userScrollArmedRef.current) nearBottomRef.current = dist < 80;
           });
           ro.observe(el);
           boxResizeRoRef.current = ro;

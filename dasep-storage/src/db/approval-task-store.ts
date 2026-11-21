@@ -252,5 +252,16 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
         return true
     }
 
-    return { insert, listBySession, listPending, listRecent, get, findLive, updateStatus, markConsumed }
+    /** 彻底删除一行（审批中心「删除单据」）；单已不存在返回 false，幂等。 */
+    async function remove(taskId: string): Promise<boolean> {
+        const rows = await db.query<{ task_id: string }>(
+            `SELECT task_id FROM dasep_approval_task WHERE task_id=?`,
+            [taskId],
+        )
+        if (rows.length === 0) return false
+        await db.exec(`DELETE FROM dasep_approval_task WHERE task_id=?`, [taskId])
+        return true
+    }
+
+    return { insert, listBySession, listPending, listRecent, get, findLive, updateStatus, markConsumed, remove }
 }

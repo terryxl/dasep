@@ -97,6 +97,24 @@ function cellText(value: unknown): string {
 }
 
 /**
+ * 写工具「已提交审批」结果的统一渲染。
+ *
+ * approve-required 是**成功**结果（见 runWriteThroughGate），没有 row / changed 等执行明细。
+ * 四个 output.render 必须先过这里，否则 delete 会撞 `Object.entries(undefined)`、
+ * update 会撞 `v.changed.map`，被 DSH 包成 `output.render failed`，模型误判为执行失败并重试。
+ */
+function renderPendingWrite(
+    value: { pending?: unknown; ticketCode?: unknown; table?: unknown },
+    action: string,
+): { type: string; text: string }[] | undefined {
+    const v = value as { pending?: boolean; ticketCode?: string; table?: string }
+    if (v.pending !== true) return undefined
+    const ticket = typeof v.ticketCode === 'string' && v.ticketCode !== '' ? `（单号 ${v.ticketCode}）` : ''
+    const table = typeof v.table === 'string' && v.table !== '' ? `${v.table} ` : ''
+    return [{ type: 'text', text: `已提交人工审核${ticket}：${table}${action}。审核通过后系统会自动执行，不需要再发一次指令。` }]
+}
+
+/**
  * 查询结果的**紧凑文本**（给模型看，不是给前端）。
  *
  * 刻意不用 JSON：一行一条、`|` 分隔，比 `[{...},{...}]` 省一半 token，弱模型也更容易照抄。
@@ -456,9 +474,8 @@ const CREATE_ACTION: ConnectorAction = {
         schema: { type: 'object', additionalProperties: true },
         render: (_args, value) => {
             const v = value as { table: string; message?: string; pending?: boolean; ticketCode?: string }
-            if (v.pending === true) {
-                return [{ type: 'text', text: `已提交人工审核${v.ticketCode === undefined ? '' : `（单号 ${v.ticketCode}）`}：${v.table} 新增一行。审核通过后系统会自动建出来。` }]
-            }
+            const pending = renderPendingWrite(v, '新增一行')
+            if (pending !== undefined) return pending
             return [{ type: 'text', text: v.message ?? `${v.table} 已新建一行` }]
         },
     },
@@ -510,6 +527,8 @@ const UPDATE_ACTION: ConnectorAction = {
         schema: { type: 'object', additionalProperties: true },
         render: (_args, value) => {
             const v = value as TableUpdateResult
+            const pending = renderPendingWrite(v, '修改一行')
+            if (pending !== undefined) return pending
             const lines = v.changed.map((c) => `${c.label}（${c.field}）：${cellText(c.before)} → ${cellText(c.after)}`)
             return [{ type: 'text', text: `${v.title}（${v.table}）已修改 id=${v.id}\n${lines.join('\n')}` }]
         },
@@ -562,7 +581,9 @@ const DELETE_ACTION: ConnectorAction = {
     output: {
         schema: { type: 'object', additionalProperties: true },
         render: (_args, value) => {
-            const v = value as { title: string; table: string; id: string; row: Record<string, unknown> }
+            const v = value as { title: string; table: string; id: string; row: Record<string, unknown>; pending?: boolean; ticketCode?: string }
+            const pending = renderPendingWrite(v, '删除一行')
+            if (pending !== undefined) return pending
             const preview = Object.entries(v.row)
                 .slice(0, 6)
                 .map(([k, val]) => `${k}=${cellText(val)}`)

@@ -320,6 +320,33 @@ export async function requestTaskKill(jobId: string): Promise<void> {
  * 页面在挂载 / 裁决后 / 点刷新时各拉一次即可。失败**抛出**（页面显示错误 + 保留上一条结果），
  * 不写 `lastError` —— 那是给常驻面板的降级信号，别让一次性查询污染它。
  */
+/**
+ * 彻底删除一张业务审核单记录（审批中心行尾红色按钮，调用方必须二次确认）。
+ *
+ * ⚠️ 只删单据记录，**不会回退已执行的业务动作**；删完重拉一拍待审集合让列表收敛。
+ */
+export async function deleteApprovalTicket(taskId: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await client().approvalTicketDelete(taskId);
+    log().info("删除业务审核单", {
+      op: "approvalTicketDelete",
+      where: "store/taskCenterStore.ts#deleteApprovalTicket",
+      fields: { taskId, ok: res.ok, error: res.error ?? "" },
+    });
+    if (!res.ok) return { ok: false, error: res.error ?? "删除失败" };
+    void pollOnce();
+    return { ok: true };
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    log().error(`删除业务审核单失败：${msg}`, {
+      op: "approvalTicketDelete",
+      where: "store/taskCenterStore.ts#deleteApprovalTicket",
+      fields: errorFields(error, { taskId }),
+    });
+    return { ok: false, error: msg };
+  }
+}
+
 export async function fetchApprovalRecent(limit = 100): Promise<readonly ApprovalTask[]> {
   try {
     const res = await client().approvalTicketRecent(limit);
