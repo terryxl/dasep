@@ -365,11 +365,16 @@ export default function PermissionAskBar({ rpc, sessionId, working = true, place
 
   // 顺序对齐截图：① 拒绝 ② 始终允许 ③ 允许（默认高亮第一项 = 拒绝，Enter 也走拒绝，
   // 危险操作不会因为顺手回车被放行）。「始终允许」在有 grantKey 时出现（策略询问 +
-  // v3 提权 ask）。
+  // v3 提权 ask + provider 目录/文件权限）。
   const denyOption = { label: LABEL_DENY, description: HINT_DENY };
   const allowOption = { label: allowLabel, description: turnScoped ? HINT_TURN : HINT_ONCE };
+  // 文件编辑的 grantKey 是「一文件一档」，不能让用户误以为点了之后所有编辑都不再问。
+  const alwaysHint =
+    ask.grantKey?.startsWith('provider:file_edit:') === true
+      ? "本会话内不再询问该文件的编辑（换会话或重启后失效）"
+      : HINT_ALWAYS;
   const options = rememberable
-    ? [denyOption, { label: LABEL_ALWAYS, description: HINT_ALWAYS }, allowOption]
+    ? [denyOption, { label: LABEL_ALWAYS, description: alwaysHint }, allowOption]
     : [denyOption, allowOption];
 
   const request: AskRequest = {

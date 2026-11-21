@@ -2665,6 +2665,25 @@ export function useChatSession(sessionId: string | null, opts?: ChatSessionOptio
               if (pendingRef.current?.requestId === requestId) pendingRef.current.timer = next;
               return;
             }
+            // 2026-11-21 用户实报（session-9e156452 / opencode/big-pickle）：本轮 toolCount=0，
+            // 却有 4 万+ 思考字符 + 一排 Ran node / Edited —— 全是上游 provider 自己执行的工具。
+            // 这类工具的审批帧（approval/asked|decided）在本文件里会按「命名空间:方法」标记
+            // providerToolAtRef，但 30s 首帧超时只认 assistant/message / 流 start，于是工具跑
+            // 几分钟、或停在审批条等人点时，30s 一到就被误判成「无任何输出」掐断 —— 界面报
+            // 「30 秒内没有任何模型输出」，后端 cancel 又没真停住，硬拖了 12 分钟才收敛。
+            // 静默看门狗已对这类请求放宽到 5 分钟（TURN_PROVIDER_TOOL_IDLE_TIMEOUT_MS），且超时前
+            // 会探测 approvalPending/userQuestionPending —— 兜底交给它，这里清挂起、不 abort。
+            // 真断网 / key 无效仍会在 30s 正常报错（那时没有任何 provider 工具进展标记）。
+            if (providerToolAtRef.current > 0) {
+              log.info("本轮有 provider 自带工具进展，首帧超时顺延给静默看门狗", {
+                op: "timeout-defer",
+                where: "useChatSession.ts#submit",
+                fields: { sessionId: sid, requestId, providerToolAt: providerToolAtRef.current },
+              });
+              touchActivity();
+              clearPending();
+              return;
+            }
             pendingRef.current!.fired = true;
             log.warn("等待模型回复超时（可能模型配置异常或网络不可用）", {
               op: "timeout",

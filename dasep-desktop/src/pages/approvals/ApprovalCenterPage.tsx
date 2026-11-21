@@ -8,8 +8,8 @@
  *
  * 三个页签（用户 2026-11-20 指定）：
  * - **待我审批**：`approval/ticket-list` 的 pending（需要我动作的单据）；
- * - **我发起的**：`approval/ticket-recent` 的最近单据（含待审与已决，跟踪我提交的写操作）；
- * - **审批历史**：同一份最近单据里**已裁决/已过期**的部分（审计视角，只读）。
+ * - **我发起的**：`approval/ticket-recent` 里**仍待审**的单据（我提交、还没人裁决的）；
+ * - **审批历史**：同一份最近单据里**已裁决/已转交/已过期**的部分（审计视角，只读）。
  *
  * 为什么「我发起的」要用 `ticket-recent`：`ticket-list` 不传 sessionId 只返回 pending，
  * 一旦裁决，单据就从待审列表消失，会让人以为"批完就没记录"。
@@ -114,12 +114,15 @@ export default function ApprovalCenterPage() {
     void loadRecent();
   }, [loadRecent]);
 
-  /** 我发起的 = 最近全部（待审 + 已决）；审批历史 = 已裁决/已过期（终态）。 */
-  const mine = useMemo(
+  /** 最近单据（recent 未就绪时先用待审顶上），按状态分流到两个页签。 */
+  const all = useMemo(
     () => (recent.length > 0 ? recent : pending),
     [recent, pending],
   );
-  const history = useMemo(() => mine.filter((t) => t.status !== "pending"), [mine]);
+  /** 我发起的：只留未审核（pending）—— 已决单一律进「审批历史」。 */
+  const mine = useMemo(() => all.filter((t) => t.status === "pending"), [all]);
+  /** 审批历史：所有非 pending（已通过/已驳回/已过期/已转交）。 */
+  const history = useMemo(() => all.filter((t) => t.status !== "pending"), [all]);
 
   const rows = tab === "in" ? pending : tab === "out" ? mine : history;
 
@@ -172,59 +175,58 @@ export default function ApprovalCenterPage() {
     const status = STATUS_LABEL[t.status] ?? { text: t.status, cls: "stDim" as const };
     const isPending = t.status === "pending";
     return (
-      <div
+      <article
         key={t.taskId}
-        className={`${styles.todo}${isPending ? "" : ` ${styles.settled}`}`}
-        onClick={() => {
-          setError(null);
-          setSelected(t);
-        }}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setSelected(t);
-          }
-        }}
-        title="点击查看单据详情"
+        className={`${styles.todo} ${isPending ? styles.pending : styles.settled}`}
       >
-        <div className={styles.tIc}>{iconOf(t)}</div>
-        <div className={styles.tBody}>
-          <div className={styles.tTitle}>
-            <span className={styles.verb}>{verbOf(t)}</span>
-            <span className={styles.code}>{t.ticketCode}</span>
-            <span className={styles.target}>
-              {business?.systemName ?? business?.systemId ?? ""}
-              {business?.title !== undefined ? ` · ${business.title}` : ""}
-            </span>
-          </div>
-          <div className={styles.tSub}>
-            {typeof business?.id === "string" ? (
-              <span className={styles.mono}>id={business.id}</span>
-            ) : null}
-            {t.diff !== undefined ? (
-              <span className={styles.diffInline}>
-                <span className={styles.before}>{t.diff.before}</span>
-                <span className={styles.arrow}>→</span>
-                <span className={styles.after}>{t.diff.after}</span>
+        <button
+          type="button"
+          className={styles.todoMain}
+          onClick={() => {
+            setError(null);
+            setSelected(t);
+          }}
+          title="点击查看单据详情"
+        >
+          <span className={styles.tIc}>{iconOf(t)}</span>
+          <span className={styles.tBody}>
+            <span className={styles.tTitle}>
+              <span className={styles.target}>
+                {business?.systemName ?? business?.systemId ?? ""}
+                {business?.title !== undefined ? ` · ${business.title}` : ""}
               </span>
-            ) : (
-              <span>{t.matchedRule?.reason ?? "命中审批策略"}</span>
-            )}
-            <span className={styles.who}>
-              {sourceOf(t)} · {atText(t.askedAt)}
+              <span className={styles.verb}>{verbOf(t)}</span>
+              <span className={styles.code}>{t.ticketCode}</span>
             </span>
-          </div>
-        </div>
+            <span className={styles.tSub}>
+              {typeof business?.id === "string" ? (
+                <span className={styles.mono}>id={business.id}</span>
+              ) : null}
+              {t.diff !== undefined ? (
+                <span className={styles.diffInline}>
+                  <span className={styles.before}>{t.diff.before}</span>
+                  <span className={styles.arrow}>→</span>
+                  <span className={styles.after}>{t.diff.after}</span>
+                </span>
+              ) : (
+                <span>{t.matchedRule?.reason ?? "命中审批策略"}</span>
+              )}
+              <span className={styles.who}>
+                {sourceOf(t)} · {atText(t.askedAt)}
+              </span>
+            </span>
+          </span>
+          {!isPending ? (
+            <span className={`${styles.tStatus} ${styles[status.cls]}`}>{status.text}</span>
+          ) : null}
+        </button>
         <div className={styles.tOps}>
           {isPending ? (
             <>
               <button
                 type="button"
-                className={`${styles.btn} ${styles.ok}`}
-                onClick={(e) => {
-                  e.stopPropagation();
+                className={`${styles.btn} ${styles.primary}`}
+                onClick={() => {
                   setError(null);
                   setSelected(t);
                 }}
@@ -233,88 +235,111 @@ export default function ApprovalCenterPage() {
               </button>
               <button
                 type="button"
-                className={`${styles.btn} ${styles.no}`}
+                className={`${styles.btn} ${styles.ghost}`}
                 disabled={busy !== null}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  quickReject(t);
-                }}
+                onClick={() => quickReject(t)}
               >
                 {busy === t.taskId ? "驳回中…" : "驳回"}
               </button>
             </>
-          ) : (
-            <span className={`${styles.tStatus} ${styles[status.cls]}`}>{status.text}</span>
-          )}
-          {/* 删除固定排最后：红色系 + 常显（不像审批/驳回那样等 hover），二次确认在 quickDelete */}
+          ) : null}
           <button
             type="button"
             className={`${styles.btn} ${styles.del}`}
             disabled={busy !== null}
+            aria-label={`删除 ${t.ticketCode}`}
             title="删除这条审批单记录（不可恢复，且不回退已执行的业务操作）"
-            onClick={(e) => {
-              e.stopPropagation();
-              quickDelete(t);
-            }}
+            onClick={() => quickDelete(t)}
           >
             {busy === t.taskId ? "删除中…" : "删除"}
           </button>
         </div>
-      </div>
+      </article>
     );
   };
 
   return (
     <div className={styles.page}>
       <div className={styles.section}>
-        <div className={styles.secHead}>
-          <div className={styles.secTitle}>
-            {ICONS["bell"]}
-            <span>审批中心</span>
+        <div className={styles.pageHead}>
+          <div className={styles.headMain}>
+            <span className={styles.pageIcon}>{ICONS["bell"]}</span>
+            <div className={styles.headText}>
+              <h1 className={styles.pageTitle}>审批中心</h1>
+              <p className={styles.pageDesc}>处理需要你裁决的业务写操作，并跟踪已提交单据的状态。</p>
+            </div>
           </div>
-          {/* 分段胶囊页签（同首页块 .apv-tabs / .at-tab）：计数直接标在页签上。 */}
-          <div className={styles.apvTabs}>
-            <span
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.refreshBtn}`}
+            onClick={refreshAll}
+            disabled={recentLoading}
+          >
+            <span className={styles.btnIcon}>{ICONS["refresh"]}</span>
+            {recentLoading ? "刷新中…" : "刷新"}
+          </button>
+        </div>
+
+        <div className={styles.tabsBar}>
+          <div className={styles.apvTabs} role="group" aria-label="审批列表范围">
+            <button
+              type="button"
               className={tab === "in" ? `${styles.atTab} ${styles.on}` : styles.atTab}
+              aria-pressed={tab === "in"}
               onClick={() => setTab("in")}
             >
               待我审批
               <span className={`${styles.cnt}${pending.length > 0 ? "" : ` ${styles.zero}`}`}>{pending.length}</span>
-            </span>
-            <span
+            </button>
+            <button
+              type="button"
               className={tab === "out" ? `${styles.atTab} ${styles.on}` : styles.atTab}
+              aria-pressed={tab === "out"}
               onClick={() => setTab("out")}
             >
               我发起的
               <span className={`${styles.cnt} ${styles.cyan}`}>{mine.length}</span>
-            </span>
-            <span
+            </button>
+            <button
+              type="button"
               className={tab === "history" ? `${styles.atTab} ${styles.on}` : styles.atTab}
+              aria-pressed={tab === "history"}
               onClick={() => setTab("history")}
             >
               审批历史
               <span className={`${styles.cnt} ${styles.dimCnt}`}>{history.length}</span>
-            </span>
-          </div>
-          <div className={styles.secActions}>
-            <button type="button" className={styles.btn} onClick={refreshAll} disabled={recentLoading}>
-              {recentLoading ? "刷新中…" : "刷新"}
             </button>
           </div>
         </div>
 
         {snap.lastError !== null && snap.lastError !== "" ? (
-          <div className={styles.error}>审批服务异常：{snap.lastError}</div>
+          <div className={styles.error} role="alert">
+            <span className={styles.errorIcon}>{ICONS["alert"]}</span>
+            <span>审批服务异常：{snap.lastError}</span>
+          </div>
         ) : null}
-        {error !== null ? <div className={styles.error}>{error}</div> : null}
+        {error !== null ? (
+          <div className={styles.error} role="alert">
+            <span className={styles.errorIcon}>{ICONS["alert"]}</span>
+            <span>{error}</span>
+          </div>
+        ) : null}
+
+        <div className={styles.listMeta}>
+          <span>
+            {tab === "in" ? "待你处理" : tab === "out" ? "我提交且仍待审的单据" : "已裁决与已过期"} · 共 {rows.length} 条
+          </span>
+          <span>按发起时间倒序</span>
+        </div>
 
         {rows.length === 0 ? (
           <div className={styles.empty}>
+            <span className={styles.emptyIcon}>{ICONS["filecheck"]}</span>
             <div className={styles.emptyTitle}>
               {tab === "in"
                 ? "没有待审的业务单据"
                 : tab === "out"
-                  ? "还没有发起过需要审批的业务操作"
+                  ? "没有仍待审的发起单据"
                   : "还没有已裁决的记录"}
             </div>
             <div className={styles.emptyHint}>

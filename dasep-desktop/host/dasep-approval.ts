@@ -6,9 +6,10 @@
  *      受保护路径；完全访问档的 `plugin_manager` 与受保护路径。**当前主要来源**；
  *   ② P2 越界写的**沙箱提权**审批（reason = `escalate sandbox to <mode>: <justification>`，
  *      由 vendor `sandbox/src/escalation.ts#approveEscalation` 经 `ctx.approval.request` 发起）；
- *   ③ provider 自带工具的权限请求（如 `opencode.external_directory` 访问工作区外目录，
- *      2026-11-19 补）—— 不经 fs/shell 提权补丁、无 callId 登记，这里按目标目录补稳定
- *      grantKey，让授权条也有「始终允许」；命中会话记忆时直接放行、不弹条。
+ *   ③ provider 自带工具的权限请求：`opencode.external_directory`（访问工作区外目录，
+ *      2026-11-19 补）与 `opencode:edit/write`（文件编辑，2026-11-21 补）—— 都不经
+ *      fs/shell 提权补丁、无 callId 登记，这里按目标路径补稳定 grantKey，让授权条也有
+ *      「始终允许」；命中会话记忆时直接放行、不弹条。
  *
  * ## 它在链路里的位置
  *
@@ -103,6 +104,20 @@ function takeEscalationAsk(callId: string): string | undefined {
 }
 
 /**
+ * 权限请求里的目标路径归一化（provider 目录访问与文件编辑共用）。只做：
+ * 反斜杠→正斜杠 / 去尾分隔符 / Windows 盘符小写。
+ * **目录与文件名部分大小写原样保留** —— 大小写敏感的文件系统上不能把两个不同目标
+ * 合并成一次授权（宁可多问一次，不可放大授权范围）。解析不出路径返回 undefined。
+ */
+function normalizePermissionPath(raw: string): string | undefined {
+    let target = raw.trim().replace(/^["'`]|["'`]$/g, '')
+    if (target === '') return undefined
+    target = target.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (/^[A-Za-z]:\//.test(target)) target = target[0]!.toLowerCase() + target.slice(1)
+    return target === '' ? undefined : target
+}
+
+/**
  * opencode provider 的 `external_directory` 权限（访问工作区外目录）**不走** fs/shell
  * 自动提权补丁 —— 它直接发 `approval/request`，所以 callId 上既没有 policyAsk 登记、
  * 也没有 escalationAsk 登记 → view 没有 grantKey → 前端授权条只剩「禁止/仅本次」两项，
@@ -115,19 +130,35 @@ function takeEscalationAsk(callId: string): string | undefined {
  *    `allowed-once`、不弹条 —— 「当前会话永久授权」才真正生效（不是假按钮）。
  *
  * 严格限定只处理可明确识别的 `external_directory` 请求；其他无登记来源保持两项
- * （fail-safe：绝不凭文案猜格子）。路径归一化只做「反斜杠→正斜杠 / 去尾分隔符 /
- * Windows 盘符小写」，**目录部分大小写原样保留** —— 大小写敏感的文件系统上不能把
- * 两个不同目录合并成一次授权（宁可多问一次，不可放大授权范围）。
+ * （fail-safe：绝不凭文案猜格子）。路径归一化走 `normalizePermissionPath`。
  */
 function externalDirectoryGrantKey(toolName: string, reason: string): string | undefined {
     if (!/external[_-]?directory/i.test(toolName)) return undefined
     const match = /external[_-]?directory\s*:\s*(.+)$/i.exec(reason)
     if (match === null) return undefined
-    let target = match[1]!.trim().replace(/^["'`]|["'`]$/g, '')
-    if (target === '') return undefined
-    target = target.replace(/\\/g, '/').replace(/\/+$/, '')
-    if (/^[A-Za-z]:\//.test(target)) target = target[0]!.toLowerCase() + target.slice(1)
-    return `provider:external_directory:${target}`
+    const target = normalizePermissionPath(match[1]!)
+    return target === undefined ? undefined : `provider:external_directory:${target}`
+}
+
+/**
+ * opencode provider 的文件编辑权限（`opencode:edit` / `opencode.write` 等，分隔符两种
+ * 都出现）同样不走 fs/shell 提权补丁、没有 callId 登记 → 没有 grantKey → 前端只剩两项
+ * 「禁止 / 提权·仅本次允许」，且底部误挂「临时完全访问」（2026-11-21 用户实报）。
+ *
+ * 按**目标文件**补稳定 grantKey（不按目录：编辑是写操作，按目录会放大授权范围）：
+ *  - 前端出现第三项「始终允许」（文案按文件，不是笼统的目录）；
+ *  - 点它写会话记忆，下次同一文件编辑进来先查 `hasGrant` 命中即免弹；
+ *  - 只认能明确解析出单个目标路径的请求；其他无登记来源保持两项（fail-safe）。
+ */
+function providerFileEditGrantKey(toolName: string, reason: string): string | undefined {
+    const opMatch = /^opencode[.:](edit|write|patch|multiedit)\b/i.exec(toolName.trim())
+    if (opMatch === null) return undefined
+    const op = opMatch[1]!.toLowerCase()
+    // reason 形如 'OpenCode wants to run edit: E:\Project\...'；容忍 'wants to edit: ...'。
+    const reasonMatch = new RegExp(`wants\\s+to\\s+(?:run\\s+)?${op}\\s*:\\s*(.+)$`, 'i').exec(reason)
+    if (reasonMatch === null) return undefined
+    const target = normalizePermissionPath(reasonMatch[1]!)
+    return target === undefined ? undefined : `provider:file_edit:${op}:${target}`
 }
 
 /** 补丁读的会话级提权记忆（approval-store#hasGrant：回合 ∪ 会话）。 */
@@ -198,11 +229,17 @@ export function apply(ctx: unknown): void {
                 ? externalDirectoryGrantKey(toolName, reason)
                 : undefined
         const isExternalDirectoryAsk = providerDirKey !== undefined
-        const grantKey = policyAsk !== undefined ? policyAsk.grantKey : escalationGrantKey ?? providerDirKey
-        // 会话记忆命中：同类目录之前点过「始终允许」→ 直接放行，不弹授权条。
+        // 文件编辑同理，按目标文件补键（三类 provider 键互斥，先命中谁就用谁）。
+        const providerFileKey =
+            policyAsk === undefined && escalationGrantKey === undefined && providerDirKey === undefined
+                ? providerFileEditGrantKey(toolName, reason)
+                : undefined
+        const isProviderFileAsk = providerFileKey !== undefined
+        const grantKey = policyAsk !== undefined ? policyAsk.grantKey : escalationGrantKey ?? providerDirKey ?? providerFileKey
+        // 会话记忆命中：provider 权限之前点过「始终允许」→ 直接放行，不弹授权条。
         // 必须在 askForApproval 之前判，否则「始终允许」只是界面上的假按钮。
-        if (isExternalDirectoryAsk && grantKey !== undefined && hasGrant(sessionId, grantKey)) {
-            log().info('外部目录访问已获会话授权，免弹直接放行', {
+        if ((isExternalDirectoryAsk || isProviderFileAsk) && grantKey !== undefined && hasGrant(sessionId, grantKey)) {
+            log().info('provider 权限已获会话授权，免弹直接放行', {
               where: 'host/dasep-approval.ts#approval/request',
               fields: { sessionId, toolName, callId: req?.callId ?? '', grantKey, reason },
             })
@@ -228,9 +265,9 @@ export function apply(ctx: unknown): void {
           ...(displayReason === undefined ? {} : { displayReason }),
           scope,
           // escalation=true 专指「沙箱提权到完全访问」。provider 的 external_directory
-          // 只是访问工作区外目录，不是提到 danger-full-access —— 标 false 才能去掉
-          // 前端那句「⚠️ 临时完全访问，仅本次」的误导提示。
-          escalation: policyAsk === undefined && !isExternalDirectoryAsk,
+          // 与文件编辑都只是常规权限请求，不是提到 danger-full-access —— 标 false 才能
+          // 去掉前端那句「⚠️ 临时完全访问，仅本次」的误导提示。
+          escalation: policyAsk === undefined && !isExternalDirectoryAsk && !isProviderFileAsk,
           ...(grantKey === undefined ? {} : { grantKey }),
         })
         // outcome 即最终裁决：allowed-once=用户允许 / rejected=禁止或 120s 超时。
