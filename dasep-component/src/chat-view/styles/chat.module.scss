@@ -2135,7 +2135,10 @@
   inset: 0;
   overflow: hidden;
   pointer-events: none;
-  background: #1a1a1a;
+  // 与聊天窗口底色一致：原来是写死的 #1a1a1a（= --bg），比消息区真实底色
+  // #141414（= --work-bg）亮一档，加载期盖在消息区上会显出一块色差。
+  // 换成变量后换肤自动跟随，淡出时与露出的消息区无缝衔接（2026-11-21）。
+  background: var(--work-bg);
   padding: 14px 0 8px; // 与 .history 一致，骨架轮廓位置对齐
 }
 .skelOverlayOut {
