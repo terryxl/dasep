@@ -502,6 +502,10 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           // 卡片是概览（组件包 TaskPlanCardStatus 只有 4 值），死信降级成「已叫停」；
           // 独立文案「已转死信」在任务板 / 详情页按 TaskPhase 显示。
           status: t.status === 'cancelled' || t.status === 'dead_letter' || t.cancelledAt !== null ? 'cancelled' : t.status,
+          // 协办 / 转派关系：协办反查原任务标题，转派反查转出方姓名。
+          delegateKind: t.delegateKind,
+          parentTitle: t.delegateKind === 'assist' && t.parentTaskId !== null ? (byId.get(t.parentTaskId)?.title ?? undefined) : undefined,
+          delegateFromName: t.delegateKind === 'forward' && t.delegatedFromOwnerId !== null ? (empNameById[t.delegatedFromOwnerId] ?? undefined) : undefined,
         })
       }
       if (tasks.length === 0) continue

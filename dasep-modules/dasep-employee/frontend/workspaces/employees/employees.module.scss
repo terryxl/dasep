@@ -3228,6 +3228,25 @@
   line-height: 16px;
 }
 
+/* 转派 / 协办小徽标（任务名称旁） */
+.taskDelegateBadge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-3);
+  background: var(--fill-2, rgba(0, 0, 0, 0.06));
+  border: 1px solid var(--border-2, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+  padding: 0 5px;
+  line-height: 15px;
+}
+
+/* 负责人列：转派副标「由 X 转交」 */
+.taskDelegateFrom {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
 /* 负责人 */
 .taskCellOwner {
   min-width: 0;

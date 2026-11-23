@@ -89,10 +89,28 @@ export interface RefSource {
 }
 
 /**
+ * 首页块的通用 props（壳统一注入，模块按需取用）。
+ *
+ * ★ 2026-11-23：首页块此前是"零 props"组件 —— 块内任何「打开某页 →」都只能是死元素
+ *   （壳不传导航，模块也拿不到壳的路由）。这里补一条最小契约：块只要能跳到壳内页面，
+ *   就别自己再造一套"打开入口"。
+ */
+export interface HomeBlockProps {
+  /**
+   * 跳到壳内页面：页面 id 与 `App.tsx` 的 `page` 路由一致
+   * （`approvals` = 审批中心独立页、`settings` = 设置页、`market` = 市场、workspace id 如 `biz.overview`）。
+   * 壳未注入（非桌面宿主 / 单测）时为 undefined，块必须降级成不可点。
+   */
+  onOpenPage?: (pageId: string) => void;
+}
+
+/**
  * 首页桌面块（工作区卡片）—— 模块装配时注入，壳在首页按注册顺序纵向渲染。
  *
  * 任何模块都能注册（dasep-business 的「审批中心」、自动化/知识库的首页卡片…），
  * 多插件注册同框时按 `order` 从小到大排列，缺省保持注册顺序。壳侧不写死任何首页块。
+ *
+ * 块组件收到 {@link HomeBlockProps}（壳统一注入，模块按需声明）。
  */
 export interface HomeBlock {
   id: string;
@@ -100,8 +118,8 @@ export interface HomeBlock {
   module?: string;
   /** 排序：数字越小越靠上；缺省按注册顺序（稳定序）。 */
   order?: number;
-  /** 懒加载首页块组件（模块默认导出）。 */
-  load: () => Promise<{ default: unknown }>;
+  /** 懒加载首页块组件（模块默认导出；收到 {@link HomeBlockProps}）。 */
+  load: () => Promise<{ default: ComponentType<HomeBlockProps> }>;
 }
 
 /**

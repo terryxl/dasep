@@ -17,6 +17,9 @@ export default function AiSidebarNav({
   onOpenMarket: () => void;
   moduleNav: ModuleNavItem[];
 }) {
+  /** 首页行目前停用（见下方注释块，2026-11 聚焦业务审批流程）；保留入参以兼容 App 调用方。 */
+  void onOpenHome;
+
   /** 新建任务：固定使用「设置·通用」里的默认工作空间，再跳新建会话页。
    *  同时把「当前模型」复位到 设置·模型与智能·个人自定义模型 → 主模型（见 applyDefaultLlmPick）：
    *  否则空输入框会端着上一个会话用过的模型 —— `selectModel` 会把它持久化成 DSH 全局默认。 */
@@ -29,6 +32,8 @@ export default function AiSidebarNav({
   /** 本组件入口自声明的 name（供 dasep.modules.yml 的 builtin.excludes 配置引用）。 */
   const ENTRY_HOME = "left-home";
   const ENTRY_MARKET = "left-market";
+  // 首页行停用期间 ENTRY_HOME 只被注释块引用，这里显式读一次避免 noUnusedLocals 报错
+  void ENTRY_HOME;
 
   /** 内置菜单排除项（层次一：dasep.modules.yml 的 builtin.excludes，排除则不显示）。
    *  - left-home：首页行（点击行为由 App 按 builtin.startPage 决定）
@@ -56,14 +61,14 @@ export default function AiSidebarNav({
     <>
       <div className={shell.navSep} />
       {/* 首页：点击行为由 App 按 builtin.startPage 决定（可配成跳某 workspace）。 */}
-      {!excludes.includes(ENTRY_HOME) && (
+      {/* {!excludes.includes(ENTRY_HOME) && (
         <div
           className={moduleNav.some((m) => m.active) ? shell.navItem : `${shell.navItem} ${shell.active}`}
           onClick={onOpenHome}
         >
           {ICONS["house"]}首页
         </div>
-      )}
+      )} */}
       {/* 新建任务：原「首页」行右侧的「新建会话」胶囊改成一个独立导航行（2026-10-16）。
           语义未变：默认工作空间 + 新建会话窗口。 */}
       <div className={shell.navItem} onClick={newTask}>

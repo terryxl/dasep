@@ -92,8 +92,10 @@ export function groupTasks(tasks: readonly TeamTaskWire[]): { task: TeamTaskWire
   for (const t of tasks) {
     const seen = new Set<string>([t.id])
     let cur = t
-    while (cur.blockedBy.length > 0) {
-      const parent = byId.get(cur.blockedBy[0] ?? '')
+    // 归属链：串行依赖 blockedBy 优先；协办子任务再沿 parentTaskId 追溯到根任务。
+    while (cur.blockedBy.length > 0 || cur.parentTaskId !== null) {
+      const depId = cur.blockedBy[0] ?? cur.parentTaskId
+      const parent = depId === undefined ? undefined : byId.get(depId)
       if (parent === undefined || seen.has(parent.id)) break
       seen.add(parent.id)
       cur = parent
@@ -474,6 +476,11 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   const employeeName = (id: string): string => employees.find((e) => e.id === id)?.name ?? id
   const teamOf = (t: TeamTaskWire): TeamDetail | undefined => teams.find((tm) => tm.id === t.teamId)
+  /** 协办子任务的原任务标题（原任务不在当前可见集时回落 null）。 */
+  const parentTitleOf = (t: TeamTaskWire): string | null => {
+    if (t.parentTaskId === null) return null
+    return tasks.find((x) => x.id === t.parentTaskId)?.title ?? null
+  }
   /** 负责人口径（2026-10-30 拍板）：指派了负责人显示负责人；否则回落群聊调度者（Lead）。 */
   const ownerText = (t: TeamTaskWire): { text: string; tip: string } => {
     if (t.ownerId !== null) return { text: employeeName(t.ownerId), tip: `负责人：${employeeName(t.ownerId)}` }
@@ -504,11 +511,27 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             <span className={styles.taskSubIndent} aria-hidden="true" />
           )}
           <span className={styles.taskNameText}>{t.title}</span>
+          {t.delegateKind === 'assist' && (
+            <span
+              className={styles.taskDelegateBadge}
+              title={parentTitleOf(t) !== null ? `协办自：${parentTitleOf(t)}` : '协办任务'}
+            >
+              协办
+            </span>
+          )}
+          {t.delegateKind === 'forward' && (
+            <span className={styles.taskDelegateBadge} title="由同事转派接手">转派</span>
+          )}
           {isMain && !isOpen && childCount > 0 && (
             <span className={styles.taskSubCount}>{childCount}子</span>
           )}
         </span>
-        <span className={styles.taskCellOwner} title={owner.tip}>{owner.text}</span>
+        <span className={styles.taskCellOwner} title={owner.tip}>
+          {owner.text}
+          {t.delegateKind === 'forward' && t.delegatedFromOwnerId !== null && (
+            <span className={styles.taskDelegateFrom}>由 {employeeName(t.delegatedFromOwnerId)} 转交</span>
+          )}
+        </span>
         <span className={styles.taskCellDesc} title={t.description ?? '（无描述）'}>
           {t.description ?? ''}
         </span>

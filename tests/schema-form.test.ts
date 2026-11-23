@@ -469,6 +469,34 @@ describe('derive-openapi：OpenAPI → ResourceSpec', () => {
         assert.equal(upd.title, 'Company')
     })
 
+    it('裸写类族（无响应字段、无任何参数）不再被丢弃：生成最小标识字段', () => {
+        // 2026-11-23 用户口径：只要录制到了写接口，就必须有对应工具。
+        // 极端形态 = 没有响应 schema、没有路径参数、没有 query、没有 body。
+        // 以前 return null ⇒ 部署清单里 0 个 delete，页面上根本点不到删除。
+        // 注意末段必须是**精确动词**（`remove` / `delete`），`removeBare` 这种不会命中动词表，
+        // 会按"非 item POST ⇒ create"处理 —— 那是另一个话题（语义识别），不影响"不丢能力"。
+        const doc: OpenApiDocument = {
+            openapi: '3.0.0',
+            info: { title: 'bare' },
+            paths: {
+                '/archive/company/remove': {
+                    post: { responses: { 200: { description: 'ok' } } },
+                },
+            },
+        }
+        const detail = deriveFromOpenApiDocumentDetailed(doc, { serverId: 'bare' })
+        assert.equal(detail.specs.length, 1, '裸写类族必须保留（否则"录到了却没有工具"）')
+        const spec = detail.specs[0]
+        assert.deepEqual(Object.keys(spec.ops), ['delete'])
+        assert.equal(spec.fields.length, 1, '至少要有标识列，否则表格/表单无法渲染')
+        assert.equal(spec.fields[0].name, 'id')
+        assert.equal(spec.primaryKey, 'id')
+        assert.ok(
+            detail.warnings.some((w) => w.code === 'empty-schema' && w.at === '/archive/company/remove' && w.message.includes('最小标识字段')),
+            '必须留警告：这是猜出来的最小契约，不是真实字段',
+        )
+    })
+
     it('纯读族没有字段时仍跳过；getbyid 归 get 而非 list（不抢列表接口的基准位）', () => {
         const doc: OpenApiDocument = {
             openapi: '3.0.0',

@@ -12,7 +12,7 @@
 - **调度中心 = DSH + 自建四层**：`dasep-team`（团队运行时，照抄 DSH `agent-team` 语义自建稳定版）+ `TaskRouter`（复用 `dasep-workflow` 的 DAG）+ DSH 执行/控制面（凭据 / LLM / session / permission / sandbox）。**不接 Hermes**（双运行时破坏「客户端不可信、服务端二次校验」铁律）。
 - **长期记忆已接通三块**：① 读取（默认开，按 `long_term_memory` 开关注入 SELF.md / TEAM.md）；② 零成本投影（任务/会议真源重写 TEAM.md，零 token）；③ **自动蒸馏写入（已实现，覆盖员工 / 群 / 群员工三作用域）**。
 - **协作闭环主体已通**：群聊轮询、任务板轮询、投递原子占位、定时器防重入、@ 派发去重、审批归属聚合、叫停四闸门、死信隔离、会话重建、按批次任务卡片均已落地。
-- **剩余缺口**集中在：RPC 写操作服务端身份定案（A1，P0 遗留）、provider 级重试/熔断（F1）、会话空闲回收（T6/T7）、用户画像抽取（P1）、Routine 常驻职责（P1，与 Grok Bot 最大差距）。完整清单见 §9。
+- **剩余缺口**集中在：RPC 写操作服务端身份定案（A1，P0 遗留）、provider 级重试/熔断（F1）、会话空闲回收（T6/T7）、用户画像抽取（P1）、员工间全自动接力（P1，已补转派/协办最小动作）。完整清单见 §9。
 
 ---
 
@@ -154,7 +154,7 @@
 | `dasep_lead_intent` | `claimed_at` | 意图取单原子化 |
 | `dasep_chat_message` | `task_ids`（JSON） | 群聊按批次挂任务卡片 |
 | `dasep_team` | `workspace_path` | 团队工作空间 |
-| `dasep_employee_routine` | **未建**（Routine 未实现，见 §9） | — |
+| `dasep_employee_routine` / `dasep_employee_routine_event` | 已建（G1 常驻职责：`schedule` 到点唤醒 / `event` 事件队列匹配两路） | 调度器挂 60s 巡检 tick；DAO `db/routine-store.ts`，执行器 `employee-routine-runner.ts` |
 
 **核心初始 DDL**：
 
@@ -383,6 +383,7 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 | 按批次任务卡片 | 聊天窗口内嵌「本次拆分任务」卡片（MCP UI），群聊同样支持；`task_assign` 返回带 `taskId`，`taskListByIds` 渲染 | 不用跳任务板筛（已落地） |
 | 代码归属收回模块 | 数字员工全部收归 `dasep-modules/dasep-employee` | 架构清晰（§17） |
 | 一句话建团队 | 内置技能 `dasep-employee-team-builder` + 确认卡 + 单事务落库 | 通用、不按行业预设（§7.6） |
+| 常驻职责（Routine） | `dasep_employee_routine` / `_event` 两表 + `routine-store` + `employee-routine-scheduler`（schedule/event 两路）+ `employee-routine-runner`（排队唤醒、不打断当前轮）；挂 60s 巡检 tick；RPC `routineList/Upsert/Remove/Toggle`；任务完成/叫停、会议收会处入队事件 | 防雪崩三闸门：单轮上限、过期补偿窗口、in-flight 防重入；事件重投去重、毒丸转 `skipped` |
 
 ### 7.5 员工提示词：模块自建一整套（2026-11-01 重构）
 
@@ -482,9 +483,8 @@ CREATE INDEX IF NOT EXISTS idx_dasep_team_member ON dasep_team_member (team_id, 
 
 | 能力 | 优先级 | 说明 |
 |---|---|---|
-| **Routine 常驻职责（定时/事件触发）** | P1 | 与 Grok Bot 最大差距。员工只能被「真人发起/Lead 派单/mailbox 投喂」触发，**没有主动的定时/事件职责**（每天 8 点巡检、新 issue 触发调研等）。方案已设计（`dasep_employee_routine` 表 + 复用 supervisor 60s tick），尚未实现。 |
 | **用户画像抽取层** | P1 | 从对话抽偏好/技术栈/约定，结构化注入 system prompt。Grok Bot 的「user profile」维度，dasep 完全缺。 |
-| **Bot 间自主接力** | P1 | 群聊里 Bot 之间消息目前需人/Lead 路由；缺「Bot 互发 → 自动认领/派活」的轻量机械接力。 |
+| **Bot 间全自动接力** | P1 | 已补最小动作：员工可用 `task_delegate` 把本人名下任务 `forward` 转派给同事，或 `assist` 请同事协办一条子任务（落板 + 认领 + 投递 + 群播报）。仍缺：员工/Bot 之间凭消息互发即自动认领、自动再派的全自动机械接力；派单闸门目前仍以 Lead 为主。 |
 | **Connectors 市场 + `@` 即时挂载** | P2 | 能力白名单已有，缺市场与挂载 UX。 |
 | **Auto Review（模型预审工具调用）** | P2 | 审批前模型预判风险（least-privilege 互补）。 |
 | **Presence 状态可视化** | P2 | idle/thinking/working/blocked/done（现有「执行中」指示不够）。 |

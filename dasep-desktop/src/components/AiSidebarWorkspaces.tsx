@@ -157,11 +157,15 @@ export default function AiSidebarWorkspaces({
   const hasSessions = (ws: { path: string }) =>
     (byWorkspace.get(canonicalPath(ws.path))?.length ?? 0) > 0;
 
-  /** 打开会话：切工作空间 + 跳聊天页（hook），并**展开侧栏该工作空间组**。 */
+  /** 打开会话：切工作空间 + 跳聊天页（hook），并**展开侧栏该工作空间组**。
+   *  2026-11-23 修正：展开判据改用归组 key（与会话「显示在哪组」同源：对话级工作空间
+   *  标签优先，否则 cwd），不再用 row.cwd——否则标签与真实 cwd 不一致时（如会话归在
+   *  dasep 组、cwd 却指向 dasepWorkSpace）会展开错误的组。 */
   const openChatIn = (sid?: string) => {
-    const row = s.openChatIn(sid);
-    if (row?.cwd) {
-      const ws = workspaces.find((w) => canonicalPath(w.path) === canonicalPath(row.cwd!));
+    s.openChatIn(sid);
+    const groupKey = sid ? s.groupKeyById.get(sid) : undefined;
+    if (groupKey) {
+      const ws = workspaces.find((w) => canonicalPath(w.path) === groupKey);
       if (ws) setCollapsed((c) => ({ ...c, [ws.workspaceId]: false }));
     }
   };

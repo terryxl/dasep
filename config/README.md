@@ -19,6 +19,7 @@
 | `README.md` | 本说明 | 否 | 否 |
 | `app.json` | `app.json` 的**权威内容**（含全部 `logging` 项 + 公共模块节点） | 是 | 是 |
 | `permission-matrix.json` | **三档权限能力边界矩阵**（三档 × 工具/命令/路径的决策表 + 命令分类表 + 保护路径） | 是 | 是 |
+| `business-approval.json` | **业务动作审批策略的本地默认值**（哪些动作要建单、审核人是谁、目录侧风险、**哪些能力被禁用**）；编译产物与云端下发的 `ApprovalPolicyDto` 同形。⚠️ `defaults.<verb>.risk` **只做风险标注**（契约 `x-risk-level` → 本文件 → 内置兜底），**不参与规则匹配**；`authorization` 段只用于**收窄**（`deny` 压过 `allow`，被禁工具连审批单都不建），缺省 = 登记即授权 | 是 | 是 |
 | `plugins/README.md` | 插件覆盖文件的稀疏约定 | 否 | 否 |
 | `plugins/dasep-janitor.example.json` | 插件覆盖示例（稀疏，只写变更 key） | 否 | 否 |
 
@@ -65,6 +66,33 @@
   两份同内容文件必然漂移，改一处忘另一处不会有任何测试报错。
 - **`*.example.json` 永远不拷到用户机**。示例里的值是给人看的样例、不是用户选定的配置；
   当成生效配置装上去，客户会以为那就是自己的选择。
+
+### `business-approval.json` 的 `authorization` 段
+
+本地默认「部署了工具就能用」。要收窄时在 `authorization` 里写 `deny`（**只影响能不能用，不影响要不要审**）：
+
+```json
+"authorization": {
+  "defaultEffect": "allow",
+  "systems": {
+    "sys-xxxx": {
+      "defaultEffect": "allow",
+      "capabilities": { "delete": "deny" },
+      "tools": { "openapi_oas-sys-xxxx_company_delete_delete": "deny" }
+    }
+  }
+}
+```
+
+- 优先级：`tools.<工具名>` → `capabilities.<能力>` → 该系统的 `defaultEffect` → 全局 `defaultEffect`；命中即停。
+- 被 `deny` 的能力：**执行判定 fail-closed（直接拒，连审批单都不建）**，左树/按钮也不可用。
+- 整段缺省、`systems: {}`、或写错键 = 不覆盖（保持现状），**坏掉不会连累审批策略**。
+
+### `business-approval.json` 的 `approvers` 段
+
+审核人写成解析值（`role:admin` / `user:u_1024` / `user:current`），三处一起生效：
+「待我审批」只给命中的人看、别的单不出现，且非审核人点同意会被拒。
+本地默认 `self.resolve = "user:current"`（本人审自己，单机单人行为不变）。
 
 装机拷贝的细则（**合并覆盖**：用户已有值优先、模板新增现默认键补入）见 CHECKLIST.md B。
 合并逻辑已就绪 —— 库侧 `mergeConfigDefaults()` + `ensureConfigFiles()`（已接入 host 启动），

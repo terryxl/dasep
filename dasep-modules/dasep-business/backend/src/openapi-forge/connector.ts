@@ -17,6 +17,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  contractRiskOf,
   deriveFromOpenApiDocument,
   getDefaultLogger,
   logCatch,
@@ -168,12 +169,25 @@ export function compileOps(spec: Record<string, unknown>, serverName: string, sy
         properties.body = { type: 'object', description: '请求体 JSON（也可逐字段传入，将被组装为 body）' }
         if (kind === 'create') required.push('body')
       }
+      // ★ 2026-11-23：裸写类族（契约没有任何字段 / 参数，见 `derive-openapi.ts` 里对应的注释）
+      //   会生成一个"零参数"的 delete / update 工具 —— 模型能看见它，却没法说明要动哪一条。
+      //   这里补一个**可选** `id`：契约没声明主键参数时，调用方按业务系统主键字段名传即可
+      //   （`execForgeOp` 会把它并进 query/body，具体落点由 op 的 method/path 决定）。
+      //   保持"可选"而不是 required：有些系统的删除/提交靠会话上下文或服务端固定参数，
+      //   硬要 id 反而会让那类接口永远调用失败。
+      const idLike = Object.keys(paramIn).some((key) => /^id$|(^|_)id$|(^|_)Id$/.test(key))
+      if ((kind === 'delete' || kind === 'update' || kind === 'get') && !idLike) {
+        properties.id = { type: 'string', description: '记录主键（该接口契约未声明主键参数；按系统主键字段名传入，如 id / pk_id）' }
+      }
       if (kind === 'list' && op.pagination) {
         const p = op.pagination as { pageParam?: string; sizeParam?: string; cursorParam?: string }
         if (p.pageParam) properties[p.pageParam] = { type: 'integer', description: '页码' }
         if (p.sizeParam) properties[p.sizeParam] = { type: 'integer', description: '每页大小' }
         if (p.cursorParam) properties[p.cursorParam] = { type: 'string', description: '游标' }
       }
+
+      /** 契约声明的风险（`x-risk-level`）；没有就是 undefined（不让它变成空字符串）。 */
+      const declaredRisk = contractRiskOf(spec, op.target.method, op.target.path)
 
       ops.push({
         name,
@@ -190,6 +204,9 @@ export function compileOps(spec: Record<string, unknown>, serverName: string, sy
           ...(op.baseUrl !== undefined && op.baseUrl !== '' ? { baseUrl: op.baseUrl } : {}),
         } as ForgeOpSpec,
         capabilityId: capabilityIdOf(systemId, resourceId, kind),
+        // 契约里的 `x-risk-level` 原样落到清单：桌面侧目录要按同一个值算风险，
+        // 但桌面读不到契约文件（只有部署清单），所以在这里"运输"一次。
+        ...(declaredRisk === undefined ? {} : { risk: declaredRisk }),
       })
     }
   }
@@ -301,6 +318,22 @@ function registerOpTools(dep: ForgeDeployment): void {
       serverName: dep.serverName,
     })
     return
+  }
+  // ★ 同一个 serverName 再次部署（改契约 → 重新生成 → 重新部署）之前必须先把上一批注销：
+  //   工具名由契约派生，旧契约里的 `voucher_update` 在新契约里可能已不存在，或已换了
+  //   baseUrl / credRef / risk。以前直接 `opDisposers.set(...)` 覆盖 —— 旧句柄从此无人回收，
+  //   旧定义仍留在工具面里，模型可能调到一份**指向旧地址**的过期工具。
+  const stale = opDisposers.get(dep.serverName)
+  if (stale !== undefined) {
+    for (const dispose of stale) {
+      try {
+        dispose()
+      } catch {
+        /* 注销句柄可能不存在；忽略 */
+      }
+    }
+    opDisposers.delete(dep.serverName)
+    enabledServers.delete(dep.serverName)
   }
   const disposers: Array<() => void> = []
   for (const op of dep.ops) {

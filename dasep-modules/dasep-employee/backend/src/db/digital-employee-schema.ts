@@ -322,6 +322,9 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     asked_to      TEXT,                                        -- 被问对象：lead=已投给团队 Lead / human=降级给真人（真人不答就真卡住）
     origin_kind   TEXT,                                        -- 2026-11-04 任务↔会话隔离：来源会话种类 chat/team/task（NULL=人工任务板建的）
     origin_key    TEXT,                                        -- 2026-11-04 来源会话键：chat=员工 id / team=teamId / task=taskId（与 origin_kind 配对）
+    delegate_kind TEXT,                                        -- 2026-11-22 转派/协办：forward=被转派 / assist=协办子任务（NULL=普通任务）
+    parent_task_id TEXT,                                       -- 2026-11-22 协办子任务指向的原任务 id（forward 不挂）
+    delegated_from_owner_id TEXT,                              -- 2026-11-22 最近一次转派前的负责人（forward 用；UI 标「由 X 转交」）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -1001,6 +1004,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             // 在「按会话过滤」的列表里不出现 —— 严格隔离口径，不回流旧数据。
             ['origin_kind', 'TEXT'],
             ['origin_key', 'TEXT'],
+            // 2026-11-22：转派/协办关系（存量行 NULL = 普通任务，不改变既有读写行为）。
+            ['delegate_kind', 'TEXT'],
+            ['parent_task_id', 'TEXT'],
+            ['delegated_from_owner_id', 'TEXT'],
             // 2026-11-07：心跳拆分。正常路径由 V3 重建表一次带上；这里兜的是
             // 「DDL 已是新 CHECK 但列被手工删掉」这类畸形库。nullable 补列后立即回填。
             ['activity_at', 'INTEGER'],

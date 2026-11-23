@@ -27,6 +27,8 @@
  * （末段是 kind，首段是 system，中间整段是 resource）。
  */
 
+import { defaultRiskOfCapability } from '@dasep-ai/common'
+
 export const CAPABILITY_KIND_SET: ReadonlySet<string> = new Set([
   'list',
   'get',
@@ -37,8 +39,7 @@ export const CAPABILITY_KIND_SET: ReadonlySet<string> = new Set([
   'import',
 ])
 
-/** 编译 / 部署会产出工具的能力（`export` / `import` 本期不落工具，但 id 规则一致）。 */
-export const OP_CAPABILITY_KINDS: readonly CapabilityKind[] = ['list', 'get', 'create', 'update', 'delete'] as const
+/** 编译 / 部署会产出工具的能力（`export` / `import` 本期不落工具，但 id 规则一致）。 */export const OP_CAPABILITY_KINDS: readonly CapabilityKind[] = ['list', 'get', 'create', 'update', 'delete'] as const
 
 /** `CapabilityKind` 与 common 同形（storage 不依赖 common 的类型包，避免循环）。 */
 export type CapabilityKind = 'list' | 'get' | 'create' | 'update' | 'delete' | 'export' | 'import'
@@ -122,15 +123,11 @@ export function operationVerbOf(kind: CapabilityKind): 'query' | 'create' | 'upd
 /**
  * 能力 → **兜底**风险等级。契约里有 `x-risk-level` 时一律以契约为准
  * （`x-risk-reasons` 也要带出来供人工复核）。
+ *
+ * ⚠️ 现在只是 `@dasep-ai/common#defaultRiskOf(kind)` 的**兼容别名**：
+ * 兜底口径由 common 的 `risk-level.ts` 单一维护，别在这里再写一张表（会漂）。
+ * 真正带契约 / 配置的解析请用 `resolveOperationRisk`。
  */
 export function defaultRiskOf(kind: CapabilityKind): 'low' | 'medium' | 'high' {
-  switch (kind) {
-    case 'list':
-    case 'get':
-      return 'low'
-    case 'delete':
-      return 'high'
-    default:
-      return 'medium'
-  }
+  return defaultRiskOfCapability(kind)
 }

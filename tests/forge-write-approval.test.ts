@@ -15,9 +15,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { decideToolExecution, createAuthorizationAccess } from '@dasep-ai/common'
+import { decideToolExecution, createAuthorizationAccess, businessApprovalPolicy } from '@dasep-ai/common'
 import { applyApprovalGate } from '@dasep-plugins/skill-guard'
-import { MOCK_APPROVAL_POLICY } from '../dasep-desktop/data/asset-auth.mock.ts'
+
+/**
+ * 策略来自唯一真源 `config/business-approval.json`（编译成 `ApprovalPolicyDto`）。
+ * 本测试因此兼作「出厂配置的自检」：读 pass / 写 approve / delete 走高危口径。
+ */
+const POLICY = businessApprovalPolicy()
 
 const catalog = {
   lookupOperation(toolId: string) {
@@ -53,7 +58,7 @@ const assets = [
 ]
 
 const snap = {
-  approvalPolicy: MOCK_APPROVAL_POLICY,
+  approvalPolicy: POLICY,
   scope: { merchantId: 'm', departmentId: 'd', userId: 'u' },
   operations,
   connectors: [{ connectorId: 'sys-x' }],
@@ -65,7 +70,7 @@ test('策略：读 pass（不建单），写 approve（建单）；delete 风险
   const auth = createAuthorizationAccess(assets)
   for (const toolId of ['openapi_oas-sys-x_company_list', 'openapi_oas-sys-x_company_delete', 'openapi_oas-sys-x_company_update']) {
     const verdict = decideToolExecution({
-      policy: MOCK_APPROVAL_POLICY,
+      policy: POLICY,
       auth,
       entries: assets,
       subject: { kind: 'operation', toolId },
@@ -78,7 +83,7 @@ test('策略：读 pass（不建单），写 approve（建单）；delete 风险
       assert.equal(verdict.rule, undefined, '读不该命中任何规则')
     } else {
       assert.equal(verdict.action, 'approve', `${ref.verb} 必须走审批`)
-      assert.equal(verdict.rule?.ruleId, 'default-write-approve')
+      assert.equal(verdict.rule?.ruleId, `local-default-${ref.verb}`)
     }
     assert.equal(ref.risk, ref.verb === 'delete' ? 'high' : ref.verb === 'update' ? 'medium' : 'low')
   }

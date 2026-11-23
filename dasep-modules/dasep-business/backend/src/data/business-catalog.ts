@@ -13,25 +13,30 @@
  * 构建与注入：`index.ts#apply()` 启动时 `buildReflectCatalog(store)` → {@link setBusinessCatalogState}。
  * **表为空 = 目录为空**（没有真实系统就没有目录，不再拿示例数据充数）。
  *
- * ## 审批口径（部署形态决定）
+ * ## 审批口径（部署形态只决定**策略从哪来**，不决定"审不审"）
  *
- * - **本地**：不做业务审批（跨用户审批只在 SaaS）⇒ 不注册写类工具进审批中枢；
- * - **SaaS**：用同一份目录注册写类工具，供跨用户审批判定。
+ * - **本地**：策略来自 `config/business-approval.json`（编译后与云端**同形**），
+ *   写类照常建单，审核人 = 本人（`user:current`）；
+ * - **SaaS**：策略由云端下发（同一份 `ApprovalPolicyDto` 形状）。
+ *
+ * 判定链是**同一条**（`judgeTableWrite` → `decideToolExecution` → 建单 → 执行）。
  *
  * 本文件只依赖 `dasep-common`（不 import dasep-core，避免测试加载连带）。
  */
 
-import type {
-    ApprovalCatalogLookup,
-    ApprovalPolicyDto,
-    AuthorizationEntry,
-    CapabilityKind,
-    ConnectorDescriptor,
-    DataScope,
-    OperationDescriptor,
-    OperationVerb,
-    ResourceSpec,
-    ViewDescriptor,
+import {
+    resolveOperationRisk,
+    type ApprovalCatalogLookup,
+    type ApprovalPolicyDto,
+    type AuthorizationEntry,
+    type CapabilityKind,
+    type ConnectorDescriptor,
+    type DataScope,
+    type OperationDescriptor,
+    type OperationVerb,
+    type ResourceSpec,
+    type RiskLevel,
+    type ViewDescriptor,
 } from '@dasep-ai/common'
 
 /** 授权清单 / 目录的版本戳（审批策略引用的那个值；真实目录的 revision 见 {@link businessCatalogState}）。 */
@@ -132,13 +137,21 @@ const DEFAULT_SCOPE: Readonly<Record<CapabilityKind, DataScope>> = {
  *
  * 工具名**直接取表单的 `bindings`**（契约编译时已定），不在这里另起规则 ——
  * 否则「目录工具名」与「实际部署的连接器工具名」必然漂移。
+ *
+ * 风险等级不再"写类一律 high"：走 `@dasep-ai/common` 的
+ * {@link resolveOperationRisk}（契约 `x-risk-level` → 本地配置 `defaults.<verb>.risk` → 内置兜底）。
+ * `declared` 由 `reflect-catalog` 从契约里读出来（`catalog.risks`，键 = toolId）。
  */
-export function buildOperationsOf(views: readonly ViewDescriptor[]): OperationDescriptor[] {
+export function buildOperationsOf(
+    views: readonly ViewDescriptor[],
+    options: { declared?: Readonly<Record<string, RiskLevel | undefined>> } = {},
+): OperationDescriptor[] {
     const out: OperationDescriptor[] = []
     for (const view of views) {
         for (const binding of view.bindings) {
             const capability = binding.capability
             const writeLike = WRITE_CAPS.includes(capability)
+            const verb = VERB_OF_CAPABILITY[capability]
             out.push({
                 toolId: binding.toolId,
                 connectorId: view.connectorId,
@@ -148,9 +161,13 @@ export function buildOperationsOf(views: readonly ViewDescriptor[]): OperationDe
                 displayName: `${CAPABILITY_LABELS[capability]}${view.title}`,
                 description: `${view.title} · ${CAPABILITY_LABELS[capability]}`,
                 business: { type: view.viewId, entity: view.title, idParam: 'id' },
-                verb: VERB_OF_CAPABILITY[capability],
+                verb,
                 writeLike,
-                risk: writeLike ? 'high' : 'low',
+                risk: resolveOperationRisk({
+                    verb,
+                    capability,
+                    declared: options.declared?.[binding.toolId],
+                }),
                 defaultDataScope: DEFAULT_SCOPE[capability],
                 upstreamScopeSupport: 'unknown',
             })

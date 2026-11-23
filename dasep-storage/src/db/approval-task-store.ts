@@ -8,7 +8,7 @@
  * ⚠️ 解析容错：JSON 列损坏 / 状态字面量非法 → 该行跳过（读路径不因脏数据整体失败，
  * 写路径在闸门侧已按契约序列化）。
  */
-import type { IAppDb, IApprovalTaskStore, ApprovalTask, ApprovalTaskUpdate, ApprovalTaskStatus, ApprovalTaskInsertResult } from '@dasep-ai/common'
+import type { IAppDb, IApprovalTaskStore, ApprovalTask, ApprovalTaskUpdate, ApprovalTaskStatus, ApprovalTaskInsertResult, ApprovalPendingContentPatch } from '@dasep-ai/common'
 
 /** 原始行（snake_case 列 → 驼峰字段在 toApprovalTask 完成）。 */
 interface RawApprovalTaskRow {
@@ -263,5 +263,41 @@ export function createApprovalTaskStore(db: IAppDb): IApprovalTaskStore {
         return true
     }
 
-    return { insert, listBySession, listPending, listRecent, get, findLive, updateStatus, markConsumed, remove }
+    /**
+     * 同一行的新内容覆盖待审单（只有 `pending` 能改）。
+     *
+     * ⚠️ 这样做的理由：待审单的 `args` 就是批准后自动执行的依据。多次保存若各建一张单，
+     * 批得早晚不同就会用**过期快照**覆盖新内容（用户实报"按第一次落库"）。改成一张单、
+     * 内容始终是最新一次提交，审批人看到的和执行的就是同一份。
+     *
+     * `revision+1` 很关键：审批人手上的旧 revision 立刻失效，避免"批到被覆盖前的快照"。
+     */
+    async function updatePendingContent(taskId: string, content: ApprovalPendingContentPatch): Promise<boolean> {
+        const rows = await db.query<{ status: string }>(
+            `SELECT status FROM dasep_approval_task WHERE task_id=?`,
+            [taskId],
+        )
+        if (rows.length === 0 || rows[0].status !== 'pending') return false
+        await db.exec(
+            `UPDATE dasep_approval_task SET
+                 args_json=COALESCE(?, args_json),
+                 args_summary=COALESCE(?, args_summary),
+                 diff_json=COALESCE(?, diff_json),
+                 idempotency_key=COALESCE(?, idempotency_key),
+                 expires_at=COALESCE(?, expires_at),
+                 revision=revision+1, updated_at=strftime('%s','now')*1000
+             WHERE task_id=? AND status='pending'`,
+            [
+                content.args === undefined ? null : JSON.stringify(content.args),
+                content.argsSummary ?? null,
+                content.diff === undefined ? null : JSON.stringify(content.diff),
+                content.idempotencyKey ?? null,
+                content.expiresAt ?? null,
+                taskId,
+            ],
+        )
+        return true
+    }
+
+    return { insert, listBySession, listPending, listRecent, get, findLive, updateStatus, markConsumed, remove, updatePendingContent }
 }

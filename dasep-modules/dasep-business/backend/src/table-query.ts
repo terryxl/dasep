@@ -36,6 +36,7 @@ import { createAuthorizationAccess, decideToolExecution, evalAssets, type Approv
 // 判定/结构数据一律取**当前业务目录**（真实表 + 已提交契约，启动期注入）——
 // 本地没有业务审批，所以这里不再走审批中枢（`business-approval-data.ts`）。
 import { businessCatalogState, specOfViewId } from './data/business-catalog.ts'
+import { resolveEffectivePolicy } from './business-approval-data.ts'
 import type { BusinessCatalogState } from './data/business-catalog.ts'
 // 真接上游读：执行内核与部署清单一律复用既有单出口那两处（不另造发请求的代码）
 import { listDeployments } from '@dasep-ai/storage'
@@ -796,12 +797,12 @@ export function judgeTableWrite(table: string, op: TableWriteOp): TableWriteDeci
     const data = located.data
     const toolId = toolIdOfCapability(located, op)
     const risk = data.operations.find((o) => o.toolId === toolId)?.risk ?? 'high'
-    // 审批策略：两种部署形态都由装配注入（`index.ts` 的 `policy: APPROVAL_POLICY`）。
-    // 仍然 fail-closed：目录没带策略 ⇒ 不做判定（绝不猜一个默认策略放行）。
-    if (data.policy === undefined) {
+    // 审批策略：**唯一口径**见 `resolveEffectivePolicy`（本地现取 `config/business-approval.json`，
+    // 云端取装配下发）。仍然 fail-closed：拿不到策略绝不放行。
+    const policy = resolveEffectivePolicy(data.policy)
+    if (policy === undefined) {
         throw new TableQueryError('unauthorized', '当前部署没有审批策略（判定数据未装配，写操作已拒绝）。')
     }
-    const policy = data.policy
 
     // 连接器级一票否决：与读路径同口径（`authorizedFor` 只看 operation 条目，
     // 连接器被停用这件事由清单的 `connectorDenied` 表达 —— 两条路径必须一致）。

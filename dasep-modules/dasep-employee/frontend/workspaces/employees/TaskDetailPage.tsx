@@ -83,6 +83,8 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
 }) {
   const [task, setTask] = useState<TeamTaskWire | null>(null)
   const [subTasks, setSubTasks] = useState<TeamTaskWire[]>([])
+  /** 协办子任务的原任务标题（原任务不在全集时 null）。 */
+  const [parentTitle, setParentTitle] = useState<string | null>(null)
   const [teams, setTeams] = useState<TeamDetail[]>([])
   const [employees, setEmployees] = useState<EmployeeDetail[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -121,10 +123,13 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
       setTask(found)
       if (found === null) {
         setSubTasks([])
+        setParentTitle(null)
         setLoadError('任务不存在或已被删除。')
       } else {
         const siblings = flat.filter((t) => t.teamId === found.teamId)
         setSubTasks(groupTasks(siblings).find((g) => g.task.id === found.id)?.children ?? [])
+        const parent = found.parentTaskId !== null ? flat.find((t) => t.id === found.parentTaskId) : undefined
+        setParentTitle(parent?.title ?? null)
         setLoadError(null)
       }
     } catch (err) {
@@ -455,6 +460,18 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                       {task.askedAt !== null ? `（${fmtDateTime(task.askedAt)} 提出` : '（'}
                       {task.askedTo === 'human' ? '，等真人回答）' : '，等 Lead 回答）'}
                     </span>
+                  </>
+                )}
+                {task.delegateKind === 'assist' && (
+                  <>
+                    <span className={styles.detailKey}>协办自</span>
+                    <span>{parentTitle ?? '原任务'}</span>
+                  </>
+                )}
+                {task.delegateKind === 'forward' && task.delegatedFromOwnerId !== null && (
+                  <>
+                    <span className={styles.detailKey}>转派</span>
+                    <span>由 {employeeName(task.delegatedFromOwnerId)} 转交</span>
                   </>
                 )}
                 {task.blockedBy.length > 0 && (

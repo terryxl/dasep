@@ -32,7 +32,12 @@
  *   支持 `systemId` 过滤）。本地写操作现在也会建单。
  */
 import { getApprovalCenter, resolveDeploymentMode, type ModuleRpcMethods } from '@dasep-ai/core'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { matchesApprover, businessApprovalConfigPath, loadBusinessApprovalConfig } from '@dasep-ai/common'
+import { getDefaultLogger, approvalAuditPath, readRecentApprovalAudit } from '@dasep-ai/common'
+import { loadApprovalOverrides, saveApprovalOverrides, approvalOverridesPath, removeApprovalOverrides } from '@dasep-ai/common'
+import { currentApprovalScope, effectiveBusinessPolicy } from './business-approval-data.ts'
+import { refreshBusinessCatalog } from './catalog-refresh.ts'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { TableQueryError, queryTableLive } from './table-query.ts'
 import { aliasOfToolId } from './table-query.ts'
@@ -398,7 +403,7 @@ export function businessChannelMethods(): ModuleRpcMethods {
       return { ok: true as const, id }
     },
 
-    // 删除系统（连带契约关联行 + 凭据 vault 条目；连接器部署清理属 P2，这里不动）
+    // 删除系统（连带契约关联行 + 凭据 vault 条目 + **自定义审批档位文件**）
     'business/systemRemove': async (args) => {
       const a = (args ?? {}) as Record<string, unknown>
       const id = typeof a.id === 'string' ? a.id : ''
@@ -408,7 +413,15 @@ export function businessChannelMethods(): ModuleRpcMethods {
       if (row === null) return { ok: true as const, removed: false }
       deleteForgeCredential(credentialRefOf(row))
       await store.removeSystem(id)
-      return { ok: true as const, removed: true }
+      // ★ 档位文件按 systemId 独立存放：系统删了必须一起删，否则同名系统重建会"复活旧档位"。
+      //   删失败不阻塞删除系统本身（只留 warn），但要把结果回给调用方便于排查。
+      const overridesRemoved = removeApprovalOverrides(id)
+      await refreshBusinessCatalog(store)
+      getDefaultLogger('dasep-business-store').info('业务系统已删除（契约行 / 凭据 / 审批档位一并清理）', {
+        where: 'dasep-business/backend/src/business-rpc.ts#systemRemove',
+        fields: { systemId: id, systemCode: row.system_code, overridesRemoved },
+      })
+      return { ok: true as const, removed: true, overridesRemoved }
     },
 
     // 启停（configured=仅登记 / enabled / disabled）
@@ -523,7 +536,12 @@ export function businessChannelMethods(): ModuleRpcMethods {
       const a = (args ?? {}) as Record<string, unknown>
       const contractId = typeof a.contractId === 'number' ? a.contractId : Number.NaN
       if (!Number.isInteger(contractId)) throw new Error('缺少契约 id')
-      return commitDraftContract(requireStore(), contractId)
+      const store = requireStore()
+      const result = await commitDraftContract(store, contractId)
+      // ★ P2-1：提交契约 = 新表/新能力 ⇒ 立刻重算目录 + operations/assets/policy（revision 同源），
+      //   不必重启；否则页面看得见新表、判定链还停在启动时那份（点了 unknown_table）。
+      const revision = await refreshBusinessCatalog(store)
+      return { ...result, revision }
     },
 
     // 契约详情：manifest（风险分布 / 生成时间）+ 覆盖报告原文（有才有，没有如实说明）
@@ -707,7 +725,9 @@ export function businessChannelMethods(): ModuleRpcMethods {
         ...(explicitBaseUrl !== '' ? { baseUrlOverride: explicitBaseUrl } : {}),
         ...(systemBaseUrl !== '' ? { systemBaseUrl } : {}),
       })
-      return result
+      // 部署后可能出现新的 op 工具（也可能只改凭据/地址）⇒ 重算目录，判定链立即认新工具
+      const revision = await refreshBusinessCatalog(requireStore())
+      return { ...result, revision }
     },
 
     // 本机已部署连接器清单（serverName / systemId / baseUrl / 工具数；前端按 systemId 匹配卡片徽标）
@@ -718,7 +738,10 @@ export function businessChannelMethods(): ModuleRpcMethods {
       const a = (args ?? {}) as Record<string, unknown>
       const serverName = typeof a.serverName === 'string' ? a.serverName : ''
       if (serverName === '') throw new Error('缺少 serverName')
-      return removeLocalConnector(serverName)
+      const result = await removeLocalConnector(serverName)
+      // 工具被摘掉 ⇒ 目录同步收缩（否则判定链里还留着已不存在的工具，点了报 unknown_table）
+      const revision = await refreshBusinessCatalog(requireStore())
+      return { ...result, revision }
     },
 
     // ── P3 全域数映（真实目录）───────────────────────────────────────────────
@@ -906,10 +929,153 @@ export function businessChannelMethods(): ModuleRpcMethods {
       const limit = typeof a.limit === 'number' ? a.limit : 30
       const systemId = typeof a.systemId === 'string' ? a.systemId.trim() : ''
       const all = scope === 'recent' ? await store.listRecent(limit) : await store.listPending()
-      const tickets = all
+      // P1-4：按审核人过滤「待我审批」。旧单没有 `approver` 字段（改动前落的）⇒ 不隐藏；
+      // 有字段但解析为空 / 解析不到我 ⇒ 不给我看（fail-closed，避免替人裁决）。
+      const me = currentApprovalScope()
+      const mine = all.filter((t) => {
+        if (me === undefined) return true
+        if (t.approver === undefined) return true
+        return matchesApprover(t.approver.resolved, me)
+      })
+      const tickets = mine
         .filter((t) => systemId === '' || t.business?.systemId === systemId)
         .map(approvalTicketDto)
       return { mode, available: true as const, tickets }
+    },
+
+    // 当前生效审批策略（**只读**）：给审批页/设置页展示"这套规则从哪来、长什么样"。
+    // 本地用户可以照 `filePath` 直接改磁盘文件（下一次判定即生效），所以这里把路径一起回。
+    'business/approvalPolicy': async () => {
+      const mode = resolveDeploymentMode()
+      const policy = effectiveBusinessPolicy()
+      if (policy === undefined) return { mode, available: false as const }
+      const filePath = businessApprovalConfigPath()
+      const fileExists = existsSync(filePath)
+      // 本地方才读得到 defaults / fallback / 文件 mtime；云端只有下发规则
+      const config = mode === 'saas' ? undefined : loadBusinessApprovalConfig()
+      const source = mode === 'saas' ? 'cloud' : fileExists ? 'config-file' : 'builtin'
+      const rules = policy.rules.map((r) => ({
+        ruleId: r.ruleId,
+        layer: r.match.layer,
+        action: r.action,
+        verb: r.match.verb ?? [],
+        risk: r.match.risk ?? [],
+        assetId: r.match.asset?.id ?? '',
+        action_name: r.match.action ?? '',
+        reason: r.reason,
+        level: r.level,
+        approver: r.approver?.resolve ?? '',
+        timeout: r.approver?.timeout ?? '',
+      }))
+      const defaults =
+        config === undefined
+          ? []
+          : Object.entries(config.defaults).map(([verb, d]) => ({
+              verb,
+              decision: d?.decision ?? 'pass',
+              approver: d?.approver ?? '',
+              risk: d?.risk ?? '',
+            }))
+      return {
+        mode,
+        available: true as const,
+        source,
+        filePath,
+        fileExists,
+        updatedAt: fileExists ? statSync(filePath).mtimeMs : undefined,
+        revision: policy.revision,
+        policyRevision: policy.policyRevision,
+        defaultAction: policy.defaultAction,
+        identity: {
+          userId: policy.userId,
+          userName: policy.userName ?? '',
+          merchantId: policy.merchantId,
+          departmentId: policy.departmentId,
+          roles: policy.roles ?? [],
+        },
+        notify: policy.notify ?? null,
+        fallback: config?.fallback.unlistedWriteLike ?? '',
+        defaults,
+        rules,
+      }
+    },
+
+    // 某业务系统的**自定义档位**（一个系统一个文件）：读回来给「页面功能按钮」用。
+    // `ops` 的键是按钮的能力 id（toolId），值是 `approve | pass | block`；没有的键 = 跟随默认。
+    'business/approvalOverridesGet': async (args) => {
+      const systemId = typeof args.systemId === 'string' ? args.systemId.trim() : ''
+      if (systemId === '') return { error: '缺少 systemId' }
+      const filePath = approvalOverridesPath(systemId)
+      const file = loadApprovalOverrides(systemId)
+      // 关键节点：页面打开时的档位快照（"我设了怎么还审"先看这行）
+      getDefaultLogger('dasep-business-store').info('读取系统审批档位', {
+        where: 'dasep-modules/dasep-business/backend/src/business-rpc.ts#approvalOverridesGet',
+        fields: {
+          systemId,
+          mode: resolveDeploymentMode(),
+          exists: file !== undefined,
+          count: Object.keys(file?.ops ?? {}).length,
+        },
+      })
+      return {
+        mode: resolveDeploymentMode(),
+        systemId,
+        filePath, // 本地用户可以直接照着这个路径手改（改完下一次判定即生效）
+        exists: file !== undefined,
+        updatedAt: file?.updatedAt ?? 0,
+        ops: file?.ops ?? {},
+      }
+    },
+
+    // 设置一个按钮的档位（`effect: null` = 删掉该键，回到跟随默认）。
+    // 写成功后**立刻刷新业务目录**：策略版本（policyRevision 含档位哈希）随之变化，
+    // 注册进审批中枢的声明要用新策略，否则"设了不生效"。
+    'business/approvalOverridesSet': async (args) => {
+      if (resolveDeploymentMode() === 'saas') {
+        return { error: 'SaaS 形态下审批档位以云端下发为准，本地自定义不生效' }
+      }
+      const systemId = typeof args.systemId === 'string' ? args.systemId.trim() : ''
+      const toolId = typeof args.toolId === 'string' ? args.toolId.trim() : ''
+      const effect = args.effect === null || args.effect === undefined ? null : String(args.effect)
+      if (systemId === '') return { error: '缺少 systemId' }
+      if (toolId === '') return { error: '缺少 toolId' }
+      if (effect !== null && !['approve', 'pass', 'block'].includes(effect)) {
+        return { error: `不支持的档位「${effect}」（只接受 approve / pass / block）` }
+      }
+      const current = loadApprovalOverrides(systemId)?.ops ?? {}
+      const next: Record<string, string> = { ...current }
+      if (effect === null) delete next[toolId]
+      else next[toolId] = effect
+      try {
+        saveApprovalOverrides(systemId, next)
+      } catch (err) {
+        getDefaultLogger('dasep-business-approval').error('保存自定义审批档位失败', {
+          where: 'dasep-business/backend/src/business-rpc.ts#approvalOverridesSet',
+          fields: { systemId, toolId, effect, error: String(err) },
+        })
+        return { error: `保存失败：${String(err)}` }
+      }
+      const store = requireStore()
+      const revision = await refreshBusinessCatalog(store)
+      getDefaultLogger('dasep-business-approval').info('自定义审批档位已更新并刷新业务目录', {
+        where: 'dasep-business/backend/src/business-rpc.ts#approvalOverridesSet',
+        fields: { systemId, toolId, effect: effect ?? 'default', count: Object.keys(next).length, revision },
+      })
+      return {
+        ok: true as const,
+        systemId,
+        toolId,
+        override: effect,
+        ops: loadApprovalOverrides(systemId, { refresh: true })?.ops ?? {},
+        revision,
+      }
+    },
+
+    // 拒绝留痕（**只读**）：审批页「最近被拒绝」列表。数据来自
+    // `<数据根>/logs/business-approval-audit.log`（结构化 JSONL，按大小轮转，见 common 的同名模块）。
+    'business/approvalAuditRecent': async (args) => {
+      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : 50
+      return { filePath: approvalAuditPath(), records: readRecentApprovalAudit({ limit }) }
     },
   }
 }

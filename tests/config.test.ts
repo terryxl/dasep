@@ -616,8 +616,7 @@ describe('7c. ensureConfigFiles 落盘 app.json', () => {
         assert.equal(readFileSync(join(root, 'app.json'), 'utf8'), '{{{ broken')
     })
 
-    it('configDir 不存在时自动创建', async () => {
-        const root = join(mkRoot(), 'nested', 'deeper')
+    it('configDir 不存在时自动创建', async () => {        const root = join(mkRoot(), 'nested', 'deeper')
         const store = new JsonConfigStore(root)
         const svc = new FileConfigService(root, new JsonConfigStoreAdapter(store))
         await svc.ensureConfigFiles()
@@ -862,5 +861,65 @@ describe('10. 插件首次写入时自动创建 {pluginId}.json', () => {
         assert.equal(existsSync(join(root, 'plugins')), false)
         await svc.forPlugin('brand-new', JANITOR).set({ log_retention_days: 3 })
         assert.equal(existsSync(p(root, 'brand-new')), true)
+    })
+})
+
+/**
+ * 7d. `ensureConfigFiles` 同时播种 `business-approval.json`（2026-11-23）。
+ *
+ * 为什么必须有：干净装机（没跑过 `dev-all`）上原本**没有这个文件**，
+ * 而「单机版用户可以到目录下自己改这个配置文件」是本功能的核心承诺 ——
+ * 没有文件，用户无处可改，加载器只能一直走内置降级。
+ */
+describe('7d. ensureConfigFiles 播种业务审批策略', () => {
+    it('首次调用生成可解析、可编译的 business-approval.json', async () => {
+        const root = mkRoot()
+        const { service: svc } = service(root)
+        await svc.ensureConfigFiles()
+        const file = join(root, 'business-approval.json')
+        assert.equal(existsSync(file), true, '干净装机应把配置文件落盘（否则用户无法手改）')
+        const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+        assert.equal(raw.version, 1)
+        assert.ok(typeof raw.identity === 'object' && raw.identity !== null, '必须带 identity（编译硬要求）')
+        assert.ok(typeof raw.approvers === 'object' && raw.approvers !== null, '必须带 approvers（编译硬要求）')
+        // 落盘内容与内置默认同源：写类必须仍是「建单」
+        const defaults = raw.defaults as Record<string, { decision: string }>
+        assert.equal(defaults.update?.decision, 'approve')
+        assert.equal(defaults.delete?.decision, 'approve')
+    })
+
+    it('已存在则不覆盖用户手改（策略是安全面，绝不能被系统冲掉）', async () => {
+        const root = mkRoot()
+        const { service: svc } = service(root)
+        mkdirSync(root, { recursive: true })
+        const custom = '{"version":1,"identity":{"merchantId":"local","departmentId":"local","userId":"u","userName":"我"},"approvers":{"self":{"resolve":"user:current","timeout":"24h","onTimeout":"reject"}},"defaults":{"delete":{"decision":"block","approver":"self"}},"rules":[],"fallback":{"unlistedWriteLike":"approve"}}'
+        writeFileSync(join(root, 'business-approval.json'), custom)
+        await svc.ensureConfigFiles()
+        assert.equal(readFileSync(join(root, 'business-approval.json'), 'utf8'), custom, '用户配置被覆盖了')
+    })
+
+    it('第二次调用幂等（内容不变、不重复写）', async () => {
+        const root = mkRoot()
+        const { service: svc } = service(root)
+        await svc.ensureConfigFiles()
+        const first = readFileSync(join(root, 'business-approval.json'), 'utf8')
+        await svc.ensureConfigFiles()
+        assert.equal(readFileSync(join(root, 'business-approval.json'), 'utf8'), first)
+    })
+
+    it('同时播种 permission-matrix.json（首次落盘可解析，已存在不覆盖）', async () => {
+        const root = mkRoot()
+        const { service: svc } = service(root)
+        await svc.ensureConfigFiles()
+        const file = join(root, 'permission-matrix.json')
+        assert.equal(existsSync(file), true, '干净装机上用户改不到沙箱矩阵（没有文件）')
+        const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+        assert.ok(typeof raw.defaultMode === 'string', '默认档位必须落盘')
+        assert.ok(typeof raw.policy === 'object' && raw.policy !== null, '三档决策表必须落盘')
+        // 用户手改过的矩阵绝不能被启动流程冲掉（安全面）
+        const custom = '{"version":9,"defaultMode":"read-only","policy":{}}'
+        writeFileSync(file, custom)
+        await svc.ensureConfigFiles()
+        assert.equal(readFileSync(file, 'utf8'), custom)
     })
 })

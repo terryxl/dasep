@@ -335,25 +335,11 @@ export default function ReflectFormView({
     /**
      * 是否要显示「保存后需提交审核」那句提示。
      *
-     * 本地模式整条审批链路直接放行（`backend/src/approval/dispatch.ts`：非 saas 部署
-     * 一律 `verdict: 'allow'`，不建单也不裁决），所以本地压根不会有审核态——继续挂着那句
-     * 话就是骗人。只有 `saas` 部署才显示。
+     * ★ 2026-11-20：两种部署形态都显示。本地写操作自 2026-11-19 起同样建单
+     * （策略来自 `config/business-approval.json`，审核人是本人），原来"非 saas 不提示"
+     * 的依据（`dispatch.ts` 本地一律 allow）已经不成立 —— 不提示反而误导。
      */
-    const [reviewGated, setReviewGated] = useState(false)
-    useEffect(() => {
-        let alive = true
-        void (async () => {
-            try {
-                const mode = await client.deploymentMode()
-                if (alive) setReviewGated(mode === 'saas')
-            } catch {
-                if (alive) setReviewGated(false)
-            }
-        })()
-        return () => {
-            alive = false
-        }
-    }, [])
+    const reviewGated = true
     /** 取数失败弹 toast：同一表单同一句话 6 秒内只弹一次（切表单 / 数据版本变化会重复触发取数）。 */
     const noteToastRef = useRef<{ key: string; at: number }>({ key: '', at: 0 })
     const notifyFailure = (message: string): void => {
@@ -880,7 +866,7 @@ export default function ReflectFormView({
     const fireHead = (action: UiActionModel) => handleIntent(resolveActionIntent(action, headContext), headContext)
 
     /** 编辑保存按钮下方的常驻高亮提示（`SchemaForm` 已按 `.form-notice` 高亮排版，只给文案）。
-     *  本地模式没有审批，不显示（会按部署形态自动判断）。 */
+     *  本地与云端都提示：写操作都要过我们这道审批（本地是本人审核）。 */
     const reviewNote: ReactNode =
         reviewGated
             ? form?.mode === 'edit'

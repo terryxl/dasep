@@ -18,6 +18,7 @@ import {
     checkTaskCompleteArgs,
     checkTeammateMessageArgs,
     checkTeamChatSayArgs,
+    checkTaskDelegateArgs,
     buildCollabProtocolSection,
 } from '../../dasep-modules/dasep-employee/backend/dist/collab-contract.js'
 import { ensureDigitalEmployeeSchema, createEmployeeStore } from '../../dasep-modules/dasep-employee/backend/dist/db/index.js'
@@ -36,11 +37,10 @@ test('keepCollabTools：从 deny 结果里保住协作工具，其余保留', ()
     }
 })
 
-test('keepCollabTools：无协作工具时原样返回；常量集合覆盖 6 工具', () => {
+test('keepCollabTools：无协作工具时原样返回；常量集合覆盖 8 工具', () => {
     assert.deepEqual(keepCollabTools(['a', 'b']), ['a', 'b'])
-    // 5 → 6：§12/§13 加了 team_pending_approvals / approval_decide（任务板审批代理），
-    // 本断言当时没跟着改（过期断言，2026-10-29 随架构搬迁顺手修正）。
-    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.size, 6)
+    // 7 → 8：2026-11-22 加了员工转派/协办 task_delegate。
+    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.size, 8)
 })
 
 test('checkTaskReportArgs：taskId/note 必填；stage/error 可选；空参给可行动提示', () => {
@@ -67,6 +67,23 @@ test('checkTaskCompleteArgs / checkTeammateMessageArgs / checkTeamChatSayArgs：
     const say = checkTeamChatSayArgs({ content: '同步进展' })
     assert.equal(say.ok, true)
     if (say.ok) assert.equal(say.value.teamName, undefined)
+})
+
+test('checkTaskDelegateArgs：必填校验；mode 缺省 assist；forward/assist 归一；note 长度上限', () => {
+    assert.equal(checkTaskDelegateArgs({}).ok, false)
+    assert.equal(checkTaskDelegateArgs({ taskId: 't1' }).ok, false)
+    const ok = checkTaskDelegateArgs({ taskId: ' t1 ', toName: ' 内容运营 ', note: ' 请补一版配图 ' })
+    assert.equal(ok.ok, true)
+    if (ok.ok) {
+        assert.equal(ok.value.taskId, 't1')
+        assert.equal(ok.value.toName, '内容运营')
+        assert.equal(ok.value.mode, 'assist')
+    }
+    const fwd = checkTaskDelegateArgs({ taskId: 't2', toName: '张三', mode: 'forward' })
+    assert.equal(fwd.ok, true)
+    if (fwd.ok) assert.equal(fwd.value.mode, 'forward')
+    const long = checkTaskDelegateArgs({ taskId: 't3', toName: '李四', note: 'x'.repeat(2001) })
+    assert.equal(long.ok, false)
 })
 
 test('buildCollabProtocolSection：含团队、成员（Lead/真人标注）与三条协作规则', () => {

@@ -28,7 +28,7 @@
  */
 
 import { createDasepToolsController } from '@dasep-ai/core'
-import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch, type DasepCommandService, type DshToolsRequestEnvelope, type DshToolsResponseEnvelope } from '@dasep-ai/common'
+import { DASEP_TOOLS_CHANNEL, businessApprovalPolicy, getDefaultLogger, logCatch, type DasepCommandService, type DshToolsRequestEnvelope, type DshToolsResponseEnvelope, type PermissionScope } from '@dasep-ai/common'
 // ★ 这份契约的真源已随 17:14 那次重构搬到 **dasep-component**（`src/chat-view/services/`），
 //   本文件（Node 侧）跨包相对引过去 —— 保证前后端同一个方法 key 与类型，不再各写一份。
 //   为什么用相对路径而不是包名：`@dasep-ai/component` 未列为 dasep-desktop 的依赖（node_modules
@@ -37,6 +37,27 @@ import { DASEP_TOOLS_CHANNEL, getDefaultLogger, logCatch, type DasepCommandServi
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../../dasep-component/src/chat-view/services/stat-local-file.ts'
 import { stat } from 'node:fs/promises'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
+
+/**
+ * 当前裁决主体（**审核人校验**用）：与闸门同源 —— `config/business-approval.json#identity`
+ * （`businessApprovalPolicy()` 自带 mtime 缓存与内置降级，永不抛）。
+ *
+ * 为什么要在这里给：`approval/ticket-respond` 是跨模块通用通道（右上角任务中心 / 审批中心页
+ * 都走它），若不带主体就无法判断"这张单该不该我批" —— 之前该通道只校验状态 + 乐观锁，
+ * 任何登录用户都能批别人名下的单，与业务模块自身通道口径不一致。
+ */
+function currentApprovalScope(): PermissionScope | undefined {
+  const policy = businessApprovalPolicy()
+  return {
+    merchantId: policy.merchantId,
+    departmentId: policy.departmentId,
+    ...(policy.departmentPath === undefined ? {} : { departmentPath: policy.departmentPath }),
+    userId: policy.userId,
+    ...(policy.userName === undefined ? {} : { userName: policy.userName }),
+    ...(policy.roles === undefined ? {} : { roles: policy.roles }),
+    ...(policy.teamIds === undefined ? {} : { teamIds: policy.teamIds }),
+  }
+}
 
 export const name = 'dasep-tools'
 
@@ -166,7 +187,7 @@ export function apply(ctx: unknown, config: Config = {}): void {
   const dasepConnection = c.connection
   const configDir = config.configDir ?? (typeof process.env.DASEP_CONFIG_DIR === 'string' ? process.env.DASEP_CONFIG_DIR : undefined)
   // 业务审核单 DAO 惰性取用（dasep-approval-store 可能尚未就绪；ticket-list 调用时再取）
-  const tools = createDasepToolsController({ configDir, getApprovalTaskStore })
+  const tools = createDasepToolsController({ configDir, getApprovalTaskStore, getCurrentApprovalScope: currentApprovalScope })
   // 惰性 get：patch 顺序里 dasep-tools 在 dasep-commands-dsh **之前**，apply 此刻命令服务
   // 尚未装配；改为「每次调用时动态取」，保证 `/` 面板拉取时能拿到 video-hub 等命令。
   const self = c as unknown as { get?: (name: string, strict?: boolean) => unknown }

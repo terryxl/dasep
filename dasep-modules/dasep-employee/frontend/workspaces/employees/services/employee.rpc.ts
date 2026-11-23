@@ -495,6 +495,14 @@ export interface TeamTaskWire {
   askedTo: 'lead' | 'human' | null
   createdAt: number
   updatedAt: number
+  /**
+   * 转派 / 协办标记（2026-11-22）：`forward`=被转派 / `assist`=协办子任务 / `null`=普通任务。
+   */
+  delegateKind: 'forward' | 'assist' | null
+  /** 协办子任务指向的原任务 id（仅 assist 有值）。 */
+  parentTaskId: string | null
+  /** 最近一次转派前的负责人（forward 用；UI 标「由 X 转交」）。 */
+  delegatedFromOwnerId: string | null
 }
 
 /** taskPlan 结果（对齐 backend taskPlan 契约，S15）。 */

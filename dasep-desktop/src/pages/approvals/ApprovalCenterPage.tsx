@@ -81,6 +81,8 @@ export default function ApprovalCenterPage() {
   const [rejectTarget, setRejectTarget] = useState<ApprovalTask | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** 按业务系统过滤（'' = 全部）：只影响列表展示，不影响取数。 */
+  const [sysFilter, setSysFilter] = useState("");
 
   /** 待审单：来自 store 的 3s 一拍（只需 pending，够快）。 */
   const pending = useMemo(
@@ -125,6 +127,27 @@ export default function ApprovalCenterPage() {
   const history = useMemo(() => all.filter((t) => t.status !== "pending"), [all]);
 
   const rows = tab === "in" ? pending : tab === "out" ? mine : history;
+
+  /** 过滤下拉的候选：当前三个页签的全集里出现过的系统（同 id 去重，取到名字优先）。 */
+  const systemOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const t of all) {
+      const business = t.business as { systemId?: string; systemName?: string } | undefined;
+      const id = typeof business?.systemId === "string" ? business.systemId : "";
+      if (id === "" || seen.has(id)) continue;
+      seen.set(id, typeof business?.systemName === "string" && business.systemName !== "" ? business.systemName : id);
+    }
+    return [...seen.entries()].map(([id, name]) => ({ id, name }));
+  }, [all]);
+
+  /** 过滤后的行（`rows` 之外再按系统收窄；系统已不在候选里时视为"全部"）。 */
+  const shownRows = useMemo(() => {
+    if (sysFilter === "") return rows;
+    return rows.filter((t) => {
+      const business = t.business as { systemId?: string } | undefined;
+      return typeof business?.systemId === "string" && business.systemId === sysFilter;
+    });
+  }, [rows, sysFilter]);
 
   /** 从列表直接驳回：只打开共享确认弹层，真正执行在 confirmReject。 */
   const quickReject = useCallback((task: ApprovalTask) => {
@@ -327,20 +350,41 @@ export default function ApprovalCenterPage() {
 
         <div className={styles.listMeta}>
           <span>
-            {tab === "in" ? "待你处理" : tab === "out" ? "我提交且仍待审的单据" : "已裁决与已过期"} · 共 {rows.length} 条
+            {tab === "in" ? "待你处理" : tab === "out" ? "我提交且仍待审的单据" : "已裁决与已过期"} · 共 {shownRows.length} 条
+            {sysFilter !== "" && shownRows.length !== rows.length ? `（已筛，全量 ${rows.length} 条）` : ""}
           </span>
-          <span>按发起时间倒序</span>
+          <div className={styles.metaRight}>
+            {systemOptions.length > 1 ? (
+              <select
+                className={styles.sysSelect}
+                value={sysFilter}
+                onChange={(e) => setSysFilter(e.target.value)}
+                aria-label="按业务系统过滤"
+                title="按业务系统过滤（只影响本页展示）"
+              >
+                <option value="">全部系统</option>
+                {systemOptions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <span>按发起时间倒序</span>
+          </div>
         </div>
 
-        {rows.length === 0 ? (
+        {shownRows.length === 0 ? (
           <div className={styles.empty}>
             <span className={styles.emptyIcon}>{ICONS["filecheck"]}</span>
             <div className={styles.emptyTitle}>
-              {tab === "in"
-                ? "没有待审的业务单据"
-                : tab === "out"
-                  ? "没有仍待审的发起单据"
-                  : "还没有已裁决的记录"}
+              {sysFilter !== "" && rows.length > 0
+                ? "该系统当前没有单据"
+                : tab === "in"
+                  ? "没有待审的业务单据"
+                  : tab === "out"
+                    ? "没有仍待审的发起单据"
+                    : "还没有已裁决的记录"}
             </div>
             <div className={styles.emptyHint}>
               在对话里说「删除这一条」、或在业务系统表单页点「删除 / 保存」后，单据会出现在这里；
@@ -348,7 +392,7 @@ export default function ApprovalCenterPage() {
             </div>
           </div>
         ) : (
-          <div className={styles.todoList}>{rows.map(renderRow)}</div>
+          <div className={styles.todoList}>{shownRows.map(renderRow)}</div>
         )}
       </div>
 

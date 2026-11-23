@@ -26,14 +26,19 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import {
+  assetEffectOf,
+  contractRiskOf,
+  decideApproval,
   deriveFromOpenApiDocument,
   getDefaultLogger,
   isQueryPost,
+  loadApprovalOverrides,
   logCatch,
   type AuthorizationEntry,
   type CapabilityKind,
   type ConnectorDescriptor,
   type ResourceSpec,
+  type RiskLevel,
   type ViewBinding,
   type ViewConfig,
   type ViewDescriptor,
@@ -41,6 +46,7 @@ import {
 import { listDeployments } from '@dasep-ai/storage'
 import { execForgeOp } from './call-tool.ts'
 import { attachOpOrigins, attachSpecTitles } from './compile.ts'
+import { currentOverrideEffect, effectiveActionOfTool } from '../business-approval-data.ts'
 import { sanitizeId, toServerName } from './connector.ts'
 import { tryParseJsonLossless } from './lossless-json.ts'
 import { BusinessSystemStore, type BusinessSystemOpenApiRow, pickCurrentCommit } from './schema.ts'
@@ -77,6 +83,13 @@ export interface ReflectCatalogDto {
    * 而不是「按接口字段顺序取前 8 个」。没有 DOM 证据的视图不在这里出现（前端走默认布局）。
    */
   layouts: Record<string, ViewConfig>
+  /**
+   * 每个 toolId 在**契约里声明的**风险等级（`x-risk-level` 归一成 `low|medium|high`）。
+   *
+   * 只收录契约真的写了的（无声明就不出现），给 `buildOperationsOf` 当"事实输入"；
+   * 没声明的 toolId 由它自己回落配置 / 内置兜底。
+   */
+  risks?: Record<string, RiskLevel>
 }
 
 /**
@@ -514,6 +527,8 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
   const assets: AuthorizationEntry[] = []
   const specs: ResourceSpec[] = []
   const layouts: Record<string, ViewConfig> = {}
+  /** toolId → 契约声明的风险（只收契约真写了的；没写了就不出现在这里）。 */
+  const risks: Record<string, RiskLevel> = {}
   const sources = new Map<string, ViewSource>()
   const used = new Set<string>()
   let maxStamp = 0
@@ -601,23 +616,37 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
        *
        * 这里按**资源前缀**把写族挂回列表表单，名字取部署清单（见 `deployedNameOf`）。
        */
-      const writeBindingsOf = (listPath: string): { capability: CapabilityKind; toolId: string }[] => {
+      const writeBindingsOf = (
+        listPath: string,
+      ): { capability: CapabilityKind; toolId: string; path: string; method: string }[] => {
         const prefix = resourcePrefixOf(listPath)
         if (prefix === '') return []
-        const out: { capability: CapabilityKind; toolId: string }[] = []
+        const out: { capability: CapabilityKind; toolId: string; path: string; method: string }[] = []
         for (const other of derived) {
           for (const kind of ['create', 'update', 'delete'] as const) {
-            const target = (other.ops as Record<string, { target?: { path?: string } } | undefined>)[kind]
-              ?.target
+            const target = (
+              other.ops as Record<string, { target?: { path?: string; method?: string } } | undefined>
+            )[kind]?.target
             const path = typeof target?.path === 'string' ? target.path : ''
             if (path === '' || !path.startsWith(prefix)) continue
             if (!WRITE_HINTS[kind].some((h) => tailMatchesWrite(path, prefix, h))) continue
             const name = deployedNameOf(kind, path)
             if (name === '') continue
-            out.push({ capability: kind, toolId: name })
+            out.push({
+              capability: kind,
+              toolId: name,
+              path,
+              method: typeof target?.method === 'string' ? target.method : 'post',
+            })
           }
         }
         return out
+      }
+
+      /** 契约给这个 toolId 声明的风险 → 记进 DTO（契约没写就什么都不做，交给下游回落）。 */
+      const noteRisk = (toolId: string, method: string, path: string): void => {
+        const level = contractRiskOf(doc, method, path)
+        if (level !== undefined) risks[toolId] = level
       }
 
       for (const rs of derived) {
@@ -637,15 +666,17 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
         )
         const writes = writeBindingsOf(listPath)
         const readBindings: ViewBinding[] = caps.map((capability) => {
-          const path = String(
-            (rs.ops as Record<string, { target?: { path?: string } } | undefined>)[capability]?.target
-              ?.path ?? '',
-          )
+          const target = (
+            rs.ops as Record<string, { target?: { path?: string; method?: string } } | undefined>
+          )[capability]?.target
+          const path = typeof target?.path === 'string' ? target.path : ''
           const deployedName = deployedNameOf(capability, path)
+          const toolId = deployedName !== '' ? deployedName : `${sanitizeId(rs.id)}_${capability}`
+          noteRisk(toolId, typeof target?.method === 'string' ? target.method : 'get', path)
           return {
             capability,
             // 有部署就取真实工具名（同一表单的四种能力可能来自四个不同路径族）
-            toolId: deployedName !== '' ? deployedName : `${sanitizeId(rs.id)}_${capability}`,
+            toolId,
             target: 'tool',
           }
         })
@@ -653,6 +684,7 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
         for (const w of writes) {
           // 同一能力只留一条（合并派生后可能重复命中）
           if (bindings.some((b) => b.capability === w.capability)) continue
+          noteRisk(w.toolId, w.method, w.path)
           bindings.push({ capability: w.capability, toolId: w.toolId, target: 'tool' })
         }
         const allCaps = CAPS.filter((kind) => bindings.some((b) => b.capability === kind))
@@ -670,14 +702,18 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
 
         // 本地模式：登记即授权（不写 deny / dataScope；要收窄留给后续「本地权限」）
         for (const binding of bindings) {
+          // P1-3：`config/business-approval.json#authorization` 可按系统 / 能力 / 工具名收窄。
+          // 默认仍是 allow（= 现状）；deny 会落到 `effect:'deny'`，执行判定 fail-closed（连审批单都不建）。
+          const effect = assetEffectOf({ systemId: row.id, toolId: binding.toolId, capability: binding.capability })
           assets.push({
             assetId: binding.toolId,
             kind: 'operation',
             name: `${rs.title} · ${CAP_LABEL[binding.capability]}`,
-            effect: 'allow',
+            effect,
             subject: { kind: 'merchant', id: 'local' },
             origin: 'local-import',
             installState: 'installed',
+            ...(effect === 'deny' ? { highRisk: true } : {}),
           })
         }
 
@@ -710,6 +746,7 @@ async function collect(store: BusinessSystemStore): Promise<Collected> {
       assets,
       specs,
       layouts,
+      ...(Object.keys(risks).length === 0 ? {} : { risks }),
     },
     sources,
   }
@@ -833,6 +870,17 @@ export interface ReflectActionOp {
   riskLevel: string
   /** 该按钮被用户在「显示设置」里关掉了吗（关掉的仍然返回，供设置页翻回来） */
   hidden: boolean
+  /**
+   * 这个按钮对应的**能力 id**（`<systemId>.<resource>.<kind>`）。
+   *
+   * 设置页把"必须审核 / 不审核 / 直接拒绝"存到自定义档位时，键就用它 —— 这是按钮的稳定身份，
+   * 与 method/path 无关（改接口路径不会让档位失效）。取不到（工具没生成）时为空串。
+   */
+  toolId: string
+  /** 当前生效的自定义档位；`null` = 跟随全局默认（该文件里没这个键）。 */
+  override: 'approve' | 'pass' | 'block' | null
+  /** 当前**实际生效**的判定动作（自定义优先，其次全局默认），用于 UI 上"现在是什么状态"。 */
+  effective: 'approve' | 'pass' | 'block' | 'redact' | 'limit' | 'unknown'
 }
 
 /** 一次写调用的结果：直接拿后端真实 HTTP 状态与响应体（前端只做提示，不编结果）。 */
@@ -942,8 +990,29 @@ export async function readReflectActions(
     const op = found.find((w) => w.kind === kind)
     if (op === undefined) continue
     const meta = contractOpMeta(doc, op.path, op.method)
-    list.push({ kind, method: op.method, path: op.path, label: meta.label, riskLevel: meta.riskLevel, hidden: hiddenList.includes(kind) })
+    // 按钮的稳定身份 = 已部署连接器里这个 kind 对应的能力 id（`<systemId>.<resource>.<kind>`）
+    const toolId = dep.ops.find((d) => d.op.kind === kind)?.capabilityId ?? ''
+    list.push({
+      kind,
+      method: op.method,
+      path: op.path,
+      label: meta.label,
+      riskLevel: meta.riskLevel,
+      hidden: hiddenList.includes(kind),
+      toolId,
+      override: currentOverrideEffect(toolId),
+      effective: effectiveActionOfTool(toolId),
+    })
   }
+  // 关键节点：这次读到的按钮清单（档位/生效动作，出问题时先看这一行）
+  getDefaultLogger('dasep-business-store').info('已读取页面功能按钮的审批档位与生效动作', {
+    where: 'dasep-modules/dasep-business/backend/src/openapi-forge/reflect-catalog.ts#readReflectActions',
+    fields: {
+      viewId,
+      systemId: src.systemId,
+      ops: list.map((o) => `${o.kind}:${o.toolId}:${o.override ?? '-'}->${o.effective}`).join(','),
+    },
+  })
   return { deployed: true, viewId, ops: list }
 }
 

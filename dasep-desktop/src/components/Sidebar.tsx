@@ -48,15 +48,14 @@ export default function Sidebar({
           />
         </div>
         {/* 置顶任务（2026-10-16 顶掉原「业务审批」卡片：审批待办走顶栏 + 首页审批中心，
-            侧栏不再重复一份；置顶任务从「工作空间」卡片里挪到这里，见 AiSidebarPinned）。 */}
-        <div className={shell.navCard}>
-          <AiSidebarPinned
-            onOpenChat={onOpenChat}
-            onOpenHome={onOpenHome}
-            currentSessionId={currentSessionId}
-            onOpenNewSession={onOpenNewSession}
-          />
-        </div>
+            侧栏不再重复一份；置顶任务从「工作空间」卡片里挪到这里，见 AiSidebarPinned）。
+            显示与否由组件自己按「有没有置顶对话」决定（无置顶则整卡不渲染，含 navCard 包裹）。 */}
+        <AiSidebarPinned
+          onOpenChat={onOpenChat}
+          onOpenHome={onOpenHome}
+          currentSessionId={currentSessionId}
+          onOpenNewSession={onOpenNewSession}
+        />
         {/* 任务中心 2026-10-15 从侧栏摘掉：入口统一到顶栏那颗按钮（弹层见
             components/TaskCenterPopover.tsx）—— 侧栏不再有第二份折叠卡片。 */}
         <div className={`${shell.navCard} ${shell.grow}`}>

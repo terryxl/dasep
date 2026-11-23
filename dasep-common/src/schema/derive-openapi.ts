@@ -558,15 +558,28 @@ function compileFamily(
         }
         const fromParams = paramFields(chosen)
         if (fromParams.length === 0) {
-            warnings.push({ code: 'empty-schema', message: `路径族「${family}」既没有响应字段也没有参数，已跳过`, at: family })
-            return null
+            // ★ 2026-11-23：**裸写类族一个都不能丢**。
+            //   典型形态：`POST /api/archive/company/removeBare` —— 没有响应 schema、
+            //   没有路径参数、没有 query 参数、没有请求体。以前这里直接 return null，
+            //   结果「录到了删除接口，部署清单里 0 个 delete」，用户在页面上根本点不到删除。
+            //   宁可给一个只有一个主键列的最小资源，也不要把能力丢掉：
+            //   - 字段：合成 `id`（`DEFAULT_ID_FIELD`）作标识列，表单/表格至少有一列可渲染；
+            //   - 调用参数：由 `compileOps` 补一个可选 `id`（否则工具调不了，见那里的注释）；
+            //   - 照旧打 `empty-schema` 警告，让"这是猜出来的最小契约"在覆盖率报告里看得见。
+            fields = [{ name: DEFAULT_ID_FIELD, label: 'ID', type: 'string' }]
+            warnings.push({
+                code: 'empty-schema',
+                message: `路径族「${family}」没有任何可推导字段（也无接口参数），已按最小标识字段生成，避免丢失写能力`,
+                at: family,
+            })
+        } else {
+            fields = fromParams
+            warnings.push({
+                code: 'empty-schema',
+                message: `路径族「${family}」没推导出响应字段，已按接口参数生成最小字段集（${fromParams.map((f) => f.name).join(', ')}）`,
+                at: family,
+            })
         }
-        fields = fromParams
-        warnings.push({
-            code: 'empty-schema',
-            message: `路径族「${family}」没推导出响应字段，已按接口参数生成最小字段集（${fromParams.map((f) => f.name).join(', ')}）`,
-            at: family,
-        })
     }
 
     // ── 主键：item 路径参数名优先

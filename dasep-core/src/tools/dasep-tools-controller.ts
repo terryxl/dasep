@@ -6,7 +6,7 @@
  * webserver 的 `/api/dasep/*`；同一控制器未来也可被 Tauri IPC 等其它宿主复用。
  * 新增功能：本文件加一个方法实现即可（契约先在 common/types/dsh-tools.types.ts 声明）。
  */
-import { type ApprovalAskView, type ApprovalPendingArgs, type ApprovalRespondArgs, type ApprovalRespondResult, type ApprovalTicketListArgs, type ApprovalTicketListResult, type ApprovalTicketRecentArgs, type ApprovalTicketRespondArgs, type ApprovalTicketRespondResult, type DasepLogEntry, type DasepLogWriteArgs, type DasepLogWriteResult, type GetLogLevelResult, type IApprovalTaskStore, type ILogger, type OpenFileAtLineArgs, type OpenFileAtLineResult, type ReadAttachmentArgs, type ReadAttachmentResult, type ReadLocalFileArgs, type ReadLocalFileResult, type RevealPathArgs, type RevealPathResult, type UploadDayLogsArgs, type UploadDayLogsResult, DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, normalizeLogConfig, respondApproval, setSandboxMode } from '@dasep-ai/common'
+import { type ApprovalAskView, type ApprovalPendingArgs, type ApprovalRespondArgs, type ApprovalRespondResult, type ApprovalTask, type ApprovalTicketListArgs, type ApprovalTicketListResult, type ApprovalTicketRecentArgs, type ApprovalTicketRespondArgs, type ApprovalTicketRespondResult, type DasepLogEntry, type DasepLogWriteArgs, type DasepLogWriteResult, type GetLogLevelResult, type IApprovalTaskStore, type ILogger, type OpenFileAtLineArgs, type OpenFileAtLineResult, type PermissionScope, type ReadAttachmentArgs, type ReadAttachmentResult, type ReadLocalFileArgs, type ReadLocalFileResult, type RevealPathArgs, type RevealPathResult, type UploadDayLogsArgs, type UploadDayLogsResult, DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, matchesApprover, normalizeLogConfig, respondApproval, setSandboxMode } from '@dasep-ai/common'
 import {
     listPendingUserQuestions, respondUserQuestion,
     type UserQuestionAskView, type UserQuestionPendingArgs,
@@ -31,6 +31,17 @@ export interface DasepToolsControllerOptions {
      * 未提供 = approval/ticket-list 报「未初始化」（不挂死其它方法）。
      */
     getApprovalTaskStore?: () => IApprovalTaskStore | null
+    /**
+     * 当前裁决主体的权限范围（**惰性**取用，未提供 / 返回 `undefined` = 不校验审核人）。
+     *
+     * 用途：`approval/ticket-respond` 是**跨模块**通用通道（任务中心 / 审批中心页都走它），
+     * 若不校验审核人，任何登录用户都能批别人名下的单 —— 与业务模块自身通道
+     *（`dasep.business.approval` 带「审核人不是你」校验）口径不一致。
+     *
+     * 校验口径刻意保守：**只有单据带 `approver.resolved` 时才校验**；旧单 / 非业务模块的单
+     * 没有该字段 ⇒ 照旧放行（与模块侧"旧单不隐藏"同口径）。
+     */
+    getCurrentApprovalScope?: () => PermissionScope | undefined
 }
 
 export interface DasepToolsController {
@@ -61,6 +72,23 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
     // 日志统一走 ILogger（注入优先，缺省回落进程级默认 logger）；不带裸 console。
     const { configDir } = opts
     const logger = opts.logger ?? getDefaultLogger('dasep-tools')
+
+    /**
+     * 「这张单该不该出现在**待我审批**里」——与裁决侧完全同一口径（`matchesApprover`）。
+     *
+     * 只看单据自带的 `approver.resolved`：没有该字段（旧单 / 非业务模块单）⇒ 可见；
+     * 未注入主体 / 主体取不到 ⇒ 可见（宁可多显示，不隐藏数据；裁决侧另有硬校验兜底）。
+     *
+     * ⚠️ 只用于 `ticket-list`（待审汇总）。`ticket-recent` 是**审计视角**（我发起的 /
+     * 审批历史），过滤掉"别人批的我的单"会让历史缺页，故不过滤。
+     */
+    const visibleToMe = (task: ApprovalTask): boolean => {
+        const resolved = task.approver?.resolved ?? []
+        if (resolved.length === 0) return true
+        const scope = opts.getCurrentApprovalScope?.()
+        if (scope === undefined) return true
+        return matchesApprover(resolved, scope)
+    }
 
     /**
      * 取「某 scope」的 logger。
@@ -220,8 +248,12 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
                 throw new Error('[dasep-tools] 审批单存储未初始化（dasep-approval-store 未就绪）')
               }
               const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
-              const tickets = sessionId === undefined ? await store.listPending() : await store.listBySession(sessionId)
-              logger.debug(`[dasep-tools] approval/ticket-list 返回 ${tickets.length} 条（session=${sessionId ?? '*'})`)
+              // 全局待审汇总（任务中心 / 审批中心「待我审批」）：按审核人过滤 —— 否则会看到
+              // 一堆不属于自己的单（点了也会被 respond 拒），像是"按钮没反应"。
+              // 指定 sessionId 时是"这个会话里的单"，不做过滤（会话内本就都是自己发起的）。
+              const raw = sessionId === undefined ? await store.listPending() : await store.listBySession(sessionId)
+              const tickets = sessionId === undefined ? raw.filter(visibleToMe) : raw
+              logger.debug(`[dasep-tools] approval/ticket-list 返回 ${tickets.length} 条（session=${sessionId ?? '*'}，原始 ${raw.length} 条）`)
               return { tickets }
             },
             /**
@@ -269,8 +301,25 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               if (task.status !== 'pending') {
                 return { ok: false, status: task.status, error: `该单已是「${task.status}」状态，无需再次处理` }
               }
+              // ★ 审核人校验（跨模块统一口径）：只有单据带 approver 时才拦；
+              //   未注入主体 / 主体取不到 ⇒ 不拦（避免旧环境与无身份场景把通道锁死）。
+              const scope = opts.getCurrentApprovalScope?.()
+              const resolved = task.approver?.resolved ?? []
+              if (resolved.length > 0 && scope !== undefined && !matchesApprover(resolved, scope)) {
+                  logger.warn('裁决被拒：当前主体不是该单审核人', {
+                    where: 'dasep-core/src/tools/dasep-tools-controller.ts#approvalTicketRespond',
+                    fields: { ticketCode: task.ticketCode, approver: resolved, userId: scope.userId ?? '' },
+                  })
+                  return { ok: false, status: task.status, error: '这张单的审核人不是你，不能裁决' }
+              }
               const status = args.approve === true ? 'approved' : 'rejected'
-              const by = typeof args.by === 'string' && args.by !== '' ? args.by : 'local'
+              // 裁决人落库：显式传入优先；其次当前主体（审计要能看出"谁批的"）；最后兜底 `local`
+              const by =
+                typeof args.by === 'string' && args.by !== ''
+                  ? args.by
+                  : scope?.userId !== undefined && scope.userId !== ''
+                    ? scope.userId
+                    : 'local'
               const decision = {
                 by,
                 at: new Date().toISOString(),

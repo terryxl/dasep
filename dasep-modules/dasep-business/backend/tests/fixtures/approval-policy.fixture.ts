@@ -1,17 +1,16 @@
 /**
- * 审批策略（`ApprovalPolicyDto`）+ 策略版本戳 —— 业务审批判定真源。
+ * **测试夹具**：一份「L1 / L2 / L3 / L4 四层都命中」的策略样本，用来单测判定引擎
+ * （`decideApproval` / `matchApprovalRule` / 建单 / 闸门 mechanics）。
  *
- * ★ 本文件落位 `dasep-business/data/`（mock 真源，接云端后整目录删除）；桌面副本由桌面侧删除。
- * 与同目录 `business-catalog.ts`（判定真源）同源同版：`revision` 必须与
- * `BUSINESS_ASSETS_REVISION` 一致（改动两侧同步）。
+ * ## 为什么不在 `src/` 里
  *
- * 形状**严格按 `dasep-common` 的 `permission-approval/` 契约**写（§6.4 / §6.6）：
- * - `rules` 云端已按 §3.14(b)「更严者胜」收敛过，客户端**只做短路匹配**
- *   （自上而下、命中即停）——本文件就是判定器的输入，不做层级裁决；
- * - `ApprovalMatch` 一层一个字段组（L1 资产 → L2 动作 → L3 参数 → L4 风险默认），
- *   字段组为空视作「任意」；
- * - `defaultAction` **不含 `approve`**（默认不该「全都要批」），安全由 L4 平台默认
- *   （写类 / 高危导出 ⇒ `approve`）兜底，绝不「全 pass」。
+ * 生产策略只有一个真源：`config/business-approval.json`（经
+ * `dasep-common#businessApprovalPolicy()` 编译成 `ApprovalPolicyDto`）。
+ * 本文件里 `kingdee-prod` / `finance-voucher-skill` / `陈伟` 这些是**演示数据**，
+ * 只服务"引擎能不能正确处理 block / L2 / L3 / 技能 / 提示词包"这类结构性问题，
+ * **不得**再进生产路径（否则就是第二份策略真源）。
+ *
+ * 口径：`docs/dasep/business-approval-config.zh.md` §一（S1）。
  *
  * ## 规则设计口径（对齐 §6.7.2 判定样例 + 现有目录）
  *
@@ -33,7 +32,7 @@
  */
 
 import type { ApprovalPolicyDto, ApprovalRule, ApproverSpec, RevisionStamp } from '@dasep-ai/common'
-import { BUSINESS_ASSETS_REVISION as ASSETS_REVISION } from './business-catalog.ts'
+import { BUSINESS_ASSETS_REVISION as ASSETS_REVISION } from '../../src/data/business-catalog.ts'
 
 /** 审批策略版本戳：`revision` 与授权清单**同源**（§6.1，改了「要不要批」只动 `policyRevision`）。 */
 export const POLICY_REVISION = {

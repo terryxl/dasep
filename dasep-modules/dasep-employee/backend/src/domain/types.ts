@@ -631,6 +631,17 @@ export interface TeamTask {
     originKind: 'chat' | 'team' | 'task' | null
     /** 来源会话键（与 originKind 配对；originKind 为 null 时本字段也为 null）。 */
     originKey: string | null
+    /**
+     * 转派 / 协办标记（2026-11-22）：
+     * - `'forward'`：任务被员工 `task_delegate` 转派给同事（负责人换人，任务 id 不变）；
+     * - `'assist'`：为别人的任务新建的协办子任务；
+     * - `null`：普通任务。
+     */
+    delegateKind: 'forward' | 'assist' | null
+    /** 协办子任务指向的原任务 id（仅 assist 有值；forward 不挂）。 */
+    parentTaskId: string | null
+    /** 最近一次转派前的负责人（forward 用；UI 标「由 X 转交」）。 */
+    delegatedFromOwnerId: string | null
     createdAt: number
     updatedAt: number
     /**
@@ -688,6 +699,12 @@ export interface TeamTaskInput {
      */
     originKind?: 'chat' | 'team' | 'task'
     originKey?: string
+    /** 转派/协办标记（2026-11-22）：assist 子任务 / forward 转派任务。 */
+    delegateKind?: 'forward' | 'assist'
+    /** 协办子任务指向的原任务 id（assist 用）。 */
+    parentTaskId?: string
+    /** 转派前的负责人（forward 用，记录「由谁转交」）。 */
+    delegatedFromOwnerId?: string
 }
 
 /** 更新补丁（CAS：只覆盖显式给的字段；不更新 status/owner——状态迁移走 claim/release/complete） */
@@ -704,6 +721,10 @@ export interface TeamTaskPatch {
      * 两个人会同时动同一个工作目录。
      */
     ownerId?: string
+    /** 转派前的负责人（2026-11-22，`task_delegate` forward 换派时写；UI 标「由 X 转交」）。 */
+    delegatedFromOwnerId?: string
+    /** 转派标记（2026-11-22，forward 换派时把任务标成 `'forward'`）。 */
+    delegateKind?: 'forward'
 }
 
 /** 进度/失败补丁（S16 taskProgress：CAS 保护，status 不变；只写 checkpoint/失败归因） */

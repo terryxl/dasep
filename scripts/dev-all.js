@@ -653,6 +653,8 @@ const RUNTIME_CONFIG_DIR = join(homedir(), '.dasep', 'config')
  *   - `config/app.json` —— 平台全局只读配置（saas.baseUrl 等）
  *   - `config/permission-matrix.json` —— 三档权限能力边界矩阵（平台策略，非插件私有；
  *     消费方是 DSH 进程内的 dasep-skill-guard 与 dasep-prompt，故不挂在任何插件 cordis.yml 下）
+ *   - `config/business-approval.json` —— 业务动作审批策略的本地默认值（编译成与云端同形的
+ *     ApprovalPolicyDto；消费方 = backend 判定链与 DSH 闸门，用户可手改运行期副本）
  *   - `config/tool-intent.json` —— 副作用门词表（dasep-tool-intent-guard 读运行期目录；
  *     用户可改运行期副本，改代码缺省时经本播种合并补入新键）
  *   - `config/plugins/*.json` —— 插件稀疏覆盖（运行时 writePluginOverride 写入此处）
@@ -730,6 +732,10 @@ function ensureRuntimeConfig() {
 
   // permission-matrix.json：三档权限能力边界矩阵（平台策略）
   seed('permission-matrix.json')
+
+  // business-approval.json：业务动作审批策略的本地默认值（跟 permission-matrix 一样用**合并播种**：
+  // 升级补进新 verb / 新键，用户改过的 decision / approver / rules 一律保留 —— 策略丢键等于放宽，不能纯播种）。
+  seed('business-approval.json')
 
   // tool-intent.json：副作用门词表（写类工具意图拦截，dasep-tool-intent-guard 读运行期副本）。
   // 纯播种：已存在绝不覆盖（用户改词表 = 改这份运行期副本，仓库模板只是首次安装的默认值）。

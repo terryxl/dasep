@@ -30,9 +30,10 @@ test('case1 判定：科目余额表 update → approve（命中 r5 高风险写
     const d = judgeTableWrite(BAL, 'update')
     assert.equal(d.verdict.action, 'approve')
     assert.equal(d.toolId, 'yonyou-prod.subject-balance.update')
-    assert.equal(d.verdict.matchedRule?.ruleId, 'r5-high-risk-write-approve')
-    // 审核人来自规则（财务经理），建单才能解析出 resolved
-    assert.equal(d.verdict.rule?.approver?.resolve, 'role:finance-manager')
+    // 策略来自 `config/business-approval.json`（编译后 L4 默认规则按 verb 命名）
+    assert.equal(d.verdict.matchedRule?.ruleId, 'local-default-update')
+    // 审核人来自规则（本地「自己审自己」= user:current），建单才能解析出 resolved
+    assert.equal(d.verdict.rule?.approver?.resolve, 'user:current')
     assert.equal(d.risk, 'high')
 })
 

@@ -16,8 +16,9 @@
  * - `ticket/expire` ：惰性过期扫描 → 对 expired 单据 publishResult(expired)。
  */
 
-import { runApprovedEffect, type IApprovalTaskStore } from '@dasep-ai/common'
+import { matchesApprover, runApprovedEffect, type ApprovalTask, type IApprovalTaskStore } from '@dasep-ai/common'
 import { getApprovalCenter, getModuleApprovalRegistry, type ModuleRpcMethods } from '@dasep-ai/core'
+import { currentApprovalScope } from '../business-approval-data.ts'
 import { executeLocal } from '../approval-runner.ts'
 
 /** 模块审核 channel 名（前端 `createDshRpc().call('dasep.business.approval/ticket/…')`）。 */
@@ -33,6 +34,16 @@ function requireStore(): IApprovalTaskStore {
         throw new Error('[approval_unavailable] 审批存储未就绪（审批中枢未装配），本次操作已拒绝（fail-closed）。')
     }
     return store
+}
+
+/**
+ * 「待我审批」过滤：旧单没有 `approver` 字段 ⇒ 不隐藏（兼容）；
+ * 有字段但解析不到当前主体 ⇒ 不给我看（fail-closed，避免替人裁决）。
+ */
+function filterMine(tickets: readonly ApprovalTask[]): readonly ApprovalTask[] {
+    const me = currentApprovalScope()
+    if (me === undefined) return tickets
+    return tickets.filter((t) => t.approver === undefined || matchesApprover(t.approver.resolved, me))
 }
 
 /** 终态结果下行推回 Host（无注册监听器时 no-op）。 */
@@ -52,7 +63,7 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
     return {
         // 用户裁决：同意 / 驳回；同意 → effect-runner 自动执行；终态 → publishResult
         'ticket/respond': async (args) => {
-            const a = args as Record<string, unknown>
+            const a = (args ?? {}) as Record<string, unknown>
             const taskId = String(a.taskId ?? '').trim()
             const approve = a.approve === true
             if (taskId === '') return { ok: false, error: '缺少 taskId' }
@@ -61,6 +72,12 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
             if (task === undefined) return { ok: false, error: '审核单不存在（可能已被清理）' }
             if (task.status !== 'pending') {
                 return { ok: false, status: task.status, error: `该单已是「${task.status}」状态，无需再次处理` }
+            }
+            // P1-4：只能裁决「自己是审核人」的单。旧单没有 approver 字段 ⇒ 放行（兼容）；
+            // 有字段但解析为空 / 解析不到我 ⇒ 拒绝（否则等于替人越权）。
+            const me = currentApprovalScope()
+            if (me !== undefined && task.approver !== undefined && !matchesApprover(task.approver.resolved, me)) {
+                return { ok: false, error: '这张单的审核人不是你，不能裁决' }
             }
             const by = typeof a.by === 'string' && a.by !== '' ? a.by : 'local'
             const comment = typeof a.comment === 'string' ? a.comment : undefined
@@ -94,7 +111,7 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
 
         // 撤回一张 pending 单（发起人取消）
         'ticket/revoke': async (args) => {
-            const a = args as Record<string, unknown>
+            const a = (args ?? {}) as Record<string, unknown>
             const taskId = String(a.taskId ?? '').trim()
             if (taskId === '') return { ok: false, error: '缺少 taskId' }
             const store = requireStore()
@@ -121,7 +138,7 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
 
         // 彻底删除一张审核单记录（只删单，不碰业务数据；已执行的动作不会回退）
         'ticket/delete': async (args) => {
-            const a = args as Record<string, unknown>
+            const a = (args ?? {}) as Record<string, unknown>
             const taskId = String(a.taskId ?? '').trim()
             if (taskId === '') return { ok: false, error: '缺少 taskId' }
             const store = requireStore()
@@ -132,16 +149,16 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
 
         // 查询单据（会话维度 / 全部 pending）
         'ticket/query': async (args) => {
-            const a = args as Record<string, unknown>
+            const a = (args ?? {}) as Record<string, unknown>
             const store = requireStore()
             const sessionId = String(a.sessionId ?? '').trim()
-            const tickets = sessionId === '' ? await store.listPending() : await store.listBySession(sessionId)
+            const tickets = sessionId === '' ? filterMine(await store.listPending()) : await store.listBySession(sessionId)
             return { tickets }
         },
 
         // 手动触发超时扫描（读时惰性置过期；对 expired 单据 publishResult）
         'ticket/expire': async (args) => {
-            const a = args as Record<string, unknown>
+            const a = (args ?? {}) as Record<string, unknown>
             const store = requireStore()
             const sessionId = String(a.sessionId ?? '').trim()
             const tickets = sessionId === '' ? await store.listPending() : await store.listBySession(sessionId)
@@ -153,3 +170,4 @@ export function businessApprovalChannelMethods(): ModuleRpcMethods {
         },
     }
 }
+

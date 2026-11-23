@@ -68,15 +68,14 @@ export default function Drawer({
                 moduleNav={moduleNav}
               />
             </div>
-            {/* 置顶任务（原「业务审批」卡片位置；与桌面侧栏同一份组件与数据）。 */}
-            <div className={shell.navCard}>
-              <AiSidebarPinned
-                onOpenChat={onOpenChat}
-                onOpenHome={onOpenHome}
-                currentSessionId={currentSessionId}
-                onOpenNewSession={onOpenNewSession}
-              />
-            </div>
+            {/* 置顶任务（原「业务审批」卡片位置；与桌面侧栏同一份组件与数据）。
+                显示与否由组件按「有没有置顶对话」自行决定，与桌面侧栏口径一致。 */}
+            <AiSidebarPinned
+              onOpenChat={onOpenChat}
+              onOpenHome={onOpenHome}
+              currentSessionId={currentSessionId}
+              onOpenNewSession={onOpenNewSession}
+            />
             <div className={`${shell.navCard} ${shell.grow}`}>
               <AiSidebarWorkspaces
                 onOpenChat={onOpenChat}

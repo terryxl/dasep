@@ -33,6 +33,25 @@ export interface ApprovalTaskUpdate {
     decisionSource?: string
 }
 
+/** 待审单「内容覆盖」补丁（同一行的新提交，覆盖旧快照）。 */
+export interface ApprovalPendingContentPatch {
+    /** 批准后自动执行的完整入参（必须可逐字还原）。 */
+    args?: unknown
+    argsSummary?: string
+    diff?: { before: string; after: string }
+    /**
+     * 新的幂等键。
+     *
+     * ⚠️ **业务写类覆盖场景下不要传**（2026-11-23 实报 `UNIQUE constraint failed`）：
+     * `idempotency_key` 上是**单列唯一索引**，而本次算出的"原始键"往往已被同一行的历史单
+     * 占着（建单路径靠 `#g<代次>` 后缀绕开）。覆盖只需换内容 —— 单据状态（`consumedAt`）
+     * 已经承担了防重放，键不必跟着内容变。保留此字段仅供确知键空闲的调用方使用。
+     */
+    idempotencyKey?: string
+    /** 刷新到期时刻（按新提交重新计时）。 */
+    expiresAt?: string
+}
+
 /** 业务审核单 DAO（实现：dasep-storage/src/db/approval-task-store.ts）。 */
 export interface IApprovalTaskStore {
     /**
@@ -73,6 +92,17 @@ export interface IApprovalTaskStore {
 
     /** 一次性消费标记（防重放；已消费则返回 false）。 */
     markConsumed(taskId: string): Promise<boolean>
+
+    /**
+     * **同一行的新内容覆盖待审单**（用户口径：同表 + 同 id + 同操作只留一张单，最新的内容赢）。
+     *
+     * - 只有 `status='pending'` 时生效；已裁决 / 已过期 ⇒ `false`（调用方另走建单）；
+     * - 覆盖后 `revision+1`（乐观锁让并发裁决失败，不会批到被覆盖后的旧快照）；
+     * - 「审批人看到的内容」与「执行时用的入参」是同一份（都来自 `args`）。
+     *
+     * 可选方法：早期实现（内存桩 / 旧 DAO）没有它，调用方需判空后回落到"另建一张单"。
+     */
+    updatePendingContent?(taskId: string, content: ApprovalPendingContentPatch): Promise<boolean>
 
     /**
      * 彻底删除一张审核单记录（审批中心「删除单据」入口）。

@@ -31,6 +31,11 @@ export const EMPLOYEE_COLLAB_TOOL_IDS = [
     'teammate_message',
     'team_chat_say',
     /**
+     * 员工转派 / 协办（2026-11-22）：把本人名下任务转给同事，或请同事协办一条子任务。
+     * 与 Lead 的 task_assign 区别：只能动自己名下的任务，不能给别人派新活。
+     */
+    'task_delegate',
+    /**
      * 读团队聊天室（2026-10-29 补）：此前员工只有 `team_chat_say`（写），没有读——
      * 群消息对员工只是单向投喂口，被 @ 的人看不到前文、也不知道 Lead/同事已经说过什么。
      * 与 `task_list_mine` 同款「只读、只看自己团队」，不引入越权面。
@@ -263,6 +268,33 @@ export function checkTeammateMessageArgs(args: Record<string, unknown>): CollabC
         return { ok: false, error: '消息过长（>2000 字），请精简后重发。' }
     }
     return { ok: true, value: { toName: toName.value, content: content.value } }
+}
+
+/** task_delegate 入参：本人名下任务 + 接收同事 + 模式；note 可选交接说明。 */
+export interface TaskDelegateArgs {
+    taskId: string
+    toName: string
+    mode: 'forward' | 'assist'
+    note?: string
+}
+
+/**
+ * task_delegate 参数校验（员工转派 / 协办）。
+ * - `forward`：把这条任务的负责人换成对方（原任务不新建）；
+ * - `assist`：为这条任务新建一条协办子任务派给对方（原任务仍归自己）。
+ */
+export function checkTaskDelegateArgs(args: Record<string, unknown>): CollabCheck<TaskDelegateArgs> {
+    const taskId = requireNonEmpty(args.taskId, 'taskId', '用 task_list_mine / team_task_status 查任务 id。')
+    if (!taskId.ok) return taskId
+    const toName = requireNonEmpty(args.toName, 'toName', '填写接手同事的员工名（花名册上的名字）。')
+    if (!toName.ok) return toName
+    const rawMode = typeof args.mode === 'string' ? args.mode.trim() : ''
+    const mode: TaskDelegateArgs['mode'] = rawMode === 'forward' ? 'forward' : 'assist'
+    const note = typeof args.note === 'string' && args.note.trim() !== '' ? args.note.trim() : undefined
+    if (note !== undefined && note.length > 2000) {
+        return { ok: false, error: '交接说明过长（>2000 字），请精简后重试。' }
+    }
+    return { ok: true, value: { taskId: taskId.value, toName: toName.value, mode, note } }
 }
 
 /** team_chat_say 入参：正文必填；teamName 可选（只属于一个团队时可省）。 */
@@ -541,6 +573,7 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
             '协作规则：' +
             '①接到任务后用 task_report 汇报进展（重要节点必须报，失败带 error 原因），完成后用 task_complete 总结收尾——不回报 = 真人和 Lead 认为你没干活；' +
             '②需要同事配合时用 teammate_message 点名沟通；' +
+            '②b 自己手上的活干不动或该交给别人时，用 task_delegate：forward 把任务转派给同事，assist 请同事协办一条子任务；只能动自己名下的任务；' +
             '③要在团队里讨论、同步或提问时用 team_chat_say 在团队聊天室发言；' +
             '④不确定前文/别人已经说过什么时，先用 team_chat_read 看团队聊天室最近的讨论，再动手。' +
             workspaceNote +

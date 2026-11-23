@@ -58,7 +58,9 @@
 - [!] `IAppDb` / `createAppDb` / `SqliteAppDb` / `getDbRoot()` 名字里仍是 `db`，磁盘目录已改叫 `storage`。语义是 sqlite 实现不是目录位置，但并存易看岔
 - [!] `createConfigStore()` 暴露通用 `JsonConfigStore`（含 `set`/`write`），技术上能写 `app.json`，与「系统不提供 app.json 写入口」冲突。需收紧导出面或明确仅可信宿主持有
 - [!] `logging.captureConsole` 只解析了配置，`console.*` 拦截未实现
-- [!] `ensureConfigFiles()` 尚未接入真实启动流程（无 desktop 宿主）
+- [x] `ensureConfigFiles()` 已接入真实启动流程：`dasep-desktop/host/start.ts` 在运行时配置目录
+  （非仓库 `config/`）启动时调用，播种 `app.json` 与 `business-approval.json`
+- [!] `business-approval.json` 之外，`permission-matrix.json` 仍未纳入首次播种（仅 `dev-all` 播种）
 - [!] `removeSection` 用 `rmSync({ force })` 未加 `maxRetries`，Windows 上文件被占用（杀软 / 另一进程）会 EPERM
 
 ## F. 跨平台（三平台用户目录不同）

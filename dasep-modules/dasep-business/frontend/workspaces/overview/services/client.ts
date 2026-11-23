@@ -73,7 +73,8 @@ export interface BusinessClient {
   ): Promise<{ ok: boolean; version: string; title: string; hidden: boolean }>
   /** 读**整份契约源码**（正式文件原文，含外壳）。 */
   contractSourceGet(systemId: string): Promise<ContractSourceDto>
-  /** 当前部署形态：`saas` 才有云端审批；本地模式（`local` 等）直接放行、不建单。 */
+  /** 当前部署形态：`saas` = 云端下发策略 + 云端审批；`local` = 读本地 `config/business-approval.json`，
+   *  同样建单（审核人是本人）。**只影响执行侧与文案**，不影响"要不要审"的判定。 */
   deploymentMode(): Promise<string>
   /** 关联字段（`company_id` 这种）的**实时选项**：契约 `x-refs` 指向哪个接口就查哪个，
    *  每次打开表单都重查，所以新建的记录立刻能选到（不是录制快照）。 */
@@ -87,6 +88,22 @@ export interface BusinessClient {
     systemId: string,
     text: string,
   ): Promise<{ ok: boolean; version: string; endpoints: number; previous: string; unchanged?: boolean }>
+  /** 读某业务系统的**自定义审批档位**（一个系统一个文件，独立于契约）。 */
+  approvalOverridesGet(systemId: string): Promise<{
+    mode: string
+    systemId: string
+    filePath: string
+    exists: boolean
+    updatedAt: number
+    ops: Record<string, ApprovalOverrideEffect>
+    error?: string
+  }>
+  /** 设一个按钮的档位（`effect: null` = 删掉该键，回到"跟随默认"）。写完立即刷新业务目录。 */
+  approvalOverridesSet(
+    systemId: string,
+    toolId: string,
+    effect: ApprovalOverrideEffect | null,
+  ): Promise<{ ok?: boolean; systemId?: string; toolId?: string; override?: ApprovalOverrideEffect | null; ops?: Record<string, ApprovalOverrideEffect>; revision?: string; error?: string }>
 }
 
 /** 「契约源码」页签首屏数据。 */
@@ -116,7 +133,16 @@ export interface ReflectActionDto {
   riskLevel: string
   /** 已被用户关掉（设置页可以再打开，全域数映不出按钮） */
   hidden: boolean
+  /** 按钮的稳定身份（能力 id `系统.资源.动作`）：自定义审批档位就以它为键 */
+  toolId: string
+  /** 当前自定义档位；`null` = 跟随全局默认（该系统的档位文件里没这个键） */
+  override: ApprovalOverrideEffect | null
+  /** 当前实际生效的判定动作（自定义优先，其次全局默认） */
+  effective: 'approve' | 'pass' | 'block' | 'redact' | 'limit' | 'unknown'
 }
+
+/** 自定义审批档位三值（第四档"跟随默认"= 不设键，用 `null` 表示）。 */
+export type ApprovalOverrideEffect = 'approve' | 'pass' | 'block'
 
 /** 一次写调用的结果（后端真实 HTTP 状态与响应体）。 */
 export interface ReflectCallDto {
@@ -152,6 +178,8 @@ const RPC = {
   contractSourceSave: 'dasep-business/business/contractSourceSave',
   deployment: 'dasep-business/business/deployment',
   reflectRefOptions: 'dasep-business/business/reflectRefOptions',
+  approvalOverridesGet: 'dasep-business/business/approvalOverridesGet',
+  approvalOverridesSet: 'dasep-business/business/approvalOverridesSet',
 } as const
 
 export function createRpcClient(): BusinessClient {
@@ -233,6 +261,8 @@ export function createRpcClient(): BusinessClient {
       const ops = (Array.isArray(res?.ops) ? res.ops : []).map((raw) => {
         const item = raw as Record<string, unknown>
         const kind = String(item?.kind ?? '')
+        const override = String(item?.override ?? '')
+        const effective = String(item?.effective ?? '')
         return {
           kind: (kind === 'create' || kind === 'update' || kind === 'delete' ? kind : 'create') as
             | 'create'
@@ -243,6 +273,12 @@ export function createRpcClient(): BusinessClient {
           label: String(item?.label ?? ''),
           riskLevel: String(item?.riskLevel ?? ''),
           hidden: item?.hidden === true,
+          toolId: String(item?.toolId ?? ''),
+          override: (override === 'approve' || override === 'pass' || override === 'block' ? override : null) as
+            | ApprovalOverrideEffect
+            | null,
+          effective: (['approve', 'pass', 'block', 'redact', 'limit'].includes(effective) ? effective : 'unknown') as
+            ReflectActionDto['effective'],
         }
       })
       return {
@@ -324,6 +360,37 @@ export function createRpcClient(): BusinessClient {
         options,
         sources: (res?.sources ?? {}) as Record<string, string>,
         errors: (res?.errors ?? {}) as Record<string, string>,
+      }
+    },
+    approvalOverridesGet: async (systemId) => {
+      const res = await createDshRpc().call<Record<string, unknown>>(RPC.approvalOverridesGet, { args: { systemId } })
+      const raw = (res?.ops ?? {}) as Record<string, unknown>
+      const ops: Record<string, ApprovalOverrideEffect> = {}
+      for (const [toolId, effect] of Object.entries(raw)) {
+        if (effect === 'approve' || effect === 'pass' || effect === 'block') ops[toolId] = effect
+      }
+      return {
+        mode: String(res?.mode ?? ''),
+        systemId: String(res?.systemId ?? systemId),
+        filePath: String(res?.filePath ?? ''),
+        exists: res?.exists === true,
+        updatedAt: typeof res?.updatedAt === 'number' ? res.updatedAt : 0,
+        ops,
+        ...(typeof res?.error === 'string' && res.error !== '' ? { error: res.error } : {}),
+      }
+    },
+    approvalOverridesSet: async (systemId, toolId, effect) => {
+      const res = await createDshRpc().call<Record<string, unknown>>(RPC.approvalOverridesSet, {
+        args: { systemId, toolId, effect },
+      })
+      return {
+        ...(res?.ok === true ? { ok: true as const } : {}),
+        systemId: String(res?.systemId ?? systemId),
+        toolId: String(res?.toolId ?? toolId),
+        override: (res?.override ?? null) as ApprovalOverrideEffect | null,
+        ops: (res?.ops ?? {}) as Record<string, ApprovalOverrideEffect>,
+        revision: String(res?.revision ?? ''),
+        ...(typeof res?.error === 'string' && res.error !== '' ? { error: res.error } : {}),
       }
     },
   }

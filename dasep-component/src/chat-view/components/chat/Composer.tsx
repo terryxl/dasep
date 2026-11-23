@@ -457,6 +457,53 @@ export default function Composer({
   };
 
   /**
+   * 从「+ · 技能」子浮层点选技能：把 `/技能名 ` 引用插到光标处（与 `pickSlash` 同款语义，
+   * 发送时由 DSH input-gate 分发注入技能）。光标落点交给 pendingCaretRef 的 effect 摆位。
+   */
+  const insertSkillRef = useCallback(
+    (name: string) => {
+      const el = inputRef.current;
+      const caret = el?.selectionStart ?? text.length;
+      const end = el?.selectionEnd ?? caret;
+      const inserted = `/${name} `;
+      onText(text.slice(0, caret) + inserted + text.slice(end));
+      pendingCaretRef.current = caret + inserted.length;
+    },
+    [text, onText],
+  );
+
+  /**
+   * 从「+ · 提示词」子浮层点选提示词：登记 name → 正文，并把 `/名称 ` 引用插到光标处。
+   * 与 pickSlash 的提示词分支同语义——不登记正文的话发送时 expandPromptRefs 不会展开成块。
+   */
+  const insertPromptRef = useCallback(
+    (name: string, content: string) => {
+      registerPromptRefs([{ name, content }]);
+      const el = inputRef.current;
+      const caret = el?.selectionStart ?? text.length;
+      const end = el?.selectionEnd ?? caret;
+      const inserted = `/${name} `;
+      onText(text.slice(0, caret) + inserted + text.slice(end));
+      pendingCaretRef.current = caret + inserted.length;
+    },
+    [text, onText],
+  );
+
+  /** 从「+ · 业务系统」子浮层点选表单：把 `#"表单名" ` 引用插进输入框（与 `#` 弹层 pickHash 同款语义）。
+   *  引用文本由 ComposerPlus 用 formatViewRef 组装好；formRefs 登记表由 useBusinessForms 的 loader 灌入。 */
+  const insertFormRef = useCallback(
+    (refText: string) => {
+      const el = inputRef.current;
+      const caret = el?.selectionStart ?? text.length;
+      const end = el?.selectionEnd ?? caret;
+      const inserted = `${refText} `;
+      onText(text.slice(0, caret) + inserted + text.slice(end));
+      pendingCaretRef.current = caret + inserted.length;
+    },
+    [text, onText],
+  );
+
+  /**
    * 同步 `@` token 状态。光标移动（点选 / 方向键）也会调，所以「token 区间 + query」
    * 都没变时保留原有高亮下标，免得按一下 ↑ 就被重置回第一行（与 {@link syncSlash} 同理）。
    */
@@ -948,7 +995,16 @@ export default function Composer({
             fallback 一律 null：弹层/扩展项没加载完时本来就什么都不该显示。 */}
         <div className={home.cTools}>
           <Suspense fallback={null}>
-            <ComposerPlus onPickFiles={onAddFiles} chatMode={chatMode} onChatModeChange={(m) => void setChatMode(m)} />
+            <ComposerPlus
+              onPickFiles={onAddFiles}
+              chatMode={chatMode}
+              onChatModeChange={(m) => void setChatMode(m)}
+              sessionId={sessionId ?? undefined}
+              onInsertSkill={insertSkillRef}
+              onInsertPrompt={insertPromptRef}
+              onInsertForm={insertFormRef}
+              onLocateView={onLocateView}
+            />
           </Suspense>
           <div className={`${home.tool} ${home.wsTool}`} id="wsTool" ref={wsBtnRef} title={`点击选择工作空间 · 当前：${wsName}`} onClick={() => setWsOpen((v) => !v)}>
             <span className={home.wsIc}>{ICONS["folder"]}</span>

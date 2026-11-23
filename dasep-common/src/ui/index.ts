@@ -23,7 +23,27 @@ export * from '../log/index.ts'
 export * from '../chat/index.ts'
 export * from '../rpc/index.ts'
 export * from '../schema/index.ts'
-export * from '../permission-approval/index.ts'
+// 权限/审批契约：逐个导出浏览器安全子模块，**不要**直接 export permission-approval/index.ts。
+// 那个 index 连带导出 business-approval-config.ts（读 ~/.dasep/config/business-approval.json，
+// import node:fs / node:path / ../paths/config.ts → node:os）。生产 build 会被 tree-shake 摇掉，
+// 但 dev 模式逐模块预加载会真实求值它 → "__vite-browser-external:node:os" 报错。
+// node 端经 main 入口 / './permission-approval' 仍可拿到 business-approval-config 全量。
+export * from '../permission-approval/authorization.types.ts'
+export * from '../permission-approval/permission-scope.types.ts'
+export * from '../permission-approval/asset-catalog.types.ts'
+export * from '../permission-approval/approval-policy.types.ts'
+export * from '../permission-approval/approval-task.types.ts'
+export * from '../permission-approval/approval-policy.dto.ts'
+export * from '../permission-approval/reflect-tree.dto.ts'
+export * from '../permission-approval/asset-eval.ts'
+export * from '../permission-approval/approval-eval.ts'
+export * from '../permission-approval/execution-eval.ts'
+export * from '../permission-approval/approval-task-builder.ts'
+export * from '../permission-approval/effect-runner.ts'
+export * from '../permission-approval/self-confirm.ts'
+export * from '../permission-approval/business-tools.ts'
+export * from '../permission-approval/module-approval.types.ts'
+// ⚠️ business-approval-config.ts 刻意不导出（node-only，见上）。
 export * from '../types/dsh-tools.types.ts'
 export * from '../types/dsh-rpc.types.ts'
 // 资料库领域契约（纯类型，浏览器安全）与时间展示工具（纯函数，浏览器安全）

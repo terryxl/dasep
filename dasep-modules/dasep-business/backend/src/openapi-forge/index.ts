@@ -696,6 +696,8 @@ const importContractTool: ForgeToolDefinition = {
         version: result.version,
         specHash: result.specHash,
         committedPath: result.committedPath,
+        // 软提示（不阻断）：如"提交/申请类端点没标 x-risk-level，你配的 match.risk 规则不会命中"
+        warnings: result.warnings,
         ...(note !== undefined ? { note } : {}),
         ...result.merged,
       }

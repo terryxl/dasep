@@ -263,7 +263,7 @@ test('task_cancel：置终态 + 投喂停止通知 + 打断负责人任务会话
     assert.match(String(out), /打断/, '叫停文案要说明是否真的打断了（否则人无法判断停没停）')
 
     const after = await h.taskBoard.get(claimed.id)
-    assert.equal(after?.status, 'completed')
+    assert.equal(after?.status, 'cancelled')
     assert.equal(typeof after?.cancelledAt, 'number')
     assert.ok(h.dsh.cancelled.includes(workerTaskChat.sessionId), '负责人的任务会话活跃轮必须被打断')
     // 停止通知投进了任务会话（执行现场），不是单聊主线

@@ -13,10 +13,9 @@
 import { dirname, join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { createAppDbAt } from '@dasep-ai/storage'
-import { getDefaultLogger, getDbRoot, type DasepContext, BUSINESS_TABLE_TOOL_IDS } from '@dasep-ai/common'
+import { getDefaultLogger, getDbRoot, type DasepContext } from '@dasep-ai/common'
 import {
     createModuleApprovalRegistry,
-    getApprovalCenter,
     getModuleApprovalRegistry,
     registerModuleChannel,
     resolveDeploymentMode,
@@ -25,20 +24,11 @@ import {
 } from '@dasep-ai/core'
 import { registerConnectorTools } from '@dasep-plugins/connector-core'
 import { BUSINESS_CHANNEL, businessChannelMethods } from './business-rpc.js'
-import {
-    BUSINESS_APPROVAL_CHANNEL,
-    businessApprovalChannelMethods,
-    buildBusinessWriteRegistrations,
-    businessDispatchHandler,
-    registerBusinessTools,
-} from './approval/index.ts'
+import { BUSINESS_APPROVAL_CHANNEL, businessApprovalChannelMethods, businessDispatchHandler, regulatedToolIds } from './approval/index.ts'
 import { ACTIONS } from './tools/business-table-tools.ts'
-import { executeLocal } from './approval-runner.ts'
 // openapi-forge（业务系统 / 本地连接器）：表定义在 schema.ts，工具注册在 register.ts，db 注入 connector.ts
 import { ensureBusinessSystemSchema, BusinessSystemStore } from './openapi-forge/schema.ts'
-import { buildReflectCatalog } from './openapi-forge/reflect-catalog.ts'
-import { buildOperationsOf, setBusinessCatalogState } from './data/business-catalog.ts'
-import { APPROVAL_POLICY } from './data/approval-policy.ts'
+import { refreshBusinessCatalog } from './catalog-refresh.ts'
 import { setForgeDb, type ToolRegistry } from './openapi-forge/connector.ts'
 import { registerForgeModuleTools } from './openapi-forge/register.ts'
 // MCP 出站出口（#17）：Streamable HTTP 挂宿主 webserver，写操作走 businessDispatchHandler
@@ -104,56 +94,30 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     setForgeDb(db)
 
     // ①.5 业务目录：**真实表 + 已提交契约** → 注入目录（表为空 = 空目录；没有示例数据）
-    //    审批策略只在 SaaS 注入（本地不审批，见 ③）。
+    //    审批策略两种形态都注入（唯一真源 `config/business-approval.json`）。
+    //    抽进 `refreshBusinessCatalog`：提交契约 / 部署连接器之后能原地重算（P2-1），不必重启。
     const deployment = resolveDeploymentMode()
     const store = new BusinessSystemStore(db)
-    const catalog = await buildReflectCatalog(store)
-    setBusinessCatalogState({
-      revision: catalog.revision,
-      connectors: catalog.connectors,
-      views: catalog.views,
-      assets: catalog.assets,
-      operations: buildOperationsOf(catalog.views),
-      specs: catalog.specs,
-      // 这张表背后有真实系统（系统接入里登记的行 + 已提交契约）：本地业务表的合成行
-      // 绝不能承接它的写（P0 止血，见 `data/business-catalog.ts#backedByRealSystem`）。
-      backedByRealSystem: catalog.connectors.length > 0,
-      // ★ 审批策略**两种形态都注入**（用户口径 2026-11-19「本地也要按同一份策略走」）：
-      //   以前只在 saas 注入 → 本地 `judgeTableWrite` 直接抛「没有审批策略」，
-      //   页面按钮与对话窗口就成了两套待遇（页面直接放行、对话建单）。
-      //   本地规则集与云端同一份（`data/approval-policy.ts`），不需要单独维护。
-      policy: APPROVAL_POLICY,
-    })
+
+    // ④ 模块审批注册（单例双向兜底：Host 未装配时 backend 自持有；后到者 get 同一实例）
+    //    必须**先于**目录刷新，因为刷新会按 moduleId 重注册（toolIds 随新契约变化）。
+    if (getModuleApprovalRegistry() === null) {
+      setModuleApprovalRegistry(createModuleApprovalRegistry())
+    }
+    const revision = await refreshBusinessCatalog(store)
+    const registeredToolIds = regulatedToolIds()
 
     // ② 模块 RPC channel（前端取数）
     const rpcDispose = registerModuleChannel(ctx, BUSINESS_CHANNEL, businessChannelMethods())
     // ② 模块审核 channel（裁决 / 撤回 / 查询 / 过期）
     const approvalDispose = registerModuleChannel(ctx, BUSINESS_APPROVAL_CHANNEL, businessApprovalChannelMethods())
-    // ③ 写类工具注册进审批中枢注册表：判定的**真源**是上面的目录 state（两种形态都注入），
-    //    这一步额外把「模块有哪些写工具 + 内联 policy」登记进中枢，供权限快照页 / 审计聚合。
-    //    ⚠️ 2026-11-19 起本地写操作也建单（页面按钮与对话同一出口），所以两种形态都注册 ——
-    //    以前只在 SaaS 注册，本地某些聚合读面就会拿到空注册表。
-    registerBusinessTools(getApprovalCenter())
+    // ③ 写类工具注册进审批中枢注册表：由 `refreshBusinessCatalog` 顺手完成
+    //    （判定真源 = 目录 state；本地同样建单 ⇒ 两种形态都注册）。
     if (deployment !== 'saas') {
       log().debug('本地部署：业务写类工具已注册（本地写操作同样走审批建单）', {
         where: `${WHERE.file}#apply()`,
         deployment,
-      })
-    }
-
-    // ④ 模块审批注册（单例双向兜底：Host 未装配时 backend 自持有；后到者 get 同一实例）
-    if (getModuleApprovalRegistry() === null) {
-      setModuleApprovalRegistry(createModuleApprovalRegistry())
-    }
-    const reg = getModuleApprovalRegistry()
-    const registeredToolIds = [...BUSINESS_TABLE_TOOL_IDS, ...buildBusinessWriteRegistrations().map((r) => r.toolId)]
-    if (reg !== null) {
-      reg.register({
-        moduleId: 'dasep.business',
-        approvalChannel: BUSINESS_APPROVAL_CHANNEL,
-        toolIds: registeredToolIds,
-        dispatch: businessDispatchHandler,
-        executeLocal,
+        revision,
       })
     }
 

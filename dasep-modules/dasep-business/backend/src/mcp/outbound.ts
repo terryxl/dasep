@@ -27,8 +27,9 @@
  * 用部署清单里 op 的物理名（`openapi_<server>_<resource>_<verb>`，全局唯一，落盘时已定）。
  * 不另造 `mcp__` 前缀：名字一多套必然漂开，能力 id 已经是唯一的换算枢纽。
  */
+import { resolveOperationRisk, type OperationVerb } from '@dasep-ai/common'
 import { listDeployments, type ForgeDeployment, type StoredOp } from '@dasep-ai/storage'
-import { defaultRiskOf, operationVerbOf, CAPABILITY_KIND_SET, type CapabilityKind } from '../openapi-forge/capability-id.ts'
+import { operationVerbOf, CAPABILITY_KIND_SET, type CapabilityKind } from '../openapi-forge/capability-id.ts'
 import { execForgeOp } from '../openapi-forge/call-tool.ts'
 
 /** 一个可被 MCP 客户端看到的工具（`tools/list` 的条目）。 */
@@ -118,7 +119,14 @@ function metaOfOp(op: StoredOp): { verb: string; risk: 'low' | 'medium' | 'high'
   const kind = typeof op.op?.kind === 'string' ? op.op.kind : ''
   const inVocab = CAPABILITY_KIND_SET.has(kind)
   const verb = inVocab ? operationVerbOf(kind as CapabilityKind) : ''
-  const risk = inVocab ? defaultRiskOf(kind as CapabilityKind) : 'low'
+  // 同一个 toolId 的风险必须与页面 / 对话一致：走共享解析器（部署清单里带着契约的 `x-risk-level`）。
+  const risk = inVocab
+    ? resolveOperationRisk({
+        verb: verb === '' ? undefined : (verb as OperationVerb),
+        capability: kind as CapabilityKind,
+        declared: op.risk,
+      })
+    : 'low'
   return { verb, risk, writeLike: WRITE_VERBS.includes(verb) }
 }
 

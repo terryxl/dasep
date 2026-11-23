@@ -33,7 +33,7 @@ import { executeLocal } from '../src/approval-runner.ts'
 import { buildBusinessWriteRegistrations } from '../src/approval/register.ts'
 import { ACTIONS } from '../src/tools/business-table-tools.ts'
 import { setBusinessCatalogState, buildOperationsOf } from '../src/data/business-catalog.ts'
-import { APPROVAL_POLICY } from '../src/data/approval-policy.ts'
+import { APPROVAL_POLICY } from './fixtures/approval-policy.fixture.ts'
 
 const VIEW_ID = 'openapi_oas-sys-mwin3zks-27t_api_archive_company_getlist'
 const TABLE = VIEW_ID

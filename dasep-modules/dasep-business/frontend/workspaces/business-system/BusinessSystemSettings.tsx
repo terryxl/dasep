@@ -30,16 +30,22 @@ const PAGES = {
 
 type SubId = keyof typeof PAGES;
 
-/** 二级导航项（`saasOnly` 的项只在 SaaS 部署下渲染）。 */
+/**
+ * 二级导航项。
+ *
+ * ★ 2026-11-20：`saasOnly` 机制保留（未来若再出现"只有云端才有"的页可以用），但「业务审批」
+ * **本地也要露出来** —— 本地写操作自 2026-11-19 起照样建单（自己审自己），页面不渲染就等于
+ * "建了单没人能批"的死链。
+ */
 const SUBMENU: readonly { id: SubId; label: string; saasOnly?: boolean }[] = [
   { id: "openapi-forge", label: "契约生成" },
   { id: "systems", label: "系统接入" },
-  { id: "approval", label: "业务审批", saasOnly: true },
+  { id: "approval", label: "业务审批" },
 ] as const;
 
 export default function BusinessSystemSettings() {
   const [sub, setSub] = useState<SubId>("systems");
-  // 缺省按本地处理（隐藏审批页）：RPC 未回 / 失败时宁可少显示一页，也不显示一页永远空的审批
+  // 部署形态只影响**文案**（审批页两种形态都渲染）：RPC 未回 / 失败按本地处理
   const [saas, setSaas] = useState(false);
 
   useEffect(() => {
@@ -68,7 +74,7 @@ export default function BusinessSystemSettings() {
           <div className={settingsStyles.wmSub}>
             {saas
               ? "业务系统 · 已接入系统、契约生成、UI设置与业务审批"
-              : "业务系统 · 已接入系统、契约生成与 UI设置（本地模式无人工审批）"}
+              : "业务系统 · 已接入系统、契约生成、UI设置与业务审批（本地为本人审核）"}
           </div>
         </div>
       </div>

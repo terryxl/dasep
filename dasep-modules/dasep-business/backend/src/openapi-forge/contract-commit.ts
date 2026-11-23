@@ -12,7 +12,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { forgeSystemContractFile, forgeSystemContractHistoryDir } from '@dasep-ai/storage'
+import { getDefaultLogger } from '@dasep-ai/common'
 import { hashContent } from './contract.ts'
+import { submitRiskHints } from './contract-risk-hints.ts'
 import { mergeOpenApiSpec } from './merge-spec.ts'
 import type { BusinessSystemStore } from './schema.ts'
 
@@ -81,6 +83,11 @@ export interface CommitResult {
   committedPath: string
   version: string
   specHash: string
+  /**
+   * **软提示**（不阻断）：如"提交 / 申请类端点没声明 x-risk-level"。
+   * 前端 / 模型侧只需原样展示，不要据此判定提交失败。
+   */
+  warnings: string[]
   merged: {
     mergedVersions: string[]
     repointedContracts: number
@@ -177,11 +184,22 @@ export async function commitDraftContract(
   // 刚提交的这条就是「当前契约」，其余已提交行退成 superseded
   // （用户 2026-11-18：多条「已提交」一律以最新为准，不再显示两条）
   const superseded = await store.supersedeOtherCommits(row.system_id, row.id)
+  // ★ 软提示（不阻断）：提交/申请类端点没标 x-risk-level 时，用户事后才发现"我配的规则没生效"。
+  //   在这里算一次、随结果带回，前端与技能工具都能原样展示。
+  const warnings = submitRiskHints(merged.spec)
+  if (warnings.length > 0) {
+    // 关键节点：契约提交成功但存在"配了规则也不会生效"的端点 —— 留一行 warn 便于回溯
+    getDefaultLogger('dasep-business-forge').warn('契约已提交，但存在未声明风险等级的提交/申请类端点', {
+      where: 'dasep-business/backend/src/openapi-forge/contract-commit.ts#commitDraftContract',
+      fields: { systemId: row.system_id, version, count: warnings.length },
+    })
+  }
   return {
     ok: true,
     committedPath: canonicalPath,
     version,
     specHash: mergedHash,
+    warnings,
     merged: {
       ...merged.stats,
       mergedVersions,

@@ -8,14 +8,15 @@
  * 3. 那不是任何表单的 list 别名 → `judgeTableWrite` 抛 `unknown_table`；
  * 4. MCP 出站把异常变 `-32603 内部错误`（用户侧表现就是「删不掉」）。
  *
- * 本测试锁两件事：
+ * 本测试锁三件事：
  * - binding 反查能把写工具名映射回**列表别名**（`getlist` 不剥后缀，所以别名就是完整 list 工具名）；
- * - 解析到的表不存在时，判定失败**返回 block**（不是抛异常/500）—— fail-closed 且能给人话原因。
+ * - 判定失败（无授权条目 / 表解析不到）**返回 block 而不是抛异常**（fail-closed 且能给人话原因）；
+ * - 表解析不到时 `judgeTableWrite` 抛 `unknown_table`（dispatch 用它拼出 `[unknown_table]` 前缀）。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveWriteSubjectOfToolId } from '../src/table-query.ts'
+import { resolveWriteSubjectOfToolId, judgeTableWrite } from '../src/table-query.ts'
 import { businessCatalogState, setBusinessCatalogState } from '../src/data/business-catalog.ts'
 import { businessDispatchHandler } from '../src/approval/dispatch.ts'
 
@@ -58,8 +59,9 @@ test('binding 反查：不在目录里的工具名 → undefined（交给后续�
     assert.equal(resolveWriteSubjectOfToolId(''), undefined)
 })
 
-test('判定失败不冒 500：表解析不到 ⇒ block + 可读原因', async () => {
-    // 目录里这条 delete 绑定存在，但 specs 为空 ⇒ judgeTableWrite 内部 locateView 找不到表
+test('判定失败不冒 500：无授权条目 ⇒ block + 可读原因（fail-closed 且绝不抛到 MCP）', async () => {
+    // 目录里这条 delete 绑定存在，但 assets 为空（无条目 = 拒绝）⇒ 判定结果 unauthorized，
+    // dispatch 必须转成 block + 人话，而不是把异常冒成 -32603。
     const result = await businessDispatchHandler({
         toolId: DELETE_TOOL,
         args: { id: '9999999999999999999' },
@@ -68,8 +70,12 @@ test('判定失败不冒 500：表解析不到 ⇒ block + 可读原因', async 
     } as never)
     assert.equal(result.ok, false)
     assert.equal(result.verdict, 'block')
-    assert.match(result.reason ?? '', /^\[unknown_table\]/)
-    assert.match(result.reason ?? '', /重试不会通过/)
+    assert.match(result.reason ?? '', /^\[unauthorized\]/)
+    assert.match(result.reason ?? '', /重试.*不会通过|重试不会通过/)
+})
+
+test('表解析不到时抛 unknown_table（dispatch 的异常→block 映射靠这句前缀）', () => {
+    assert.throws(() => judgeTableWrite('不存在的表_list', 'delete'), /unknown_table|没有名为/)
 })
 
 test('非写工具不解析成写目标（列表工具直接放行）', () => {

@@ -106,6 +106,16 @@ const EVIDENCE_TEXT: Record<string, string> = {
   none: '列还没定，先按接口字段兜底',
 }
 
+/** 当前生效动作的中文（后端算好返回，前端只翻译，不自己推）。 */
+const EFFECTIVE_TEXT: Record<string, string> = {
+  approve: '需审核',
+  pass: '放行',
+  block: '拒绝',
+  redact: '放行·脱敏',
+  limit: '受限',
+  unknown: '未知',
+}
+
 /** 显示设置页（**系统级**：由系统接入那一行的「设置」进来，只列该系统的表单）。 */
 export default function ViewLayoutSettings({
   systemId,
@@ -338,6 +348,7 @@ export default function ViewLayoutSettings({
             key={selectedItem.viewId}
             viewId={selectedItem.viewId}
             title={selectedItem.title}
+            systemId={systemId}
             onSavedTitle={(next) => {
               setMenu((prev) => prev.map((m) => (m.viewId === selectedItem.viewId ? { ...m, title: next } : m)))
             }}
@@ -354,10 +365,13 @@ export default function ViewLayoutSettings({
 function LayoutEditor({
   viewId,
   title,
+  systemId,
   onSavedTitle,
 }: {
   viewId: string
   title: string
+  /** 系统 id（`dasep_business_system.id`）：自定义审批档位按**系统**存成一个文件。 */
+  systemId: string
   onSavedTitle: (title: string) => void
 }) {
   const [layout, setLayout] = useState<ViewLayoutResult | null>(null)
@@ -368,6 +382,12 @@ function LayoutEditor({
   const [actionsError, setActionsError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  /** 审批档位保存中（与的"保存"互不影响，但共用一把锁更稳：都写磁盘 + 刷目录） */
+  const [overrideBusy, setOverrideBusy] = useState(false)
+  /** 部署形态：`saas` 下档位以云端下发为准，四档只展示不可改 */
+  const [saas, setSaas] = useState(false)
+  /** 该系统的档位文件路径（本地形态展示给用户，方便直接去目录手改） */
+  const [overrideFile, setOverrideFile] = useState('')
   /** 表单显示名（改完立刻保存，不等「保存」按钮） */
   const [name, setName] = useState(title)
   const [editingName, setEditingName] = useState(false)
@@ -394,6 +414,19 @@ function LayoutEditor({
     let alive = true
     void (async () => {
       try {
+        // 形态 + 档位文件路径：本地才展示"可手改"，SaaS 下四档只读
+        try {
+          const mode = await client.deploymentMode()
+          if (!alive) return
+          setSaas(mode === 'saas')
+          if (mode !== 'saas' && systemId !== '') {
+            const ov = await client.approvalOverridesGet(systemId)
+            if (!alive) return
+            setOverrideFile(ov.filePath)
+          }
+        } catch {
+          /* 取不到形态就按本地处理（不挡用户操作） */
+        }
         const res = await client.viewLayoutGet(viewId)
         if (!alive) return
         setLayout(res)
@@ -474,6 +507,51 @@ function LayoutEditor({
     }
   }
 
+  /**
+   * 审批档位：**独立于契约**的一条自定义配置（一个系统一个 JSON，`~/.dasep/business/approval-overrides/`）。
+   *
+   * 主键是按钮的能力 id（`op.toolId`），所以改接口路径不会让档位失效。
+   * 四档里「跟随默认」= 删掉这个键（回落到 `config/business-approval.json` 的默认口径）。
+   *
+   * ★ 写完**立刻**让后端刷新业务目录：策略版本变了，注册进审批中枢的声明必须跟着换，
+   *   不然就是"UI 上写着不审核、实际还在建单"。刷新后再**重读**按钮清单 ——
+   *   `effective` 由后端算，前端不自己推。
+   */
+  const setOverride = async (op: ReflectActionDto, effect: 'approve' | 'pass' | 'block' | null) => {
+    if (busy || overrideBusy || saas) return
+    if (op.toolId === '') {
+      toast('这个按钮还没生成工具（先在系统接入里部署一次），暂时无法单独设审批档位', { kind: 'error' })
+      return
+    }
+    const sid = systemId !== '' ? systemId : (op.toolId.split('.')[0] ?? '')
+    if (sid === '') {
+      toast('拿不到系统 id，无法保存档位', { kind: 'error' })
+      return
+    }
+    setOverrideBusy(true)
+    setError('')
+    try {
+      const res = await client.approvalOverridesSet(sid, op.toolId, effect)
+      if (res.error !== undefined && res.error !== '') {
+        setError(res.error)
+        toast(res.error, { kind: 'error' })
+        return
+      }
+      const acts = await client.reflectActions(reflectViewId)
+      setActions(acts.ops)
+      const cn = op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'
+      const label = effect === null ? '跟随默认' : effect === 'approve' ? '必须审核' : effect === 'pass' ? '不审核' : '直接拒绝'
+      toast(`「${cn}」已设为「${label}」，下一次调用即生效`, { kind: 'success' })
+      void loadRealCatalog()
+    } catch (e) {
+      const message = String((e as Error)?.message ?? e)
+      setError(message)
+      toast(message, { kind: 'error' })
+    } finally {
+      setOverrideBusy(false)
+    }
+  }
+
   const save = async () => {
     if (busy) return
     setBusy(true)
@@ -547,6 +625,18 @@ function LayoutEditor({
       <div className={styles.flow}>
         {/* ★ 2026-11-20 用户要求：页面功能按钮放到上面，列表显示的列放到下面 */}
         <div className={styles.flowHead}>页面功能按钮（{actions.length}）</div>
+        {actions.length > 0 && (
+          <div className={styles.hint}>
+            {saas
+              ? '审批档位在云端形态下以云端下发为准，这里只展示「当前生效」；要调整请在云端管理端配置。'
+              : '审批档位默认跟随「config/business-approval.json」；在这里单设只影响这个系统的这个按钮，保存后立即生效。查询、查看一律放行，不受审核拦截。'}
+            {!saas && overrideFile !== '' && (
+              <>
+                {' '}档位文件：<span className={styles.contractPath}>{overrideFile}</span>（删掉某个键 = 回到跟随默认，手改后下一次判定即生效）
+              </>
+            )}
+          </div>
+        )}
         <div className={styles.rows}>
           {actions.length === 0 && (
             <div className={styles.hint}>
@@ -561,6 +651,41 @@ function LayoutEditor({
               <span className={styles.opKind}>{op.kind === 'create' ? '新增' : op.kind === 'update' ? '修改' : '删除'}</span>
               <span className={styles.fieldGrow} title={`${op.method} ${op.path}`}>
                 {op.method} {op.path}
+              </span>
+              {/* 四档：跟随默认 / 强制审核 / 不审核 / 直接拒绝（存自定义档位文件，不进契约） */}
+              <span className={styles.approvalPicker} title="这个按钮要不要走审批（当前生效：见右侧标签）">
+                {([
+                  ['default', null, '跟随默认'],
+                  ['approve', 'approve', '强制审核'],
+                  ['pass', 'pass', '不审核'],
+                  ['block', 'block', '直接拒绝'],
+                ] as const).map(([key, effect, label]) => {
+                  const on = (op.override ?? 'default') === key
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={on ? `${styles.approvalChip} ${styles.approvalChipOn}` : styles.approvalChip}
+                      disabled={busy || overrideBusy || saas || op.toolId === ''}
+                      title={
+                        saas
+                          ? '云端形态：档位由云端下发，本地不生效'
+                          : op.toolId === ''
+                            ? '这个按钮还没生成工具，无法单设档位'
+                            : label
+                      }
+                      onClick={() => void setOverride(op, effect)}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </span>
+              <span
+                className={styles.approvalNow}
+                title="当前实际生效的判定（后端算出来的，不是前端猜的）"
+              >
+                {EFFECTIVE_TEXT[op.effective] ?? op.effective}
               </span>
               <button
                 type="button"

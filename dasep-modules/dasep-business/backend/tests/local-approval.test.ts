@@ -20,7 +20,8 @@ import { createApprovalToolRegistry, setApprovalCenter, type ApprovalCenter } fr
 import { businessDispatchHandler } from '../src/approval/dispatch.ts'
 import { businessChannelMethods } from '../src/business-rpc.ts'
 import { judgeTableWrite } from '../src/table-query.ts'
-// 目录 / 策略样本（生产由 `buildReflectCatalog` + `APPROVAL_POLICY` 注入同一形状）
+// 目录样本（生产由 `buildReflectCatalog` 注入同一形状；策略由 `resolveEffectivePolicy`
+// 现取 —— 本进程是本地形态，所以读到的是 `config/business-approval.json`）
 import './fixtures/business-catalog.fixture.ts'
 
 // ★ 本地形态：把 SaaS 标记清掉（其它测试文件在自己进程里设，互不影响）

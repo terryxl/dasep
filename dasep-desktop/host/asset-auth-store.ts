@@ -23,11 +23,10 @@
  * `submit/resolve` 改为上行单据。闸门 / UI 的读接口形状不变。
  */
 import {
-    MOCK_APPROVAL_POLICY,
     MOCK_AUTH_ASSETS,
     MOCK_CONNECTORS,
-    MOCK_SCOPE,
 } from '../data/asset-auth.mock.ts'
+import { businessApprovalPolicy } from '@dasep-ai/common'
 import type { AuthorizationEntry, InstallState } from '@dasep-ai/common'
 import { listForgeAuthorizationEntries, listForgeConnectorIds, listForgeOperations } from './forge-operation-catalog.ts'
 
@@ -115,9 +114,16 @@ export function buildGateSnapshot() {
     //   每次调用都重读清单 —— 生成 / 删除工具之后立刻生效，不需要重启。
     const forgeOps = listForgeOperations()
     const forgeConnectors = listForgeConnectorIds().map((connectorId) => ({ connectorId }))
+    // ★ 策略与身份同源：`config/business-approval.json`（mtime 缓存 ⇒ 用户手改即生效）。
+    //   以前这里是 `MOCK_APPROVAL_POLICY + MOCK_SCOPE`（第二份策略真源，且审核人写死 role:admin）。
+    const policy = businessApprovalPolicy()
     return {
-        approvalPolicy: MOCK_APPROVAL_POLICY,
-        scope: MOCK_SCOPE,
+        approvalPolicy: policy,
+        scope: {
+            merchantId: policy.merchantId,
+            departmentId: policy.departmentId,
+            userId: policy.userId,
+        },
         operations: forgeOps,
         connectors: [...MOCK_CONNECTORS, ...forgeConnectors],
         assets: [...authAssetsForGate(), ...listForgeAuthorizationEntries()],

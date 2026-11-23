@@ -25,6 +25,7 @@ import {
     checkApprovalDecideArgs,
     checkTaskAssignArgs,
     checkTaskCancelArgs,
+    checkTaskDelegateArgs,
     checkTaskUpdateArgs,
     checkTaskCompleteArgs,
     checkDeliverableSnapshot,
@@ -266,6 +267,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         'task_answer',
         'team_form',
         'approval_decide',
+        'task_delegate',
     ])
 
     /** 员工所属团队（员工型成员行）。 */
@@ -720,6 +722,143 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 return result.delivered
                     ? `消息已送达「${to.name}」。`
                     : `消息已保存，将自动重投给「${to.name}」（对方暂不可达）。`
+            },
+        },
+        {
+            name: 'task_delegate',
+            description:
+                '【协作必需】把你自己手上的任务转给同事，或请同事协办。' +
+                'forward=转派：该任务负责人换成对方；assist=协办：另建一条协办子任务给对方，原任务仍归你。' +
+                '只能转/协办你本人名下的任务；对方必须已是本团队成员。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    taskId: { type: 'string', description: '你名下的任务 id（task_list_mine 可查）' },
+                    toName: { type: 'string', description: '接手同事的员工名（与花名册一致）' },
+                    mode: { type: 'string', enum: ['forward', 'assist'], description: 'forward=转派负责人；assist=协办子任务（默认）' },
+                    note: { type: 'string', description: '可选：交接 / 协办说明，写清要对方做什么、参考什么' },
+                },
+                required: ['taskId', 'toName'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                const parsed = checkTaskDelegateArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const { taskId, toName, mode, note } = parsed.value
+
+                let task: TeamTask | undefined
+                try {
+                    task = await deps.taskBoard.get(taskId)
+                } catch (err) {
+                    log().warn('task_delegate 任务 id 非法', {
+                        where: `${WHERE.file}#tool:task_delegate()`,
+                        fields: { taskId, error: err instanceof Error ? err.message : String(err) },
+                    })
+                    return toolError(`任务 id 非法：${taskId}。用 task_list_mine 查准确 id。`)
+                }
+                if (task === undefined) return toolError(`任务不存在：${taskId}。`)
+                if (task.ownerId !== emp.id) {
+                    return toolError(`任务「${task.title}」不是你名下的任务，只能转派/协办自己负责的任务。`)
+                }
+                if (isTerminalTask(task)) {
+                    return toolError(`任务「${task.title}」已是终态（${terminalLabel(task)}），不能再转派或协办。`)
+                }
+                const target = await resolveTeammate(toName)
+                if (target === undefined) return toolError(`找不到名为「${toName}」的在职员工。用花名册上的准确员工名重试。`)
+                if (target.id === emp.id) return toolError('不能把任务转派给自己。')
+
+                const myTeams = await teamsOf(emp.id)
+                const team = myTeams.find((t) => t.id === task.teamId)
+                if (team === undefined) return toolError(`任务「${task.title}」不在你所属的团队里，无权转派。`)
+                const isMember = team.members.some((m) => m.memberType === 'employee' && m.employeeId === target.id)
+                if (!isMember) {
+                    return toolError(`「${target.name}」不在本团队。请先让 Lead 把他拉进团队，再转派/协办。`)
+                }
+
+                const dispatch = async (targetId: string, taskRef: { id: string; title: string }): Promise<boolean> => {
+                    try {
+                        await deps.mailbox.dispatchTask(targetId, emp.id, { id: taskRef.id, title: taskRef.title, teamId: team.id })
+                        return true
+                    } catch (err) {
+                        log().warn('task_delegate 派工投喂失败（降级，对方可能没收到）', {
+                            where: `${WHERE.file}#tool:task_delegate()`,
+                            fields: { taskId: taskRef.id, target: target.name, error: err instanceof Error ? err.message : String(err) },
+                        })
+                        return false
+                    }
+                }
+
+                let resultText: string
+                if (mode === 'forward') {
+                    const updated = await deps.taskBoard.update(task.id, task.revision, {
+                        ownerId: target.id,
+                        delegateKind: 'forward',
+                        delegatedFromOwnerId: emp.id,
+                    })
+                    // 待开工任务：认领给新负责人；已开工的只换负责人，不重复认领。
+                    if (updated.status === 'pending') {
+                        try {
+                            await deps.taskBoard.claim(updated.id, updated.revision, target.id)
+                        } catch {
+                            // 认领失败不阻断换派：任务已改挂新负责人，投喂仍照常。
+                        }
+                    }
+                    await dispatch(target.id, updated)
+                    resultText = `任务「${updated.title}」已转派给 ${target.name}。`
+                } else {
+                    const created = await deps.taskBoard.create({
+                        teamId: team.id,
+                        title: `协办：${task.title}`,
+                        description: note ?? undefined,
+                        ownerId: target.id,
+                        originKind: task.originKind ?? undefined,
+                        originKey: task.originKey ?? undefined,
+                        delegateKind: 'assist',
+                        parentTaskId: task.id,
+                        delegatedFromOwnerId: emp.id,
+                    })
+                    try {
+                        await deps.taskBoard.claim(created.id, created.revision, target.id)
+                    } catch {
+                        // 同上：认领失败不阻断协办建单。
+                    }
+                    await dispatch(target.id, created)
+                    resultText = `已请 ${target.name} 协办任务「${task.title}」（协办任务 ${created.id}）。`
+                }
+
+                auditLog({
+                    actorKind: 'employee',
+                    employeeId: emp.id,
+                    userId,
+                    teamId: team.id,
+                    action: 'task/delegate-tool',
+                    target: target.name,
+                    detailJson: JSON.stringify({ taskId, mode, to: target.name, note: note ?? null }),
+                })
+
+                // 群播报（与 task_assign 同口径：仅群聊来源进群，单聊/任务会话不往群里发）。
+                const dim = await sessionDimOf(exec)
+                if (dim !== null && dim.chatKind === 'team') {
+                    try {
+                        await deps.chat.send({
+                            teamId: team.id,
+                            senderKind: 'employee',
+                            senderId: emp.id,
+                            senderName: emp.name,
+                            content: resultText,
+                        })
+                    } catch (err) {
+                        log().warn('task_delegate 群播报失败（降级）', {
+                            where: `${WHERE.file}#tool:task_delegate()`,
+                            fields: { teamId: team.id, error: err instanceof Error ? err.message : String(err) },
+                        })
+                    }
+                }
+                return resultText
             },
         },
         {

@@ -165,6 +165,17 @@ export function buildQuery(op: ForgeOpSpec, args: Record<string, unknown>): URLS
     if (p.sizeParam && args[p.sizeParam] !== undefined) q.set(p.sizeParam, String(args[p.sizeParam]))
     if (p.cursorParam && args[p.cursorParam] !== undefined) q.set(p.cursorParam, String(args[p.cursorParam]))
   }
+  // ★ 2026-11-23：裸写类 op（契约没声明任何参数，见 derive 的「最小标识字段」）。
+  //   这类工具只带一个可选 `id`，而上面两个循环都只发"声明过的参数" —— 不补这一步，
+  //   `id` 会被静默丢掉，请求打出去什么都没带，用户看到"调用成功"但业务上没删掉。
+  //   只在**完全没声明参数**时兜底（有声明时多传的参数仍不发，避免污染既有请求）。
+  if (Object.keys(op.paramIn ?? {}).length === 0) {
+    for (const [k, v] of Object.entries(args)) {
+      if (v === undefined || v === null) continue
+      if (k === 'body') continue
+      if (!q.has(k)) q.set(k, String(v))
+    }
+  }
   return q
 }
 

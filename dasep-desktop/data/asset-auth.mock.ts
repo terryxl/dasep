@@ -22,16 +22,11 @@
  * mock 里故意给一真一假，便于同时演示「免审直接用」与「需审建 pending」两条分支。
  */
 import type {
-    ApprovalPolicyDto,
     AuthorizationEntry,
 } from '@dasep-ai/common'
 
-/** 当前用户/租户（与云 scope 同形；未连云时闸门不读这一块）。 */
-export const MOCK_SCOPE = {
-    merchantId: 'mock-merchant',
-    departmentId: 'mock-dept',
-    userId: 'mock-user',
-} as const
+/* ★ `MOCK_SCOPE` 亦已删除：建单身份统一来自 `config/business-approval.json` 的 `identity`
+ *   （见 `host/asset-auth-store.ts#buildGateSnapshot`）。 */
 
 /**
  * 用户级免审开关（缺省/false=需审核，true=免审直接用）。
@@ -101,47 +96,10 @@ export const MOCK_CONNECTORS = [
     { connectorId: 'pending-connector' },
 ] as const
 
-/**
- * 审批策略。**默认两条规则**（用户口径）：
- *
- * - 读（`list` / `get`，即 `verb='query'`）→ 不命中规则 → 走 `defaultAction='pass'`，不建单；
- * - 写（`create` / `update` / `delete`）→ `approve`，建单等审；
- * - `delete` 的风险等级由目录给 `high`（`defaultRiskOf`），所以删除单在审核卡上是高危。
- *
- * ⚠️ **不要**用 `defaultAction='approve'` 来表达"写要审"：那会把 list/get 也拉去建单
- * （用户明确否掉过）。规则按 `verb` 命中，只圈写类动作。
- *
- * 规则匹配需要目录反查（`verb` 来自 `OperationDescriptor`），所以只在
- * 「operation 且目录里查得到」时才命中 —— `hasCatalogRef=false` 的调用不会被误判成写。
- */
-export const MOCK_APPROVAL_POLICY: ApprovalPolicyDto = {
-    ...MOCK_SCOPE,
-    revision: 'mock-rev-2',
-    policyRevision: 'mock-policy-2',
-    fetchedAt: '2026-11-19T00:00:00.000Z',
-    rules: [
-        {
-            ruleId: 'default-write-approve',
-            level: 'tenant',
-            match: { layer: 'L4', verb: ['create', 'update', 'delete'] },
-            action: 'approve',
-            reason: '写操作（新增 / 修改 / 删除）需要人工审核后才能执行',
-            displayReason: { en: 'Write operations require approval', zh: '写操作需要人工审核' },
-            // 本地形态没有真正的"上级"：落到 admin 角色；解析不出来再上溯 tenant-approver。
-            approver: { resolve: 'role:admin', fallback: 'tenant-approver', timeout: '24h', onTimeout: 'reject' },
-        },
-    ],
-    defaultAction: 'pass',
-} as const
 
-/**
- * 供 `applyApprovalGate` 消费的完整快照（ApprovalGateSnapshot 同形）。
- * operations 本期留空——operation 级授权属模块插件业务，不在本资产范围。
+/*
+ * ★ 审批策略**已移出本文件**（2026-11-20 四源合一）：
+ *   唯一真源 = `config/business-approval.json`，经 `@dasep-ai/common#businessApprovalPolicy()`
+ *   编译成 `ApprovalPolicyDto`（与云端下发同形）。闸门快照里的 `approvalPolicy` / `scope`
+ *   由 `host/asset-auth-store.ts#buildGateSnapshot()` 现取，不再有第二份 mock 策略。
  */
-export const MOCK_ASSET_AUTH_SNAPSHOT = {
-    approvalPolicy: MOCK_APPROVAL_POLICY,
-    scope: MOCK_SCOPE,
-    operations: [],
-    connectors: MOCK_CONNECTORS,
-    assets: MOCK_AUTH_ASSETS,
-} as const

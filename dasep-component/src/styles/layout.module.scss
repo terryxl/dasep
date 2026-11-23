@@ -35,7 +35,7 @@
 .topbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  // gap: 12px;
   // padding: calc(12px + var(--safe-top)) 16px 12px;
   padding: 6px 12px;
   // border-bottom: 1px solid var(--line-soft);
@@ -146,6 +146,7 @@
   min-width: 0;
   display: flex;
   justify-content: flex-start;
+  gap: 2px;
 }
 // 顶部 tab 组：横向滚动。
 .tb-tabs {

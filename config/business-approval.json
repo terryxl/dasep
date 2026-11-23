@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "identity": {
+    "merchantId": "local",
+    "userId": "local-user",
+    "userName": "本机用户",
+    "departmentId": "local",
+    "departmentPath": ["local"],
+    "roles": ["local-owner"]
+  },
+  "approvers": {
+    "self": {
+      "resolve": "user:current",
+      "timeout": "24h",
+      "onTimeout": "reject"
+    }
+  },
+  "defaults": {
+    "query": {
+      "decision": "pass",
+      "risk": "low"
+    },
+    "create": {
+      "decision": "approve",
+      "approver": "self",
+      "risk": "medium"
+    },
+    "update": {
+      "decision": "approve",
+      "approver": "self",
+      "risk": "medium"
+    },
+    "delete": {
+      "decision": "approve",
+      "approver": "self",
+      "risk": "high"
+    },
+    "export": {
+      "decision": "pass",
+      "risk": "low"
+    },
+    "approve": {
+      "decision": "approve",
+      "approver": "self",
+      "risk": "high"
+    },
+    "exec": {
+      "decision": "approve",
+      "approver": "self",
+      "risk": "high"
+    }
+  },
+  "rules": [
+    {
+      "ruleId": "local-export-high-approve",
+      "level": "tenant",
+      "match": {
+        "layer": "L4",
+        "verb": ["export"],
+        "risk": ["medium", "high"]
+      },
+      "action": "approve",
+      "reason": "中/高风险导出（含财务数据、明细导出等）需要你确认后才能执行",
+      "displayReason": {
+        "zh": "中/高风险导出（含财务数据、明细导出等）需要你确认后才能执行",
+        "en": "Medium/high-risk exports require your confirmation"
+      },
+      "approver": "self"
+    }
+  ],
+  "fallback": {
+    "unlistedWriteLike": "approve"
+  },
+  "authorization": {
+    "defaultEffect": "allow",
+    "systems": {}
+  },
+  "notify": {
+    "channels": ["desktop"],
+    "remindAfter": "2h"
+  }
+}

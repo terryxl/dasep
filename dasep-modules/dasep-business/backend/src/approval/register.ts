@@ -18,9 +18,10 @@
  * `connectors` / `views` 是给桌面执行层（同进程）从中枢取数用的 —— 骨架期每条声明都带全量
  * 判定真源（冗余可接受，桌面聚合时按 toolId / revision 去重）。
  */
-import { getDefaultLogger } from '@dasep-ai/common'
+import { getDefaultLogger, BUSINESS_TABLE_TOOL_IDS } from '@dasep-ai/common'
+import { businessApprovalPolicy, loadAllApprovalOverrides } from '@dasep-ai/common'
+import { isSaasDeployment } from '@dasep-ai/core'
 import type { ApprovalCenter, ApprovalToolRegistration } from '@dasep-ai/core'
-import { APPROVAL_POLICY } from '../data/approval-policy.ts'
 import { BUSINESS_CATALOG, businessCatalogState, writeLikeOperations } from '../data/business-catalog.ts'
 
 /** 日志定位（仓库相对路径 + 方法名）。 */
@@ -36,12 +37,34 @@ const log = () => getDefaultLogger('dasep-business-store')
  *
  * 目录来自 `dasep_business_system` + 已提交契约（启动期注入）；**表为空 ⇒ 返回空数组**，
  * 不再有第二份手写种子。每条声明带全量判定真源（assets / operations / connectors / views）。
+ *
+ * ★ 策略**不再内联手写常量**：来自唯一真源 `config/business-approval.json`
+ *   （`@dasep-ai/common#businessApprovalPolicy()`；mtime 缓存 ⇒ 用户手改后下一次判定即生效）。
  */
 export function buildBusinessWriteRegistrations(): ApprovalToolRegistration[] {
     const state = businessCatalogState()
+    // 与授权同源：`revision` 用目录版本，策略版本由配置内容哈希补（见 business-approval-config）。
+    // ★ 系统 / 表单级自定义档位只在本级生效：SaaS 形态一律以云端下发为准（不掺本地文件）。
+    const overrides = isSaasDeployment() ? [] : loadAllApprovalOverrides()
+    const policy = businessApprovalPolicy({
+        revision: state.revision,
+        ...isSaasDeployment() ? {} : { overrides },
+    })
+    // 关键节点：策略什么时候被重编译、带了几条自定义档位、版本戳是什么 —— 排查"改了没生效"第一眼要看这里
+    log().info('业务写类审批策略已编译', {
+        ...WHERE,
+        fn: 'buildBusinessWriteRegistrations',
+        fields: {
+            mode: isSaasDeployment() ? 'saas' : 'local',
+            revision: state.revision,
+            policyRevision: policy.policyRevision,
+            rules: policy.rules.length,
+            overrides: overrides.length,
+        },
+    })
     return writeLikeOperations().map((op): ApprovalToolRegistration => ({
         toolId: op.toolId,
-        policy: APPROVAL_POLICY,
+        policy,
         catalog: BUSINESS_CATALOG,
         permissions: { allowedVerbs: [op.verb], maxRisk: 'high' },
         assets: state.assets,
@@ -49,6 +72,16 @@ export function buildBusinessWriteRegistrations(): ApprovalToolRegistration[] {
         connectors: state.connectors,
         views: state.views,
     }))
+}
+
+/**
+ * 本模块在 Host 侧被监管的 toolId 全集（固定业务表工具 + 当前目录里的写类工具）。
+ *
+ * 目录热刷新（`catalog-refresh.ts`）后要重注册模块审批，靠它拿新的集合；
+ * 集合会随新契约增长 —— 否则新工具调到 Host 侧会"找不到所属模块"而被当不监管放行。
+ */
+export function regulatedToolIds(): string[] {
+    return [...BUSINESS_TABLE_TOOL_IDS, ...buildBusinessWriteRegistrations().map((r) => r.toolId)]
 }
 
 /**

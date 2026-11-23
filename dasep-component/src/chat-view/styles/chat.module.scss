@@ -284,8 +284,8 @@
 .me .bubble {
   border-top-left-radius: 12px;
   border-top-right-radius: 4px;
-  background: var(--surface);
-  border: 1px solid var(--line-soft);
+  background: var(--bg);
+  // border: 1px solid var(--line-soft);
   // 用户输入正文限高，超出竖向滚动（模型回复不限高）
   max-height: 350px;
   overflow-y: auto;

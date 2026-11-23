@@ -65,7 +65,7 @@ export default function SystemDetailPage({
   const [error, setError] = useState("");
   const [ok, setOk] = useState("");
   /** 保存类动作的进行中标记（'basic' / 'cred' / 'credClear'）。 */
-  const [busy, setBusy] = useState<"" | "basic" | "cred" | "credClear">("");
+  const [busy, setBusy] = useState<"" | "basic" | "cred" | "credClear" | "commit">("");
 
   // ── 基本信息草稿 ──
   const [draft, setDraft] = useState<EditDraft>(() => ({
@@ -208,11 +208,28 @@ export default function SystemDetailPage({
 
   // ── 契约 ──
   const commitContract = async (c: ContractDto) => {
-    if (await callRpc(RPC.contractCommit, { contractId: c.id }, fail)) {
-      setOk(`${c.moduleScope === "" ? "default" : c.moduleScope} ${c.version} 已提交，合并进系统正式契约。`);
+    setBusy("commit");
+    setError("");
+    try {
+      // 直接调（不走 callRpc）——要拿 `warnings`：契约里提交/申请类端点没标 x-risk-level 的软提示
+      const res = await createDshRpc().call<{ warnings?: string[] }>(RPC.contractCommit, {
+        args: { contractId: c.id },
+      });
+      const warnings = Array.isArray(res?.warnings)
+        ? res.warnings.filter((w): w is string => typeof w === "string" && w.trim() !== "")
+        : [];
+      setOk(
+        `${c.moduleScope === "" ? "default" : c.moduleScope} ${c.version} 已提交，合并进系统正式契约。`
+        + (warnings.length > 0
+          ? ` 风险提示（不阻断，${warnings.length} 条）：${warnings.join(" ｜ ")}`
+          : ""),
+      );
       void loadContracts();
       onChanged();
+    } catch (e: unknown) {
+      fail(String((e as Error)?.message ?? e));
     }
+    setBusy("");
   };
 
   const showReport = async (c: ContractDto) => {

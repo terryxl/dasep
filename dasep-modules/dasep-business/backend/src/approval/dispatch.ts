@@ -24,14 +24,91 @@
  * @module backend/src/approval/dispatch
  */
 
-import { buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, getDefaultLogger, logCatch, type ApprovalDispatchInput, type ApprovalDispatchResult, BUSINESS_TABLE_CREATE_TOOL, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
-import { getApprovalCenter } from '@dasep-ai/core'
+import { appendApprovalAudit, buildApprovalIdempotencyKey, buildArgsSummary, createApprovalTask, getDataRoot, getDefaultLogger, logCatch, type ApprovalDispatchInput, type ApprovalDispatchResult, BUSINESS_TABLE_CREATE_TOOL, BUSINESS_TABLE_DELETE_TOOL, BUSINESS_TABLE_EXPORT_TOOL, BUSINESS_TABLE_LIST_TOOL, BUSINESS_TABLE_UPDATE_TOOL } from '@dasep-ai/common'
+import { getApprovalCenter, isSaasDeployment } from '@dasep-ai/core'
 import { getForgeDb, toServerName } from '../openapi-forge/connector.ts'
 import { BusinessSystemStore } from '../openapi-forge/schema.ts'
 import { describeRow, judgeTableWrite, previewUpdate, resolveWriteSubjectOfToolId } from '../table-query.ts'
 
 /** 日志定位。 */
+/**
+ * 判断「单据里存的入参」与「本次要落的稳定入参」内容是否一致。
+ *
+ * 只比**稳定入参**那几项（表 / id / body / patch / 原因），不比 `changes`
+ * （它含 `before` 值，随数据变，不代表用户改了内容）。用于区分
+ * 「用户又改了一次（要覆盖）」与「同一份内容重复保存（复用待审单）」。
+ */
+function sameContentAs(stored: unknown, next: Record<string, unknown>): boolean {
+    if (typeof stored !== 'object' || stored === null) return false
+    const s = stored as Record<string, unknown>
+    const pick = (o: Record<string, unknown>) => ({
+        table: o.table,
+        id: o.id,
+        body: o.body,
+        patch: o.patch,
+        reason: o.reason,
+    })
+    return JSON.stringify(pick(s)) === JSON.stringify(pick(next))
+}
+
 const WHERE = { file: 'dasep-modules/dasep-business/backend/src/approval/dispatch.ts' }
+/** 审批链路的固定日志 scope（拒绝留痕、覆盖待审单等关键节点都用它）。 */
+const log = () => getDefaultLogger('dasep-business-approval')
+
+/**
+ * 拒绝留痕：交给 `dasep-common` 的 {@link appendApprovalAudit}（结构化 JSONL + 按大小轮转），
+ * 这里再补一行**标准日志**（走既有的 `getDefaultLogger`，便于在 app.log 里按 scope 追）。
+ *
+ * 用户 2026-11-23 口径：「直接拒绝不建单，但要能回答**谁在什么时候被拒了什么**」；
+ * 另要求"关键节点 / 异常捕捉都落日志文件，直接调用现在已有的日志写逻辑"。
+ *
+ * 为什么不用审批单：`block` 的语义就是"不该进人工队列"——建单会让人以为还有机会批。
+ * 失败**绝不**影响裁决（审计挂了也不能把一次拒绝变成 500）。
+ */
+function appendDecisionAudit(entry: {
+    decision: 'block' | 'unauthorized' | 'judge-error'
+    toolId: string
+    table: string
+    op: string
+    targetId: string
+    reason: string
+    ruleId?: string
+    userId?: string
+}): void {
+    const mode = isSaasDeployment() ? 'saas' : 'local'
+    appendApprovalAudit({
+        t: new Date().toISOString(),
+        kind: 'write-decision',
+        decision: entry.decision,
+        toolId: entry.toolId,
+        table: entry.table,
+        op: entry.op,
+        ...(entry.targetId === '' ? {} : { id: entry.targetId }),
+        ...(entry.ruleId === undefined || entry.ruleId === '' ? {} : { ruleId: entry.ruleId }),
+        ...(entry.userId === undefined || entry.userId === '' ? {} : { userId: entry.userId }),
+        mode,
+        reason: entry.reason,
+    })
+    // 标准日志：一行摘要（写类拒绝是治理事件，按 warn 记；判定失败按 error 由调用方另行 logCatch）
+    getDefaultLogger('dasep-business-approval').info(
+        entry.decision === 'block' ? '写操作被审批策略拒绝（不建单，已留痕）' : '写操作被拒绝（授权 / 判定失败，已留痕）',
+        {
+            ...WHERE,
+            fn: 'appendDecisionAudit',
+            fields: {
+                decision: entry.decision,
+                toolId: entry.toolId,
+                table: entry.table,
+                op: entry.op,
+                ...(entry.targetId === '' ? {} : { id: entry.targetId }),
+                ...(entry.ruleId === undefined || entry.ruleId === '' ? {} : { ruleId: entry.ruleId }),
+                ...(entry.userId === undefined || entry.userId === '' ? {} : { userId: entry.userId }),
+                mode,
+                reason: entry.reason,
+            },
+        },
+    )
+}
 
 /**
  * 单据是否已过期（`expiresAt` 是 ISO 字符串）。
@@ -159,7 +236,8 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
     // 以前这里直接 `{ ok:true, verdict:'allow' }`，理由是"policy / assets 都是 SaaS 下发、
     // 本地没有真源"。现在两件事变了：
     //   1. 本地目录（`buildReflectCatalog`）本来就给每个表单能力生成了 allow 条目；
-    //   2. 策略改成两种形态都注入（`index.ts` 的 `policy: APPROVAL_POLICY`）。
+    //   2. 策略改成两种形态都注入（唯一真源 `config/business-approval.json`，
+    //      本地/云端由 `resolveEffectivePolicy` 决定取哪一份）。
     // 所以本地也能跑同一条 授权 → 策略 → 建单 链路：页面点「删除」与对话里发「删除」
     // 走的是**同一个** `decideToolExecution` 判定，不再是一个放行、一个建单。
     //
@@ -183,6 +261,7 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
             toolId: input.toolId,
             note: '写判定失败 → 按拒绝处理（fail-closed）',
         })
+        appendDecisionAudit({ decision: 'judge-error', toolId: input.toolId, table, op, targetId: id, reason: msg })
         return {
             ok: false,
             verdict: 'block',
@@ -193,22 +272,43 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
 
     // ── 无授权：死路，不建单 ──────────────────────────────────────────────────
     if (verdict.action === 'unauthorized') {
+        const reason = verdict.reason ?? '当前账号没有该操作权限。'
+        appendDecisionAudit({
+            decision: 'unauthorized',
+            toolId: decision.toolId,
+            table,
+            op,
+            targetId: id,
+            reason,
+            userId: decision.policy.userId,
+        })
         return {
             ok: false,
             verdict: 'block',
             reason:
-                `[unauthorized] ${verdict.reason ?? '当前账号没有该操作权限。'}`
+                `[unauthorized] ${reason}`
                 + '\n这是授权配置的结果，重试 / 换工具都不会通过。请直接告知用户「没有权限」，不要尝试其它途径。',
         }
     }
 
-    // ── 被策略禁止：不建单 ────────────────────────────────────────────────────
+    // ── 被策略禁止：不建单，但**留痕**（谁在什么时候被拒了什么）──────────────────
     if (verdict.action === 'block') {
+        const reason = verdict.reason ?? verdict.matchedRule?.reason ?? '该操作被审批策略禁止。'
+        appendDecisionAudit({
+            decision: 'block',
+            toolId: decision.toolId,
+            table,
+            op,
+            targetId: id,
+            reason,
+            ruleId: verdict.matchedRule?.ruleId,
+            userId: decision.policy.userId,
+        })
         return {
             ok: false,
             verdict: 'block',
             reason:
-                `[blocked] ${verdict.reason ?? verdict.matchedRule?.reason ?? '该操作被审批策略禁止。'}`
+                `[blocked] ${reason}`
                 + '\n请直接告知用户该操作不被允许，不要重试。',
         }
     }
@@ -286,6 +386,82 @@ export async function businessDispatchHandler(input: ApprovalDispatchInput): Pro
     const live = await store.findLive(idempotencyKey)
     if (live !== undefined && (await store.markConsumed(live.taskId))) {
         return { ok: true, verdict: 'allow' }
+    }
+
+    // ★ 同一行（同表 + 同 id + 同操作）已有**待审单** ⇒ 用最新内容**覆盖**它，不另建单。
+    //   为什么（2026-11-23 用户实报"多次修改按第一次内容落库"）：待审单的 `args` 就是
+    //   批准后自动执行的依据。若每次保存各建一张单，批得早晚不同就会用过期快照覆盖新内容。
+    //   口径（用户拍板）：同一行只留一张单、最新的内容赢（单号不变，内容已更新）。
+    if (store.updatePendingContent !== undefined) {
+        const pendings = await store.listPending()
+        const same = pendings.find(
+            (p) =>
+                p.toolName === decision.toolId
+                && p.business?.type === table
+                && (p.business?.id ?? '') === id,
+        )
+        // 内容完全没变（用户又点了保存但没改）⇒ 直接按"复用待审单"答复，不做覆盖 ——
+        // 否则同一份内容会被反复"更新"、revision 空涨；也不走下面的建单流程，
+        // 免得拿一个可能已被历史单占用的键去 INSERT。
+        // ⚠️ 不能拿幂等键比：撞上终态后键会带 `#g<generation>` 后缀，同内容也能算出不同的键。
+        if (same !== undefined && sameContentAs(same.args, keyArgs)) {
+            const verb = op === 'create' ? '新建' : op === 'update' ? '修改' : '删除'
+            return {
+                ok: true,
+                verdict: 'approve-required',
+                taskId: same.taskId,
+                ticketCode: same.ticketCode,
+                reason:
+                    `已有一张待审单在等审核（单号 ${same.ticketCode}），本次没有另建单。\n`
+                    + `对「${decision.title}」id=${id} 的${verb}仍受审批策略管控，本次**尚未执行**。\n`
+                    + '现在请告诉用户：在「任务中心 → 业务审批（等待审核）」里点通过，并说明单号。'
+                    + '不要重试、不要改用其它工具绕过。',
+            }
+        }
+        if (same !== undefined) {
+            // ⚠️ **不能改 `idempotency_key`**（2026-11-23 实报 `UNIQUE constraint failed`）：
+            //    唯一索引压在 `idempotency_key` 单列上，而本次算出的「原始键」很可能已被
+            //    同一行的历史单占着（建单路径靠 `#g<代次>` 绕开，见下面 buildAttempt）。
+            //    覆盖只换内容即可 —— 业务单批准时 `runApprovedEffect` 执行完立刻 `markConsumed`，
+            //    防重放靠单据状态，不靠这个键跟着内容变。
+            let replaced = false
+            try {
+                replaced = await store.updatePendingContent(same.taskId, {
+                    args: taskArgs,
+                    argsSummary: buildArgsSummary(taskArgs),
+                    diff,
+                })
+            } catch (error) {
+                // 覆盖失败不能把用户的保存打坏：warn 后落回建单流程（那边会复用这张待审单）
+                log().warn('覆盖待审单内容时出错，落回建单流程', {
+                    where: `${WHERE.file}#businessDispatchHandler`,
+                    fields: { table, op, id, ticketCode: same.ticketCode, error: String(error) },
+                })
+            }
+            if (replaced) {
+                const verb = op === 'create' ? '新建' : op === 'update' ? '修改' : '删除'
+                log().info('同一行的新提交已覆盖待审单内容（不另建单）', {
+                    where: `${WHERE.file}#businessDispatchHandler`,
+                    fields: { table, op, id, toolId: decision.toolId, ticketCode: same.ticketCode },
+                })
+                return {
+                    ok: true,
+                    verdict: 'approve-required',
+                    taskId: same.taskId,
+                    ticketCode: same.ticketCode,
+                    reason:
+                        `已更新待审单内容（单号 ${same.ticketCode}）——同一行的新内容覆盖了上一次提交，没有另建单。\n`
+                        + `对「${decision.title}」id=${id} 的${verb}仍受审批策略管控，本次**尚未执行**。\n`
+                        + `待审内容：${diff.before} → ${diff.after}\n`
+                        + '审核通过后系统会**自动执行**最新这份内容。现在请告诉用户：在「任务中心 → 业务审批（等待审核）」里点通过，并说明单号与改了什么。',
+                }
+            }
+            // 覆盖失败（刚好被裁决 / 已过期）⇒ 落回正常建单流程
+            log().warn('待审单内容覆盖失败（可能刚被裁决），本次改为另开新单', {
+                where: `${WHERE.file}#businessDispatchHandler`,
+                fields: { table, op, id, ticketCode: same.ticketCode },
+            })
+        }
     }
 
     // 建单身份（tenantId/userId/departmentId）：取**本次判定所用**的那份策略

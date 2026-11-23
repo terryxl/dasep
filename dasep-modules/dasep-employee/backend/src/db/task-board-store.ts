@@ -47,7 +47,7 @@ const TASK_LIMIT = 256
  * 原注释保留：created_at/updated_at 显式写入，不依赖 SQLite 秒级默认值。
  */
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, result_summary, pending_nudge_at, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, created_at, updated_at, activity_at, state_changed_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, result_summary, pending_nudge_at, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, created_at, updated_at, activity_at, state_changed_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -125,6 +125,11 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
                 ? (r.origin_kind as 'chat' | 'team' | 'task')
                 : null,
         originKey: r.origin_kind == null || r.origin_key == null ? null : String(r.origin_key),
+        // 2026-11-22 转派/协办关系；脏值一律归 null（按普通任务处理）。
+        delegateKind:
+            r.delegate_kind === 'forward' || r.delegate_kind === 'assist' ? r.delegate_kind : null,
+        parentTaskId: r.parent_task_id == null ? null : String(r.parent_task_id),
+        delegatedFromOwnerId: r.delegated_from_owner_id == null ? null : String(r.delegated_from_owner_id),
         updatedAt: Number(r.updated_at),
         // 老库（V3 迁移前）缺列 / 补列为 NULL 时回落 updated_at，不让心跳信号变成 0。
         activityAt: r.activity_at == null ? Number(r.updated_at) : Number(r.activity_at),
@@ -279,11 +284,20 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 originKind !== null && typeof input.originKey === 'string' && input.originKey.trim() !== ''
                     ? input.originKey.trim()
                     : null
+            // 2026-11-22 转派/协办关系：assist 子任务挂原任务；forward 记转出方。
+            const delegateKind =
+                input.delegateKind === 'forward' || input.delegateKind === 'assist' ? input.delegateKind : null
+            const parentTaskId =
+                input.parentTaskId !== undefined && UUID_RE.test(input.parentTaskId) ? input.parentTaskId : null
+            const delegatedFromOwnerId =
+                input.delegatedFromOwnerId !== undefined && UUID_RE.test(input.delegatedFromOwnerId)
+                    ? input.delegatedFromOwnerId
+                    : null
             try {
                 await db.exec(
-                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, created_at, updated_at, activity_at, state_changed_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, createdAt, createdAt, createdAt, createdAt],
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, created_at, updated_at, activity_at, state_changed_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, delegateKind, parentTaskId, delegatedFromOwnerId, createdAt, createdAt, createdAt, createdAt],
                 )
             } catch (err) {
                 logCatch(log(), { ...WHERE, fn: 'create' }, err, { sourceKey })
@@ -386,6 +400,14 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 await assertOwnerClaimable(patch.ownerId)
                 sets.push('owner_id = ?')
                 params.push(patch.ownerId)
+            }
+            if (patch.delegatedFromOwnerId !== undefined) {
+                sets.push('delegated_from_owner_id = ?')
+                params.push(patch.delegatedFromOwnerId)
+            }
+            if (patch.delegateKind !== undefined) {
+                sets.push('delegate_kind = ?')
+                params.push(patch.delegateKind)
             }
             if (sets.length === 0) return (await get(id))! // 空补丁：幂等返回当前快照
             sets.push('revision = revision + 1')

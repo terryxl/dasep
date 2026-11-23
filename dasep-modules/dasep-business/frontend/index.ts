@@ -27,19 +27,27 @@ export default defineBundle({
     ctx.registerRefSource({
       id: 'dasep.business.reflect',
       label: '业务系统',
+      // ⚠️ 真实目录原本只在 ReflectPage（全域数映页）挂载时灌入 REAL；
+      // `#` 表单弹层 / 输入框「+」菜单的业务系统浮层都不经过那个页面，
+      // 直接 searchViews 会拿到空树（"暂无业务系统表单"）。数据源自己负责在 load 时灌一次。
+      // loadRealCatalog 幂等（内部 try/catch，失败回落空树不抛），模块级 loader 只调一次。
       load: () =>
-        import('./workspaces/overview/data/reflect.ts').then((mod) => ({
-          search: (keyword: string) => mod.searchViews(mod.reflectSystems(), keyword),
-          formRefs: () => mod.formRefs(),
-        })),
+        import('./workspaces/overview/data/reflect.ts').then(async (mod) => {
+          await mod.loadRealCatalog()
+          return {
+            search: (keyword: string) => mod.searchViews(mod.reflectSystems(), keyword),
+            formRefs: () => mod.formRefs(),
+          }
+        }),
     })
-    // 首页桌面块：审批中心。任何模块都能注册 HomeBlock，壳按注册顺序（order 升序）纵向渲染。
-    // ctx.registerHomeBlock({
-    //   id: 'biz.approval-center',
-    //   module: 'business',
-    //   order: 1,
-    //   load: () => import('./blocks/approval-center/approval-center'),
-    // })
+    // 首页桌面块：审批中心（读真单：`business/approvalList` + `ticket/respond`）。
+    // 任何模块都能注册 HomeBlock，壳按注册顺序（order 升序）纵向渲染。
+    ctx.registerHomeBlock({
+      id: 'biz.approval-center',
+      module: 'business',
+      order: 1,
+      load: () => import('./blocks/approval-center/approval-center'),
+    })
     // 以下 5 个为「建设中」空占位 workspace（各自独立文件，逻辑后续实现）。
     // ctx.registerWorkspace({ id: 'biz.approval',     caption: '业务审批',     module: 'business', icon: 'filecheck', load: () => import('./workspaces/approval') })
     // ctx.registerWorkspace({ id: 'biz.form-assist',  caption: '业务辅助填报', module: 'business', icon: 'filetext',  load: () => import('./workspaces/form-assist') })
@@ -48,8 +56,8 @@ export default defineBundle({
     // ctx.registerWorkspace({ id: 'biz.process',      caption: '流程治理',     module: 'business', icon: 'merge',     load: () => import('./workspaces/process') })
     // 设置页「业务系统」：一级菜单 + 页内二级导航（系统接入 / 业务审批 / 契约生成）。
     // 系统与契约属同一件事（系统 → 契约 → 可用工具），故收成一层（结构同壳的「系统管理」页）。
-    // ★「业务审批」二级页只在 SaaS 部署出现（本地单机不做人工审批），由页内按
-    //   `business/deployment` 决定是否渲染 —— 注册项的副标题因此不提审批（两模式都成立）。
+    // ★「业务审批」二级页**两种部署形态都渲染**（本地写操作也建单，审核人是本人，
+    //   见 `config/business-approval.json`）；注册项副标题因此不提部署形态差别。
     // 随模块启停：dasep-business 不注入 → 本页连同 openapi-forge 的 11 个工具一起消失。
     ctx.registerSetting({
       id: 'business-system',

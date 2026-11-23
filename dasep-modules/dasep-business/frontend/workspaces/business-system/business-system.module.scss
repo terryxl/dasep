@@ -245,6 +245,17 @@
   color: var(--text-strong);
 }
 
+/*
+ * 已过期：与「已驳回」共用 stOff 时看不出区别，而"超时作废"和"被人驳回"在审计上
+ * 是两件事（前者没人处理、后者有人明确反对），必须能一眼分开。
+ * 灰底 + 虚线边框 = 作废态；不抢待审单的注意力。
+ */
+.stExp {
+  background: var(--white-04);
+  color: var(--text-3);
+  border: 1px dashed var(--line-hi, var(--line));
+}
+
 /* 已被取代的历史契约行：中性灰，不抢"已提交"那行的注意力 */
 .stMuted {
   background: var(--white-04);
@@ -908,6 +919,53 @@
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* ── 审批规则摘要（只读；定位为「这套规则长什么样」而非编辑入口）───────────── */
+
+.polCard {
+  margin: 14px 22px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--strip-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.polTag {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+.polRules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.polRule {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.polRule .apCode {
+  flex: 0 0 auto;
+  min-width: 132px;
 }
 
 /* ===== 系统详情页（编辑 / 凭据 / 契约 三页签；2026-11-20 由三个弹框并成一页） ===== */

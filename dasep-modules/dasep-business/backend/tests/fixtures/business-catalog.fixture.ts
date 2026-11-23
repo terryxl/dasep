@@ -36,7 +36,7 @@ import {
 import type { FlatView } from './business-forms.fixture.ts'
 import { SPECS } from './business-forms.fixture.ts'
 import { setBusinessCatalogState } from '../../src/data/business-catalog.ts'
-import { APPROVAL_POLICY } from '../../src/data/approval-policy.ts'
+import { APPROVAL_POLICY } from './approval-policy.fixture.ts'
 
 /** 表单契约目录（`ResourceSpec[]`）—— 结构投影编译产物，冻结导出名保持 BUSINESS_SPECS。 */
 export { SPECS as BUSINESS_SPECS } from './business-forms.fixture.ts'

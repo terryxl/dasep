@@ -48,6 +48,11 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
   const [menuFor, setMenuFor] = useState<string | null>(null)
   /** 「详细」浮层展示的任务。 */
   const [detail, setDetail] = useState<TeamTaskWire | null>(null)
+  /** 协办子任务的原任务标题（原任务不在当前集时回落 null）。 */
+  const parentTitleOf = (t: TeamTaskWire): string | null => {
+    if (t.parentTaskId === null) return null
+    return tasks.find((x) => x.id === t.parentTaskId)?.title ?? null
+  }
   /** 秒表心跳：重算执行耗时（不拉数据）。 */
   const [, setTick] = useState(0)
   useEffect(() => {
@@ -129,6 +134,12 @@ export default function TaskListPanel({ title, tasks, empNameOf, teamNameOf, sto
             <div className={styles.taskDetailBody}>
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>状态</span><span>{TASK_PHASE_LABEL[taskPhase(detail)]}</span></div>
               <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>执行人</span><span>{empNameOf(detail.ownerId)}</span></div>
+              {detail.delegateKind === 'assist' && (
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>协办自</span><span>{parentTitleOf(detail) ?? '原任务'}</span></div>
+              )}
+              {detail.delegateKind === 'forward' && detail.delegatedFromOwnerId !== null && (
+                <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>转派</span><span>由 {empNameOf(detail.delegatedFromOwnerId)} 转交</span></div>
+              )}
               {teamNameOf !== undefined && (
                 <div className={styles.taskDetailLine}><span className={styles.taskDetailKey}>群聊</span><span>{teamNameOf(detail.teamId)}</span></div>
               )}

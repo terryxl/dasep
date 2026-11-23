@@ -47,6 +47,15 @@ export interface StoredOp {
    * 老清单（本次改动之前落的盘）没有这个字段 → 读取时按 op.kind 现算（见 `ensureCapabilityId`）。
    */
   capabilityId?: string
+  /**
+   * 契约声明的风险等级，**已归一化**成 `low | medium | high`（契约原值 `read|write|danger`
+   * 由 `contractRiskOf` 换算后再落盘）。
+   *
+   * 为什么落盘：桌面侧的审批目录只读得到部署清单，读不到契约文件；不把这个值运输过来，
+   * 桌面就只能按 `op.kind` 猜风险 —— 同一个 toolId 会在页面按钮与对话窗口显示两个风险等级。
+   * 老清单没有这个字段 → 读取时走 `resolveOperationRisk` 的配置/内置兜底（不报错、不猜高）。
+   */
+  risk?: string
 }
 
 /** 一份连接器部署清单。 */

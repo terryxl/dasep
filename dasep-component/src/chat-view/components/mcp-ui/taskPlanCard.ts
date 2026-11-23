@@ -29,6 +29,12 @@ export interface TaskPlanCardTask {
   /** 负责人显示名（未分配时给「未分配」这类可直接展示的文案，模板不再兜底）。 */
   assignee: string;
   status: TaskPlanCardStatus;
+  /** 协作关系：`forward`=被转派，`assist`=协办子任务；省略/null 表示普通任务。 */
+  delegateKind?: "forward" | "assist" | null;
+  /** 协办子任务指向的原任务标题（徽标悬浮提示用）。 */
+  parentTitle?: string;
+  /** 转派前负责人显示名（forward 时在负责人列显示「由 X 转交」）。 */
+  delegateFromName?: string;
 }
 
 /** 任务列表卡片的数据契约。 */
@@ -119,9 +125,19 @@ export function buildTaskPlanHtml(data: TaskPlanCardData): string {
       : shown
           .map((t) => {
             const m = STATUS_META[t.status];
+            const delegateBadge =
+              t.delegateKind === "assist"
+                ? `<span class="delegate d-assist" title="${t.parentTitle ? `协办自：${esc(t.parentTitle)}` : "协办子任务"}">协办</span>`
+                : t.delegateKind === "forward"
+                  ? `<span class="delegate d-forward">转派</span>`
+                  : "";
+            const fromLine =
+              t.delegateKind === "forward" && t.delegateFromName !== undefined && t.delegateFromName !== ""
+                ? `<div class="delegate-from">由 ${esc(t.delegateFromName)} 转交</div>`
+                : "";
             return `<tr>
-      <td class="c-title" title="${esc(t.title)}">${esc(t.title)}</td>
-      <td class="c-owner">${esc(t.assignee)}</td>
+      <td class="c-title" title="${esc(t.title)}">${esc(t.title)}${delegateBadge}</td>
+      <td class="c-owner">${esc(t.assignee)}${fromLine}</td>
       <td class="c-status"><span class="badge" style="color:${m.fg};background:${m.bg}">${m.label}</span></td>
     </tr>`;
           })
@@ -158,9 +174,13 @@ export function buildTaskPlanHtml(data: TaskPlanCardData): string {
   td { padding:8px 0; border-bottom:1px solid #f1f3f6; font-size:13px; vertical-align:middle; }
   tr:last-child td { border-bottom:none; }
   .c-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-right:10px; }
-  .c-owner { width:22%; color:#57606a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-right:8px; }
+  .c-owner { width:22%; color:#57606a; overflow:hidden; padding-right:8px; }
   .c-status { width:76px; text-align:right; }
   .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600; white-space:nowrap; }
+  .delegate { display:inline-block; margin-left:6px; padding:1px 7px; border-radius:10px; font-size:10px; font-weight:600; white-space:nowrap; }
+  .d-assist { color:#8250df; background:#fbefff; }
+  .d-forward { color:#bf8700; background:#fff8c5; }
+  .delegate-from { font-size:11px; color:#8c959f; margin-top:2px; white-space:normal; }
   .empty { color:#8c959f; font-size:13px; padding:14px 0; text-align:center; }
   .foot { display:flex; justify-content:space-between; gap:8px; margin-top:8px; font-size:11px; color:#8c959f; }
 </style>

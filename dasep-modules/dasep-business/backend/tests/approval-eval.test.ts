@@ -1,7 +1,8 @@
 /**
  * F2 · 审批判定接口单测 —— `decideApproval` / `matchApprovalRule`。
  *
- * 输入 = mock 审批策略（`data/approval-policy.ts`）+ 目录反查（`fetchUserPermissionSnapshot`），
+ * 输入 = **测试夹具**策略（`tests/fixtures/approval-policy.fixture.ts`，四层都有命中样本；
+ * 生产策略真源是 `config/business-approval.json`）+ 目录反查（`fetchUserPermissionSnapshot`），
  * 覆盖：四层短路（L1 资产 / L2 动作 / L3 参数 / L4 风险默认）、defaultAction、catalog 缺失
  * 退化、未支持 kind。
  *
@@ -10,7 +11,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { decideApproval, type ApprovalCatalogLookup, type ApprovalSubject } from '@dasep-ai/common'
-import { APPROVAL_POLICY } from '../src/approval/index.ts'
+import { APPROVAL_POLICY } from './fixtures/approval-policy.fixture.ts'
 import { BUSINESS_ASSETS, BUSINESS_CONNECTORS, BUSINESS_OPERATIONS, BUSINESS_VIEWS } from './fixtures/business-catalog.fixture.ts'
 import { userPermissionSnapshotOf } from '../src/permission-snapshot.ts'
 

@@ -13,6 +13,9 @@ import SessionRow from "./SessionRow";
  * 最多显示 5 条，超出在卡片内滚动（`.pin-wrap` 限高）。
  * 行内的置顶 / 改名 / 归档 / 删除 / 新会话中继续与工作空间卡片下的会话行完全一致
  * （数据与动作统一来自 `useSidebarSessions`，两处不会各写一份）。
+ *
+ * 2026-11-23 用户要求：**有置顶对话才显示，没有则整卡隐藏**（连 navCard 包裹一起不渲染，
+ * 避免 .nav 的 9px gap 留下空位）。判据只看 `pinnedSessions.length`，与是否选中对话无关。
  */
 export default function AiSidebarPinned({
   onOpenChat,
@@ -39,8 +42,11 @@ export default function AiSidebarPinned({
     onOpenNewSession,
   });
 
+  // 没有置顶对话时整卡隐藏：判据只看列表长度，与 currentSessionId 无关。
+  if (s.pinnedSessions.length === 0) return null;
+
   return (
-    <>
+    <div className={shell.navCard}>
       <div
         className={`${shell.cardT1} ${shell.pinHead}${collapsed ? ` ${shell.collapsed}` : ""}`}
         onClick={() => setCollapsed((v) => !v)}
@@ -50,29 +56,24 @@ export default function AiSidebarPinned({
       >
         <IconPin />
         <span className={shell.cardT1Name}>置顶任务</span>
-        {s.pinnedSessions.length > 0 && <span className={shell.navBadge}>{s.pinnedSessions.length}</span>}
         <IconCaret />
       </div>
       {!collapsed && (
         <div ref={wrapRef} className={shell.pinWrap}>
-          {s.pinnedSessions.length === 0 ? (
-            <div className={shell.wsEmpty}>暂无置顶任务</div>
-          ) : (
-            s.pinnedSessions.map((row) => (
-              <SessionRow
-                key={row.id}
-                session={row}
-                pinned
-                active={currentSessionId === row.id}
-                onOpenChat={s.openChatIn}
-                onTogglePin={() => s.togglePin(row.id)}
-                onRename={(t) => s.renameSession(row.id, t)}
-                onArchive={() => s.archiveSession(row.id)}
-                onDelete={() => s.requestDelete(row.id)}
-                onContinue={() => s.continueSession(row.id)}
-              />
-            ))
-          )}
+          {s.pinnedSessions.map((row) => (
+            <SessionRow
+              key={row.id}
+              session={row}
+              pinned
+              active={currentSessionId === row.id}
+              onOpenChat={s.openChatIn}
+              onTogglePin={() => s.togglePin(row.id)}
+              onRename={(t) => s.renameSession(row.id, t)}
+              onArchive={() => s.archiveSession(row.id)}
+              onDelete={() => s.requestDelete(row.id)}
+              onContinue={() => s.continueSession(row.id)}
+            />
+          ))}
         </div>
       )}
 
@@ -92,6 +93,6 @@ export default function AiSidebarPinned({
           onCancel={s.cancelDelete}
         />
       )}
-    </>
+    </div>
   );
 }

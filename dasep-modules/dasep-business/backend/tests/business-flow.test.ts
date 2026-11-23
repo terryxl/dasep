@@ -62,7 +62,16 @@ test('模块工具链路：dispatch 建单 → channel 裁决 → 结果下行 �
   // ── 审批中枢单例 stub（dispatch/channel 惰性取 store + registry）──────
   const registry = createApprovalToolRegistry()
   for (const reg of buildBusinessWriteRegistrations()) {
-    registry.register(reg as ApprovalToolRegistration)
+    // P1-4 起「只有审核人本人能裁决」：本用例模拟 SaaS 多用户，单据审核人是 `role:finance-manager`
+    // （fixture 的 r5），所以把当前登录主体的角色补上 finance-manager —— 否则裁决会被正确拒绝。
+    const scopePatch = {
+      roles: [...((reg.policy?.roles ?? []) as readonly string[]), 'finance-manager'],
+    }
+    registry.register(
+      (reg.policy === undefined
+        ? reg
+        : { ...reg, policy: { ...reg.policy, ...scopePatch } }) as ApprovalToolRegistration,
+    )
   }
   setApprovalCenter({ store, registry } as unknown as ApprovalCenter)
 
@@ -115,7 +124,7 @@ test('模块工具链路：dispatch 建单 → channel 裁决 → 结果下行 �
   // ── ③ 模块审核 channel 裁决：同意 → 自动执行 + 结果下行 ───────────────
   const methods = businessApprovalChannelMethods()
   const respond = await methods['ticket/respond']({ taskId, approve: true, by: 'role:admin', comment: '同意' })
-  assert.equal(respond.ok, true, '裁决应成功')
+  assert.equal(respond.ok, true, `裁决应成功：${JSON.stringify(respond)}（审核人=${JSON.stringify(created!.approver)}）`)
   assert.equal(respond.status, 'approved', '同意 → approved')
   assert.ok((respond as { effect?: unknown }).effect !== undefined, '批后应自动执行（effect 非空）')
 

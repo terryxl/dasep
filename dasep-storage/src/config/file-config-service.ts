@@ -17,7 +17,11 @@
 import { join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import {
+    BUSINESS_APPROVAL_FILE,
     DEFAULT_PREFERENCE_MAX_CHARS,
+    PERMISSION_MATRIX_FILE,
+    builtinBusinessApprovalConfig,
+    builtinPermissionMatrix,
     mergePluginConfig,
     validatePatch,
     type ConfigValue,
@@ -194,6 +198,15 @@ export class FileConfigService implements IConfigService {
      */
     async ensureConfigFiles(): Promise<void> {
         mkdirSync(this.configDir, { recursive: true })
+        // 业务审批策略（`business-approval.json`）首次运行也落盘：
+        // **不清空、不合并** —— 用户手改的是这一份，系统只补"不存在"这一种情况。
+        // 内容 = `dasep-common` 的内置默认（与云端 `ApprovalPolicyDto` 同形编译），
+        // 因此干净装机上「去目录里自己改」这条路径才真的成立；dev 侧由 dev-all 播种
+        // 仓库 `config/` 的完整模板（含 rules / authorization），两者字段同构。
+        this.seedBusinessApprovalFile()
+        // 本地平台权限矩阵（`permission-matrix.json`）同样首次落盘 —— 否则干净装机上
+        // "沙箱三档 / 工具集轴"只能靠内置降级，用户连改的地方都没有。
+        this.seedPermissionMatrixFile()
         const target = join(this.configDir, `${GLOBAL_SECTION}.json`)
         if (!existsSync(target)) {
             writeFileSync(target, JSON.stringify(GLOBAL_TEMPLATE, null, 2) + '\n', 'utf8')
@@ -216,8 +229,49 @@ export class FileConfigService implements IConfigService {
         }
     }
 
-    // ---------- 插件配置 ----------
+    /**
+     * 首次运行把业务审批策略落盘（`<configDir>/business-approval.json`）。
+     *
+     * 三条纪律：
+     * 1. **已存在就完全不动**（用户可能手改过；策略是"更严者胜"的安全面，绝不能被系统覆盖）；
+     * 2. 内容取 `builtinBusinessApprovalConfig()` —— 与加载器的降级口径**同一份**，
+     *    避免"文件里的默认"和"内置的默认"是两套（那会让人以为改了文件没生效）；
+     * 3. 写不进去（只读目录 / 被占用）只静默跳过：配置问题不得阻断启动，
+     *    加载器届时走内置降级，判定仍 fail-closed（写类照样建单）。
+     */
+    private seedBusinessApprovalFile(): void {
+        const target = join(this.configDir, BUSINESS_APPROVAL_FILE)
+        if (existsSync(target)) return
+        try {
+            writeFileSync(target, JSON.stringify(builtinBusinessApprovalConfig(), null, 2) + '\n', 'utf8')
+        } catch {
+            // 同上：不阻断启动
+        }
+    }
 
+    /**
+     * 首次运行把本地平台权限矩阵落盘（`<configDir>/permission-matrix.json`）。
+     *
+     * 与 `seedBusinessApprovalFile()` 完全同一套纪律：
+     * 1. **已存在就完全不动**（用户可能手改过；这是安全面）；
+     * 2. 内容取 `builtinPermissionMatrix()` —— 与加载器降级口径同一份，不另写一套默认；
+     * 3. 写不进去只静默跳过（加载器会降级，判定不会变成"什么都能干"）。
+     *
+     * 为什么必须落盘：不带文件的装机上，用户对"沙箱档位 / 命令分类 / 工具集轴"只能看内置
+     * 降级值，无法按 docs 手改；而这份表**绝不下发**（云端不管 agent 能不能跑 shell），
+     * 本地文件就是唯一入口。
+     */
+    private seedPermissionMatrixFile(): void {
+        const target = join(this.configDir, PERMISSION_MATRIX_FILE)
+        if (existsSync(target)) return
+        try {
+            writeFileSync(target, JSON.stringify(builtinPermissionMatrix(), null, 2) + '\n', 'utf8')
+        } catch {
+            // 不阻断启动
+        }
+    }
+
+    // ---------- 插件配置 ----------
     /**
      * 读生效配置：schema 默认值 ← config/plugins/{pluginId}.json 稀疏覆盖。
      *

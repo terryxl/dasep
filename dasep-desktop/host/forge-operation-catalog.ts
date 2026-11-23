@@ -16,11 +16,25 @@
  *
  * - 清单里没有 `capabilityId` 的老条目：按物理名尾部的 `_<kind>` 补算（`capabilityIdFromToolName`）；
  *   补不出来就不给 capability，闸门那边会当成「不在目录里」处理；
- * - 风险等级先按 kind 给兜底值（delete=high / update|create=medium / list|get=low），
- *   契约里有 `x-risk-level` 时**以契约为准**（这条留给契约侧后续接入，别在这里编）。
+ * - 风险等级走**与后端目录同一个解析器**（`@dasep-ai/common` 的 `resolveOperationRisk`）：
+ *   优先用部署清单里落盘的契约 `x-risk-level`（`StoredOp.risk`，生成工具时写入），
+ *   其次用本地配置 `defaults.<verb>.risk`，最后内置兜底。**不在这里另编一套 kind 表** ——
+ *   否则同一个 toolId 在页面按钮与对话窗口会显示两个风险等级。
  */
-import { capabilityIdFromToolName, defaultRiskOf, listDeployments, operationVerbOf, parseCapabilityId } from '@dasep-ai/storage'
-import type { AuthorizationEntry, CapabilityKind, OperationDescriptor, OperationVerb, RiskLevel } from '@dasep-ai/common'
+import {
+  capabilityIdFromToolName,
+  listDeployments,
+  operationVerbOf,
+  parseCapabilityId,
+} from '@dasep-ai/storage'
+import {
+  assetEffectOf,
+  resolveOperationRisk,
+  type AuthorizationEntry,
+  type CapabilityKind,
+  type OperationDescriptor,
+  type OperationVerb,
+} from '@dasep-ai/common'
 
 /** 读一次目录（**每次判定都重读**：生成/删除工具之后立即生效，不需要重启）。 */
 export function listForgeOperations(): OperationDescriptor[] {
@@ -35,7 +49,6 @@ export function listForgeOperations(): OperationDescriptor[] {
       const parsed = parseCapabilityId(capabilityId)
       const kind: CapabilityKind = parsed?.kind ?? (op.op.kind as CapabilityKind)
       const verb = operationVerbOf(kind) as OperationVerb
-      const risk = defaultRiskOf(kind) as RiskLevel
       out.push({
         toolId: op.name,
         connectorId: systemId,
@@ -45,7 +58,7 @@ export function listForgeOperations(): OperationDescriptor[] {
         verb,
         // 写类默认走 L4 approve；读类不进审批单（由 policy 决定 pass）
         writeLike: verb !== 'query',
-        risk,
+        risk: resolveOperationRisk({ verb, capability: kind, declared: op.risk }),
         defaultDataScope: { kind: 'all' },
       })
     }
@@ -62,29 +75,36 @@ export function findForgeOperation(toolName: string): OperationDescriptor | unde
  * 目录对应的**授权条目**（`assets[]`）。
  *
  * 本地形态下「已经部署到本机」就是授权本身：用户在设置页点了「生成工具」，
- * 这些 op 才存在。所以给每个 op 一条 `allow` 条目 —— 否则 `decideToolExecution`
+ * 这些 op 才存在。所以给每个 op 一条条目 —— 否则 `decideToolExecution`
  * 的 fail-closed（无条目 = 拒绝）会把 list 也一起拒掉，等于开闸即全锁。
+ *
+ * P1-3：效果不再恒 `allow`，由 `config/business-approval.json#authorization` 决定
+ * （可按系统 / 能力 / 工具名 deny）。**后端目录调的是同一个 `assetEffectOf`**，
+ * 所以页面按钮、对话窗口、MCP 出口不会各说各话。
  *
  * 云接通后这里换成读云端 `AuthorizedAssetsDto`；**判定代码不变**。
  */
 export function listForgeAuthorizationEntries(): AuthorizationEntry[] {
   const out: AuthorizationEntry[] = []
   for (const op of listForgeOperations()) {
+    const effect = assetEffectOf({ systemId: op.connectorId, toolId: op.toolId, capability: op.capability })
     out.push({
       assetId: op.toolId,
       kind: 'operation',
       name: op.toolId,
       installState: 'granted',
-      effect: 'allow',
+      effect,
     })
   }
   for (const connectorId of listForgeConnectorIds()) {
+    // 连接器级也走同一段配置（`systems.<id>.defaultEffect`），否则"整系统关掉"只关一半
+    const effect = assetEffectOf({ systemId: connectorId, toolId: `connector/${connectorId}` })
     out.push({
       assetId: `connector/${connectorId}`,
       kind: 'connector',
       name: connectorId,
       installState: 'granted',
-      effect: 'allow',
+      effect,
     })
   }
   return out

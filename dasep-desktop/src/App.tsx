@@ -268,7 +268,18 @@ export default function App() {
           ) : moduleWs ? (
             <ModuleWorkspace ws={moduleWs} />
           ) : (
-            <Home onOpenSettings={openSettings} />
+            // 首页块可跳到壳内页面（如审批块「打开审批中心 →」→ page=approvals）；
+            // 只放行**当前已存在**的页面：非法 id（模块未装配 / 写错）直接忽略，不抛错。
+            <Home
+              onOpenSettings={openSettings}
+              onOpenPage={(pageId) => {
+                if (pageId === "home" || pageId === "chat" || pageId === "market" || pageId === "settings" || pageId === "approvals") {
+                  setPage(pageId);
+                } else if (registry.workspaces().some((w) => w.id === pageId)) {
+                  setPage(pageId);
+                }
+              }}
+            />
           )}
         </Suspense>
       </Layout>
