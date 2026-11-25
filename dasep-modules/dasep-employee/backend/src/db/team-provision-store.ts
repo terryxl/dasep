@@ -21,6 +21,7 @@ import {
   type TeamProvisionResult,
 } from '../domain/team-provision/contract.ts'
 import { normalizeTeamPrompt } from '../domain/team-prompt.ts'
+import { assignEmployeeAvatars } from '../domain/employee-avatar.ts'
 import { defaultTeamWorkspace, ensureDir } from '../workspace-defaults.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-provision')
@@ -110,6 +111,18 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
 
   const teamId = randomUUID()
   const teamName = uniqueName(draft.teamName, taken)
+  /**
+   * 员工头像（2026-11-25）：草案不带头像，落库若留 NULL 就全靠名字映射 ——
+   * 而模型起的名字（「菜单运营专员」这类）不在老模板里，于是**一批员工全是同一张默认蓝人形**。
+   * 这里按批分配不同 id：同批不重样、优先避开全库已用、同 seed 结果稳定（重试不换图）。
+   */
+  const usedAvatars = await db.query<{ avatar: string | null }>(
+    'SELECT avatar FROM dasep_employee WHERE avatar IS NOT NULL',
+  )
+  const employeeAvatars = assignEmployeeAvatars(draft.employees.length, {
+    seed: teamName,
+    taken: usedAvatars.map((r) => r.avatar),
+  })
   const memberCount = draft.employees.length + 1
   const quota: Record<string, number> = { ...(draft.quota ?? {}) }
   // 别让草案自己把自己卡住：成员数含内置管家，两个上限都要兜住。
@@ -143,8 +156,8 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
           `INSERT INTO dasep_employee
              (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope,
               context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
-           VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, NULL)`,
-          [row.id, row.name, e.role, e.persona, e.sandboxMode, JSON.stringify(e.tags)],
+           VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, ?)`,
+          [row.id, row.name, e.role, e.persona, e.sandboxMode, JSON.stringify(e.tags), employeeAvatars[i] ?? null],
         )
         for (const skill of row.skills) {
           await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [row.id, skill])

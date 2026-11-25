@@ -1462,8 +1462,12 @@ export function TeamChat(props: TeamChatProps) {
                                         运行会话）=「准备中…」；已登记 =「思考执行中…」（投喂已受理、
                                         员工会话正在执行）；Lead 保持「分析分派中…」（它在做路由/分派，
                                         不是普通回复）。群聊消息落 SQLite、拿不到 turn 事件流，
-                                        这是现有数据源下能区分的两档关键节点。 */}
-                                    {r.isLead ? '分析分派中…' : (r.sessionId !== '' ? '思考执行中…' : '准备中…')}
+                                        这是现有数据源下能区分的两档关键节点。
+                                        2026-11-25：文案走 .thinkingText 动态扫光（与主程序执行块同一套），
+                                        排队/停止等附属物仍静态。 */}
+                                    <span className={msg.thinkingText}>
+                                        {r.isLead ? '分析分派中…' : (r.sessionId !== '' ? '思考执行中…' : '准备中…')}
+                                    </span>
                                     {r.queued > 0 && <span className={styles.tmQueueHint}>（还有 {r.queued} 条排队）</span>}
                                     {/* 群聊叫停（2026-11-06 方案 A·③）：打断该员工当前轮 ——
                                         部分已聚合回复照常进群 + turn/end aborted 落「回复中断」状态行。

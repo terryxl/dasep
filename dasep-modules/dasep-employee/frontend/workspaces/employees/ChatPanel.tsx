@@ -555,7 +555,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     const echoes: ChatMessage[] = []
     for (const r of dm.turns) {
       echoes.push({ id: `zm-${r.id}-u`, messageId: null, role: 'user' as const, text: r.userText, reasoning: null, at: new Date(r.at), seq: null, attachments: [] })
-      echoes.push({ id: `zm-${r.id}-a`, messageId: null, role: 'ai' as const, text: r.replyText, reasoning: null, at: new Date(r.at + 1), seq: null, attachments: [] })
+      // 2026-11-25：任务仍在跑（pending）时的 reply_text 是占位文案 ⇒ 标 liveText，
+      // 渲染层走动态扫光行；done/failed 后同一条自然回落成普通正文（不用改文案）。
+      echoes.push({
+        id: `zm-${r.id}-a`, messageId: null, role: 'ai' as const, text: r.replyText, reasoning: null,
+        at: new Date(r.at + 1), seq: null, attachments: [],
+        ...(r.jobStatus === 'pending' ? { liveText: true } : {}),
+      })
     }
     if (echoes.length === 0) return base
     const merged = [...base]

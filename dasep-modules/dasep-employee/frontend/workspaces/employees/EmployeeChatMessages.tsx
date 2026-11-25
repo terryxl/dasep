@@ -48,6 +48,12 @@ interface ChatMsg {
   attachments?: ReadonlyArray<{ kind: 'file' | 'image'; name: string }>
   /** MCP-UI 挂载点：本轮 AI 消息执行过命中 mock 注册表的工具时，由 ChatPanel 投影后附加；无则 null。 */
   mockUi?: MockUiDefinition | null
+  /**
+   * 这条 AI 正文是**执行中的中间回复**（2026-11-25）：本地后台任务（如建团队草案）还在跑，
+   * 库里的 reply_text 只是占位文案。渲染时走动态扫光行（与主程序「思考执行」同一套），
+   * 任务一结束（done/failed）该标记消失，自动回落成普通正文。
+   */
+  liveText?: boolean
 }
 
 /** 引用条跳转请求（由 ChatPanel 的引用条点击发起，token 变化即触发一次定位）。 */
@@ -482,14 +488,23 @@ const MessageRow = memo(function MessageRow({
         {showThinking && (
           <div className={styles.thinking}>
             <span className={styles.thinkingDot} />
-            {phaseLabelOf(phase)}
+            <span className={styles.thinkingText}>{phaseLabelOf(phase)}</span>
           </div>
         )}
         {/* 正文气泡 */}
         <div className={styles.aiBubble}>
           {msg.text ? (
-            // linkFiles 默认 true：本地路径可点 → 右侧分屏打开（见 ChatPanel 的 SplitLayout）
-            <MarkdownText text={msg.text} />
+            msg.liveText ? (
+              /* 执行中的中间回复（2026-11-25）：不渲染成正文，走与「思考执行」同款的动态扫光行
+                 —— 仍在跑，读者一眼看出这不是定稿。 */
+              <div className={styles.thinking}>
+                <span className={styles.thinkingDot} />
+                <span className={styles.thinkingText}>{msg.text}</span>
+              </div>
+            ) : (
+              // linkFiles 默认 true：本地路径可点 → 右侧分屏打开（见 ChatPanel 的 SplitLayout）
+              <MarkdownText text={msg.text} />
+            )
           ) : showEmptyReplyHint ? (
             /* 空回复说明（2026-11-02）：推理模型把输出预算花在思考上、正文零字时，
                此前气泡一直空着像「卡死」。按正常回复样式给出原因 + 出路（重发 / 换模型）。
@@ -947,7 +962,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
               </div>
               <div className={styles.thinking}>
                 <span className={styles.thinkingDot} />
-                {phaseLabelOf(phase)}
+                <span className={styles.thinkingText}>{phaseLabelOf(phase)}</span>
               </div>
             </div>
           </div>

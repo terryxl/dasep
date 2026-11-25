@@ -331,14 +331,54 @@
   color: var(--brand);
 }
 
-/* 思考执行中…（瞬态，仅 working 时挂最后一条 AI） */
+/* 思考执行中…（瞬态，仅 working 时挂最后一条 AI）
+   2026-11-25 用户定版：执行中的活动文案改成**动态扫光**，与主程序任务对话
+   「思考执行 · 共用时」的 execTitleScan 同一套（渐变手电筒高光 2s 线性循环）；
+   基色统一 --text-3（#9aa3b2），高光峰值借用 --text，暗色/亮色主题都读得清。 */
 .thinking {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12.5px;
-  color: var(--text-3);
+  color: var(--text-3, #9aa3b2);
   padding: 1px 0;
+}
+/* 活动文案本体：只给文本上扫光，圆点/排队提示等附属物不上。 */
+.thinkingText {
+  background-image: linear-gradient(
+    100deg,
+    var(--text-3, #9aa3b2) 0%,
+    var(--text-3, #9aa3b2) 38%,
+    var(--text, #e6e8eb) 50%,
+    var(--text-3, #9aa3b2) 62%,
+    var(--text-3, #9aa3b2) 100%
+  );
+  background-repeat: repeat;
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: emp-thinking-scan 2s linear infinite;
+  will-change: background-position;
+}
+/* 200% → 0%：光从左往右扫；两端差一个平铺周期，循环无缝（不会「扫到一半字没了」）。 */
+@keyframes emp-thinking-scan {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+/* 尊重系统「减少动态效果」：退回静态 --text-3 文字。 */
+@media (prefers-reduced-motion: reduce) {
+  .thinkingText {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--text-3, #9aa3b2);
+  }
 }
 /* max-tokens 空回复说明（2026-11-02）：按回复样式落在气泡里，弱化色不至于像错误弹窗。 */
 .emptyReplyHint {

@@ -204,11 +204,26 @@ export const EMPLOYEE_AVATARS: Record<string, { bg: string; icon: ReactNode }> =
   项目经理: { bg: "linear-gradient(135deg, #38bdf8, #2563eb)", icon: board },
 };
 
-/** 取数字员工头像：命中模板名给分色渐变；否则默认（undefined = 沿用 .ic 原有品牌渐变）。 */
+/** 稳定 32 位哈希（与后端 employee-avatar.ts 同算法）。 */
+function seedOf(text: string): number {
+  let h = 0;
+  for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+/**
+ * 取数字员工头像：命中模板名给分色渐变；否则**按名字哈希在头像目录里稳定取一项**。
+ *
+ * 2026-11-25 用户反馈「技能建的员工头像全一样」：技能建团队不带头像，落库 avatar 为 NULL，
+ * 这里原先一律回默认蓝人形 → 一批员工全长一个样。改成哈希取目录项后，存量员工也立刻
+ * 各不相同的配色；新建员工则由后端按批分配 avatar id（更可靠，同批必不重样）。
+ * 命中老模板名（人事助理/内容运营…）仍然优先，保持市场卡片的原有观感。
+ */
 export function employeeAvatar(name: string): { bg?: string; icon: ReactNode } {
   const hit = EMPLOYEE_AVATARS[name];
   if (hit) return hit;
-  return { icon: user };
+  const choice = AVATAR_CHOICES[seedOf(name) % AVATAR_CHOICES.length];
+  return choice ?? { icon: user };
 }
 
 // ── 头像选择目录（新建/编辑数字员工的「头像」字段数据源） ──

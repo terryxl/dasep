@@ -20,6 +20,8 @@ export * from './intent.ts'
 export * from './team-provision/contract.ts'
 // 群级提示词（2026-11-25）：合并语义纯函数。零依赖，DAO 与技能建团队共用同一份规则。
 export * from './team-prompt.ts'
+// 员工头像分配（2026-11-25）：批量建员工时按批分不同头像 id。零依赖，DAO 与单测共用。
+export * from './employee-avatar.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
 export * from './employee-settings.ts'

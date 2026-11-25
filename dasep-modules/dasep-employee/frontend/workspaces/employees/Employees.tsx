@@ -543,8 +543,13 @@ export default function Employees() {
   )
 
   /**
-   * 员工 tab 混排行：员工 + 群聊合并，置顶在最前、其余按最近对话时间倒序。
-   * （原来的「Lead 置顶」规则被置顶功能取代——想常驻就把谁置顶。）
+   * 员工 tab 混排行：员工 + 群聊合并，三档排序。
+   *
+   * 1) 手动置顶（pin）—— 用户自己钉的最优先；
+   * 2) **内置管家默认置顶**（2026-11-25 用户定版）：`isBuiltin` 的员工即使没手动置顶、
+   *    近期也没有对话，也排在普通条目之前 —— 它是系统级协调者，翻历史找不到它很费劲；
+   *    想让它让位就给别的条目手动置顶（手动 > 默认）。
+   * 3) 其余按最近对话时间倒序。
    */
   const empTabRows = useMemo<EmpTabRow[]>(() => {
     const rows: EmpTabRow[] = [
@@ -554,7 +559,10 @@ export default function Employees() {
     const at = (r: EmpTabRow) => lastActiveMap.get(r.kind === 'employee' ? r.emp.id : r.team.id) ?? 0
     const pinned = (r: EmpTabRow) =>
       r.kind === 'employee' ? pinCtl.isPinnedEmp(r.emp.id) : pinCtl.isPinnedTeam(r.team.id)
-    return rows.sort((a, b) => Number(pinned(b)) - Number(pinned(a)) || at(b) - at(a))
+    /** 2 = 手动置顶，1 = 内置管家（默认置顶），0 = 普通。 */
+    const rank = (r: EmpTabRow): number =>
+      pinned(r) ? 2 : r.kind === 'employee' && r.emp.isBuiltin === true ? 1 : 0
+    return rows.sort((a, b) => rank(b) - rank(a) || at(b) - at(a))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [employees, teams, lastActiveMap, pinCtl.pins])
 
