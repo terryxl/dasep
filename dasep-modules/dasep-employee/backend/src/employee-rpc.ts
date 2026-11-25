@@ -18,7 +18,7 @@ import type { ModuleRpcMethods } from '@dasep-ai/core'
 import { readdir, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
-import { projectRoster, planGoalTasks, parseMentions, normalizeCapabilityAllowlist, unknownCapabilities } from './domain/index.ts'
+import { projectRoster, planGoalTasks, parseMentions, normalizeCapabilityAllowlist, unknownCapabilities, TEAM_PROMPT_MAX_CHARS, lintTeamPrompt, auditTeamPromptPolicy } from './domain/index.ts'
 // 能力白名单「在册」校验真源（与服务端权限矩阵同一份：config/permission-matrix.json，mtime 缓存）
 import { loadPermissionMatrix } from '@dasep-ai/common'
 import { EMPLOYEE_COLLAB_TOOL_SET } from './collab-contract.ts'
@@ -87,6 +87,8 @@ export const EMPLOYEE_METHODS = {
   employeeGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/get`,
   teamList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamList`,
   teamGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamGet`,
+  // 2026-11-25：群设定 ↔ 实际权限漂移审计（只读；P4-a）
+  teamPromptAudit: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamPromptAudit`,
   skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
   // 2026-11-09：一句话建团队（预览只出草案，提交才在单事务里落库）
   teamDraft: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamDraft`,
@@ -760,6 +762,30 @@ export function employeeChannelMethods(
       if (!item) throw new Error(`团队不存在：${id}`)
       return item
     },
+    /**
+     * 2026-11-25（P4-a）：群设定与实际权限的漂移审计。
+     *
+     * 只读、不改任何东西：把群设定里「只读 / 不许发布」这类**明确否定式声明**
+     * 与群 sandboxMode、成员 sandboxMode、成员能力白名单对一遍，冲突就回告警。
+     * 不做硬拦截——设定是人写的中文，硬解析会误杀；让老板在设置页看见"说的和给的不一致"就够了。
+     */
+    'employee/teamPromptAudit': async (args): Promise<{ issues: import('./domain/team-prompt.ts').TeamPromptPolicyIssue[] }> => {
+      const id = requireString(args.id, 'id')
+      const team = await teamStore.get(id)
+      if (!team) throw new Error(`团队不存在：${id}`)
+      const memberNames: import('./domain/team-prompt.ts').TeamPromptAuditMember[] = []
+      for (const m of team.members) {
+        if (m.memberType !== 'employee' || !m.employeeId) continue
+        const emp = await employeeStore.get(m.employeeId)
+        if (!emp) continue
+        memberNames.push({
+          name: emp.name,
+          sandboxMode: emp.sandboxMode,
+          capabilities: emp.capabilityAllowlist,
+        })
+      }
+      return { issues: auditTeamPromptPolicy(team.teamPrompt, { teamSandboxMode: team.sandboxMode, members: memberNames }) }
+    },
     'employee/skillListInstalled': async (): Promise<InstalledSkillWire[]> => {
       const skills = await skillStore.list()
       // 返回全部已登记技能（不再按 enabled 过滤），与聊天输入框「/」弹出层口径对齐：
@@ -1130,6 +1156,32 @@ export function employeeChannelMethods(
         : typeof args.avatar === 'string' && args.avatar.trim() !== '' && args.avatar.trim().length <= 32
           ? args.avatar.trim()
           : undefined
+      // 群级提示词（2026-11-25）：显式传才改（''/null = 清除；未传保留旧值）。
+      // 服务端二次校验长度 —— 前端可绕，这里不动手就等于把「超长静默丢半段」留给了业务侧。
+      let teamPrompt: string | null | undefined
+      if (args.teamPrompt !== undefined) {
+        if (args.teamPrompt === null) {
+          teamPrompt = null
+        } else if (typeof args.teamPrompt !== 'string') {
+          // 2026-11-25 修：这里**不能**用 requireString —— 它拒空串，而「清空本群设定」正是传空串。
+          // 之前的写法让用户永远删不掉已填的设定（截图报错：teamPrompt 必须为非空字符串）。
+          throw new Error('teamPrompt 必须是字符串')
+        } else {
+          const trimmed = args.teamPrompt.trim()
+          if (trimmed.length > TEAM_PROMPT_MAX_CHARS) {
+            throw new Error(`teamPrompt 过长（${trimmed.length} 字，上限 ${TEAM_PROMPT_MAX_CHARS} 字）`)
+          }
+          // P3（2026-11-25）：与技能建团队同一条 lint，别让「管理页能存、技能存不进」两套口径。
+          if (trimmed === '') {
+            teamPrompt = null
+          } else {
+            const lint = lintTeamPrompt(trimmed)
+            if (!lint.ok) throw new Error(lint.reason ?? '群设定内容不合法')
+            const cleaned = lint.cleaned.trim()
+            teamPrompt = cleaned === '' ? null : cleaned
+          }
+        }
+      }
       const detail = await teamStore.upsert({
         id,
         name,
@@ -1138,9 +1190,10 @@ export function employeeChannelMethods(
         quota,
         ...(workspacePath === undefined ? {} : { workspacePath }),
         ...(avatar === undefined ? {} : { avatar }),
+        ...(teamPrompt === undefined ? {} : { teamPrompt }),
       })
-      // U6 管理审计。
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName, workspacePath: detail.workspacePath }) })
+      // U6 管理审计。群设定只记字数与版本，**不落正文**：这是内部分工口径，审计表不该成为第二份副本。
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName, workspacePath: detail.workspacePath, teamPromptChars: detail.teamPrompt.length, teamPromptVersion: detail.teamPromptVersion }) })
       log().info('团队已保存（创建或更新）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamUpsert', fields: { teamId: detail.id, name: detail.name, members: detail.members.length, isNew: id === undefined } })
       return detail
     },

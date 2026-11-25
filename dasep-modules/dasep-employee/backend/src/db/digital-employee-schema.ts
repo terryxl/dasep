@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS dasep_team (
     credential_scope TEXT,
     workspace_path   TEXT,                                       -- 2026-10-29：团队工作空间（任务会话 cwd / 沙箱边界）
     avatar           TEXT,                                       -- 团队头像 id（前端头像目录稳定键，如 'a37'；NULL=未设置→按名字哈希取群头像渲染）
+    team_prompt      TEXT,                                       -- 群级提示词（2026-11-25）：本群设定的正文；NULL/空 = 不注入
+    team_prompt_version INTEGER NOT NULL DEFAULT 0,              -- 群设定的版本号：内容真变更时 +1（审计/复盘定位「这轮按哪版执行」）
     created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
     PRIMARY KEY (id)
@@ -1057,6 +1059,16 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         // 团队头像 id（创建团队时自选，存 dasep_team.avatar）——历史库幂等补列。
         if (!teamNames.has('avatar')) {
             await db.exec('ALTER TABLE dasep_team ADD COLUMN avatar TEXT')
+            changed = true
+        }
+        // 群级提示词（2026-11-25）：群设定的正文与版本号。历史库走幂等补列；
+        // 存量群一律 NULL/0（= 不注入），升级后行为与旧版完全一致，不会凭空多出一段规则。
+        if (!teamNames.has('team_prompt')) {
+            await db.exec('ALTER TABLE dasep_team ADD COLUMN team_prompt TEXT')
+            changed = true
+        }
+        if (!teamNames.has('team_prompt_version')) {
+            await db.exec('ALTER TABLE dasep_team ADD COLUMN team_prompt_version INTEGER NOT NULL DEFAULT 0')
             changed = true
         }
     }

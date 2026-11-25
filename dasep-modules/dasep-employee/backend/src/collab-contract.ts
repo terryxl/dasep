@@ -512,6 +512,14 @@ export interface CollabInfo {
      * 多团队且空间不同 / 未配置 → 不传（写进协议段会让模型以为有那么个目录）。
      */
     workspacePath?: string
+    /**
+     * 当前会话所在群的群级提示词（2026-11-25）。
+     *
+     * ⚠️ 必须按**会话维度**取（`currentTeamIdsForSession`），不能取 `teams` 里的第一个：
+     * `teams` 是「该员工所属的全部团队」，多群员工会拿到别的群的规矩，而且现象只是「口径不对」，
+     * 极难在测试里发现。单聊/试聊恒不传（群设定只在群里生效）。
+     */
+    teamPrompt?: { team: string; text: string }
 }
 
 /** 协作协议 section 标题（assemble sections 里的稳定标识）。 */
@@ -566,6 +574,18 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
         typeof info.workspacePath === 'string' && info.workspacePath !== ''
             ? `【团队工作空间】${info.workspacePath}（团队文件默认读写在这里；往这个目录之外写会触发授权询问）。`
             : ''
+    /**
+     * 群级提示词段（2026-11-25）：把「这个群服务谁、能用到什么数据、能说到什么程度、结果发到哪」
+     * 写进每个进群员工的上下文。位置刻意放在协议段**末尾** —— 段本身已在人设之后，这里再收尾一次，
+     * 让它在「岗位人设 vs 本群规矩」冲突时占据最近、最优先的位置（并显式声明优先）。
+     * 空串/未传 → 一个字都不加（存量群升级后行为与旧版一致）。
+     */
+    const teamPromptNote =
+        info.teamPrompt !== undefined && info.teamPrompt.text.trim() !== ''
+            ? `【本群设定 · ${info.teamPrompt.team}】以下是这个群的管理员设定。` +
+              `它与本提示词前面的岗位人设、通用做法冲突时，**一律以本群设定为准**：\n` +
+              info.teamPrompt.text.trim()
+            : ''
     return {
         title: EMPLOYEE_COLLAB_SECTION_TITLE,
         text:
@@ -578,6 +598,7 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
             '④不确定前文/别人已经说过什么时，先用 team_chat_read 看团队聊天室最近的讨论，再动手。' +
             workspaceNote +
             leadRules +
+            teamPromptNote +
             approvalNotes,
     }
 }

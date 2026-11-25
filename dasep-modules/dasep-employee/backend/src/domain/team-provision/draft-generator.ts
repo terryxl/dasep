@@ -23,6 +23,7 @@ import { DEFAULT_EMPLOYEE_CAPABILITIES } from '../capabilities.ts'
 import {
   TEAM_DRAFT_MAX_BUSINESS_CHARS,
   TEAM_DRAFT_MAX_EMPLOYEES,
+  TEAM_PROMPT_MAX_CHARS,
   businessExcerpt,
   errorContext,
   type TeamDraft,
@@ -129,7 +130,9 @@ const INLINE_METHOD = [
   'capabilities 与 skills 只能从本次给出的可用清单里挑，清单外一律不要写；不确定就留空数组。',
   'sandboxMode：产出文件/物料的岗位用 workspace-write，纯检索/问答/审核类用 read-only，永远不要 danger-full-access。',
   'tags 取用户描述里的业务词，2–4 个。',
-  '只输出一个 JSON 对象：{"teamName":"字符串","employees":[{"key":"英文 kebab-case","name":"中文岗位名","role":"职责","persona":"人设提示词","capabilities":[],"skills":[],"tags":[],"sandboxMode":"workspace-write"}]}。',
+  // 群级提示词（2026-11-25）：这段是「整个群共读」的事实与边界，不是某个岗位的手艺。
+  'teamPrompt 写这个团队「服务谁、能用哪些数据、权限到哪、交付去哪」四项，每人共读；只写事实与边界，不写某个岗位的做法（那属于 persona）；自述里没有的信息就写「待补」，不要编。',
+  `只输出一个 JSON 对象：{"teamName":"字符串","teamPrompt":"字符串","employees":[{"key":"英文 kebab-case","name":"中文岗位名","role":"职责","persona":"人设提示词","capabilities":[],"skills":[],"tags":[],"sandboxMode":"workspace-write"}]}。`,
   '不要 Markdown 代码块、不要解释、不要 business / quota / model 字段，不要把系统管家写进员工清单。',
 ].join('\n')
 
@@ -178,6 +181,7 @@ function buildSystem(briefs: readonly TeamBuilderSkillBrief[] | undefined): stri
     [
       '## 硬约束',
       `- employees 至少 1 个、最多 ${TEAM_DRAFT_MAX_EMPLOYEES} 个；同一份草案里 key 与 name 都不重复。`,
+      `- teamPrompt 可省略；写了就 ≤ ${TEAM_PROMPT_MAX_CHARS} 字，且只写群级事实与边界（服务对象 / 数据口径 / 权限与发布 / 交付去处）。`,
       '只输出 JSON 对象本身，不要代码块、不要前后缀、不要解释。',
     ].join('\n'),
   ].join('\n\n')
@@ -259,7 +263,7 @@ function cleanEmployees(
   })
 }
 
-function parseDraftJson(raw: string): { teamName: string; employees: readonly unknown[] } {
+function parseDraftJson(raw: string): { teamName: string; employees: readonly unknown[]; teamPrompt?: string } {
   const json = extractJsonObject(raw)
   if (json === null) throw new Error('模型没有返回完整的 JSON 对象')
   const parsed: unknown = JSON.parse(json)
@@ -275,7 +279,11 @@ function parseDraftJson(raw: string): { teamName: string; employees: readonly un
   if (employees.length < 1 || employees.length > TEAM_DRAFT_MAX_EMPLOYEES) {
     throw new Error(`employees 数量必须在 1–${TEAM_DRAFT_MAX_EMPLOYEES} 之间`)
   }
-  return { teamName, employees }
+  // 群设定：可选字段。模型没写就留空（团队照建），服务端校验只管长度，不替模型编内容。
+  const teamPrompt = typeof obj.teamPrompt === 'string' && obj.teamPrompt.trim() !== ''
+    ? obj.teamPrompt
+    : undefined
+  return teamPrompt === undefined ? { teamName, employees } : { teamName, employees, teamPrompt }
 }
 
 /**
@@ -346,6 +354,7 @@ export async function buildTeamDraft(business: string, options: BuildDraftOption
       const candidate: unknown = {
         teamName: parsed.teamName,
         business: text,
+        ...(parsed.teamPrompt === undefined ? {} : { teamPrompt: parsed.teamPrompt }),
         employees: cleanEmployees(parsed.employees, skillNames),
       }
       const v = validateTeamDraft(candidate)

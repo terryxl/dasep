@@ -18,6 +18,8 @@ export * from './intent.ts'
 // 2026-11-09：一句话建团队的 wire 契约（零依赖纯类型 + 常量）。只导出 contract.ts —— 同目录的
 // validate/templates 依赖 node:fs 与权限矩阵，进桶会牵连前端 tsc。
 export * from './team-provision/contract.ts'
+// 群级提示词（2026-11-25）：合并语义纯函数。零依赖，DAO 与技能建团队共用同一份规则。
+export * from './team-prompt.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
 export * from './employee-settings.ts'

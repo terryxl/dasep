@@ -22,6 +22,15 @@ export const TEAM_DRAFT_MAX_EMPLOYEES = 6
 export const TEAM_DRAFT_MAX_BUSINESS_CHARS = 2000
 
 /**
+ * 群级提示词长度上限（2026-11-25）。
+ *
+ * 为什么卡在 2000 字：这段每轮都进系统提示（群会话里每名员工都带），
+ * 超过这个量级就不是「设定」而是「手册」，会把身份与边界挤到后面、还白烧 token。
+ * 长文档应该进团队知识库/工作空间，群设定只留「对象 / 数据口径 / 权限与发布 / 交付去处」四项。
+ */
+export const TEAM_PROMPT_MAX_CHARS = 2000
+
+/**
  * 这里**没有**岗位模板 / 默认岗位常量：岗位与团队名一律由模型从用户自述推导，
  * 可用能力与技能清单在每次请求时从权限矩阵、dasep_skill 现读注入提示词。
  */
@@ -47,6 +56,11 @@ export interface TeamDraft {
   teamName: string
   /** 用户原文，仅用于人设上下文与审计留痕。 */
   business: string
+  /**
+   * 群级提示词（2026-11-25）：这个团队「服务对象 / 数据口径 / 权限与发布 / 交付去处」。
+   * 由模型从业务自述里提炼，建群时一次落库；空/缺省 = 不注入（用户可以事后在群设置里补）。
+   */
+  teamPrompt?: string
   employees: TeamDraftEmployee[]
   quota?: Record<string, number>
 }

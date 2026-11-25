@@ -3617,8 +3617,8 @@
 }
 
 /* 2026-11-13：创建群聊页最底部「和管家对话建团队」示例区。
-   六段语料默认全部展开、不折叠、不收进「更多配置」；卡片正文完整可见，
-   外层 .pageForm / .dialog 自带 overflow-y:auto，内容变长由外层滚动承担。 */
+   2026-11-25：默认折叠，点标题展开六段语料；不收进「更多配置」。
+   展开后卡片正文完整可见，外层 .pageForm / .dialog 自带 overflow-y:auto。 */
 .promptSamples {
   display: flex;
   flex-direction: column;
@@ -3636,6 +3636,20 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.promptSamplesHead:hover .promptSamplesTitle {
+  color: var(--brand);
 }
 
 .promptSamplesTitle {
@@ -3651,6 +3665,17 @@
   border: 1px solid var(--brand);
   border-radius: 999px;
   padding: 1px 8px;
+}
+
+.promptSamplesChevron {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--text-3);
+  transition: transform 0.2s ease;
+}
+
+.promptSamplesChevronOpen {
+  transform: rotate(180deg);
 }
 
 .promptSamplesNote {

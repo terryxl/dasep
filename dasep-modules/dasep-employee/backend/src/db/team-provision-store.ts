@@ -20,6 +20,7 @@ import {
   type TeamProvisionEmployeeResult,
   type TeamProvisionResult,
 } from '../domain/team-provision/contract.ts'
+import { normalizeTeamPrompt } from '../domain/team-prompt.ts'
 import { defaultTeamWorkspace, ensureDir } from '../workspace-defaults.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-provision')
@@ -89,6 +90,8 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
     teamName: draft.teamName,
     employees: draft.employees.length,
     business: businessExcerpt(draft.business),
+    // 群设定字数：建团队日志里能直接看出「这次有没有带群设定、带了多长」。
+    teamPromptChars: typeof draft.teamPrompt === 'string' ? draft.teamPrompt.trim().length : 0,
   }
   log().info('团队创建事务开始', { where, ...context })
   const skills = await installedSkillNames(db)
@@ -113,6 +116,11 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
   if (quota.maxMembers !== undefined && quota.maxMembers < memberCount) quota.maxMembers = memberCount
   if (quota.maxEmployees !== undefined && quota.maxEmployees < memberCount) quota.maxEmployees = memberCount
   const workspacePath = defaultTeamWorkspace(teamName)
+  // 群级提示词（2026-11-25）：草案里带出来的「本群设定」。空 = 不注入（团队照建，不因为缺这段卡住）。
+  // 归一规则与 DAO 同源（domain/team-prompt.ts）：trim、空白即 null。
+  // 版本号：有内容即 1（首次落库算第一版），与 employee-store upsert 的「真变更才 +1」口径一致。
+  const teamPrompt = normalizeTeamPrompt(draft.teamPrompt)
+  const teamPromptVersion = teamPrompt === null ? 0 : 1
 
   const created: TeamProvisionEmployeeResult[] = draft.employees.map((e) => ({
     key: e.key,
@@ -148,9 +156,9 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
       await db.exec(
         `INSERT INTO dasep_team
            (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode,
-            credential_scope, workspace_path, avatar)
-         VALUES (?, ?, ?, '{}', '{}', ?, NULL, NULL, ?, NULL)`,
-        [teamId, teamName, leadId, JSON.stringify(quota), workspacePath],
+            credential_scope, workspace_path, avatar, team_prompt, team_prompt_version)
+         VALUES (?, ?, ?, '{}', '{}', ?, NULL, NULL, ?, NULL, ?, ?)`,
+        [teamId, teamName, leadId, JSON.stringify(quota), workspacePath, teamPrompt, teamPromptVersion],
       )
       for (const row of created) {
         await db.exec(

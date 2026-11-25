@@ -136,6 +136,8 @@ export const EMPLOYEE_METHODS = {
   employeeGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/get`,
   teamList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamList`,
   teamGet: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamGet`,
+  // 2026-11-25：群设定 ↔ 实际权限漂移审计（只读；P4-a）
+  teamPromptAudit: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamPromptAudit`,
   skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
   // 2026-11-09：一句话建团队（预览草案 / 确认后提交）
   teamDraft: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamDraft`,
@@ -840,6 +842,9 @@ export function useEmployeeRpc() {
       employeeGet: (id: string) => rpc.call<EmployeeDetail>(EMPLOYEE_METHODS.employeeGet, { args: { id } }),
       teamList: () => rpc.call<TeamDetail[]>(EMPLOYEE_METHODS.teamList, { args: {} }),
       teamGet: (id: string) => rpc.call<TeamDetail>(EMPLOYEE_METHODS.teamGet, { args: { id } }),
+      /** 群设定与实际权限对不对得上（只读；返回空 issues = 一致）。 */
+      teamPromptAudit: (id: string) =>
+        rpc.call<{ issues: import('@domain/index').TeamPromptPolicyIssue[] }>(EMPLOYEE_METHODS.teamPromptAudit, { args: { id } }),
       skillListInstalled: () => rpc.call<InstalledSkillWire[]>(EMPLOYEE_METHODS.skillListInstalled, { args: {} }),
       // S6 员工会话
       chatOpen: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.chatOpen, { args: { employeeId } }),
@@ -955,6 +960,11 @@ export function useEmployeeRpc() {
         workspacePath?: string | null
         /** 头像 id（前端头像目录键；null=清除回默认群头像） */
         avatar?: string | null
+        /**
+         * 本群设定（群级提示词，2026-11-25）：''/null = 清除，不传 = 保留旧值。
+         * 服务端二次校验长度（≤2000 字）。
+         */
+        teamPrompt?: string | null
         /**
          * 群聊成员（employee 型）全量清单：显式传入且非空时服务端**全量替换**成员行
          * （2026-10-30 创建群聊页新增「群聊成员」多选；不传/空数组 = 不动已有成员）。
@@ -1188,3 +1198,4 @@ export function useEmployeeRpc() {
     [rpc],
   )
 }
+

@@ -36,9 +36,9 @@
  *   • 独立页版（TeamCreatePanel）：按钮放进头部标题行右侧（.headAction，与「新建数字员工」同款）。
  * 两处都调同一个 submit()，字段校验与配额解析不会因载体不同而漂移。
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MultiSelectDropdown, getWorkspaceHost, toast } from '@dasep-ai/component'
-import type { EmployeeDetail, TeamDetail, TeamQuota } from '@domain/index'
+import type { EmployeeDetail, TeamDetail, TeamQuota, TeamPromptPolicyIssue } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { GROUP_AVATAR_CHOICES } from './market/employeeAvatars'
 import { TeamBuilderPromptSamples } from './TeamBuilderPromptSamples'
@@ -67,6 +67,18 @@ export interface TeamCreateState {
   /** 团队头像 id（头像目录键；空串 = 未选 ⇒ 提交时随机取一个，2026-11-03）。 */
   teamAvatar: string
   setTeamAvatar: (v: string) => void
+  /**
+   * 本群设定（群级提示词，2026-11-25）：这个群里**所有员工共用**的事实与边界
+   * （服务对象 / 数据口径 / 权限与发布 / 交付去处）。空串 = 不注入。
+   * 岗位方法论（怎么排菜单、怎么算用量）属于员工自己的 Persona，不要写在这里。
+   */
+  teamPrompt: string
+  setTeamPrompt: (v: string) => void
+  /**
+   * 群设定与实际权限的漂移告警（2026-11-25，P4-a）：空数组 = 一致。
+   * 只提示不阻断——设定是人写的中文，硬拦会逼着人改写措辞。
+   */
+  promptIssues: TeamPromptPolicyIssue[]
   /** 编辑模式的目标团队（null = 新建）。 */
   editTeam: TeamDetail | null
   /** 提交中（按钮禁用 / 文案不变）。 */
@@ -138,8 +150,31 @@ export function useTeamCreate(
   const [teamWorkspace, setTeamWorkspace] = useState(editTeam?.workspacePath ?? '') // 团队工作空间绝对路径（空 = 不限定）
   // 头像：空串 = 未选 ⇒ 提交时随机取一个（不再默认固定 a37）。
   const [teamAvatar, setTeamAvatar] = useState(editTeam?.avatar ?? '')
+  // 本群设定（2026-11-25）：编辑时预填库里的值；提交一律显式传（空串 = 清除）。
+  const [teamPrompt, setTeamPrompt] = useState(editTeam?.teamPrompt ?? '')
+  const [promptIssues, setPromptIssues] = useState<TeamPromptPolicyIssue[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  /**
+   * 2026-11-25（P4-a）：拉一次群设定 ↔ 实际权限的漂移审计。
+   * 编辑模式打开表单就拉（老板能当场看见「说的和给的不一致」），保存后再拉一次（成员/设定刚变过）。
+   * 失败静默降级为「无告警」——审计不是保存流程的一部分，不能因为它挡住保存。
+   */
+  const refreshPromptAudit = async (teamId: string): Promise<void> => {
+    if (teamId === '') { setPromptIssues([]); return }
+    try {
+      const r = await rpc.teamPromptAudit(teamId)
+      setPromptIssues(r.issues)
+    } catch {
+      setPromptIssues([])
+    }
+  }
+
+  useEffect(() => {
+    if (editTeam !== null) void refreshPromptAudit(editTeam.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editTeam?.id])
 
   const submit = async () => {
     // 群名称可空（2026-11-02）：不填也允许创建，落库空串，展示层用成员昵称拼名。
@@ -195,6 +230,9 @@ export function useTeamCreate(
         // 一律显式传对象：全空 = `{}`，服务端按「覆盖」落库即为不限制（传 undefined 会保留旧配额，清不掉）。
         quota,
         avatar: finalAvatar,
+        // 本群设定（2026-11-25）：一律显式传 —— 传 undefined 会保留旧值，用户就再也清不掉了。
+        // 不做 slice：长度上限由服务端报错（静默截断会让人以为存进去了，实际只按半段规矩干活）。
+        teamPrompt: teamPrompt.trim(),
         ...(teamWorkspace.trim() === '' ? {} : { workspacePath: teamWorkspace.trim() }),
         // 成员全量替换（服务端口径：显式传且非空才替换）。
         members: finalMembers.map((employeeId) => ({ memberType: 'employee' as const, employeeId })),
@@ -202,6 +240,7 @@ export function useTeamCreate(
       // 顶部 5 秒成功 toast（参考员工编辑页「已保存」口径）；成功后的「留在当前页 / 跳转」
       // 由载体（独立页 / 弹窗）在 onCreated 里按 team 决定。
       toast(editTeam !== null ? '已保存' : name !== '' ? `已创建「${name}」` : '已创建', { kind: 'success' })
+      void refreshPromptAudit(detail.id)
       onCreated(detail)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -221,6 +260,8 @@ export function useTeamCreate(
     quotaMeetings, setQuotaMeetings,
     teamWorkspace, setTeamWorkspace,
     teamAvatar, setTeamAvatar,
+    teamPrompt, setTeamPrompt,
+    promptIssues,
     editTeam,
     busy,
     error,
@@ -329,6 +370,46 @@ export function TeamCreateFields({ state, employees }: {
               onChange={(e) => state.setTeamName(e.target.value)}
             />
           </label>
+          {/* 本群设定（2026-11-25）：群级提示词 —— 这个群里所有员工共用的事实与边界。
+              与员工 Persona 的分工写在 hint 里，避免用户把「怎么排菜单」这类方法论抄到群里（每轮每人都带一份）。 */}
+          <label className={styles.pubField}>
+            <span className={styles.pubLabel}>本群设定（群级提示词；只写这个群的事实与边界，所有员工共读）</span>
+            <textarea
+              className={styles.pubTextarea}
+              value={state.teamPrompt}
+              maxLength={2000}
+              placeholder={
+                '对象：二店 · 堂食+外卖（本群只谈二店）\n' +
+                '数据：只用二店近 4 周销量与本店供货商报价\n' +
+                '权限：改价 / 上活动 / 回评待店长确认；成本与毛利不外显\n' +
+                '交付：成品发本群文字，需人动手的列成待办'
+              }
+              onChange={(e) => state.setTeamPrompt(e.target.value)}
+            />
+            <span className={styles.quotaHint}>
+              只写四类：服务对象 / 数据口径 / 权限与发布 / 交付去处。岗位怎么做写在员工自己的 Persona 里（写在这里每名员工都会重复带一遍）。
+              {state.teamPrompt.length > 0 ? ` 已填 ${state.teamPrompt.length}/2000 字。` : ' 留空 = 不注入。'}
+            </span>
+            {/* P4-a（2026-11-25）：设定里写了「只读/不许发布」，但实际权限给得更宽 —— 提示不阻断。 */}
+            {state.promptIssues.length > 0 && (
+              <div
+                data-testid="team-prompt-issues"
+                style={{
+                  marginTop: 6, padding: '8px 10px', borderRadius: 8,
+                  border: '1px solid rgba(240,160,40,.45)', background: 'rgba(240,160,40,.08)',
+                  fontSize: 12, lineHeight: 1.55,
+                }}
+              >
+                <div style={{ fontWeight: 500, marginBottom: 4 }}>设定与当前权限不一致（仅提示，不影响保存）</div>
+                {state.promptIssues.map((i) => (
+                  <div key={i.code} style={{ marginTop: 2 }}>· {i.message}</div>
+                ))}
+                <div style={{ opacity: .65, marginTop: 4 }}>
+                  要么改设定，要么把对应员工的能力/权限档收窄——否则这条边界只有人守得住。
+                </div>
+              </div>
+            )}
+          </label>
           {/* 工作空间：点击弹出本地目录选择框（桌面壳） */}
           <div className={styles.pubField}>
             <span className={styles.pubLabel}>工作空间（点击选择本地目录；可空 = 不限定）</span>
@@ -407,7 +488,7 @@ export function TeamCreateFields({ state, employees }: {
         </div>
       )}
 
-      {/* ③ 页面最底部：六个行业的「和管家对话建团队」示例，默认全部展开、不折叠。
+      {/* ③ 页面最底部：六个行业的「和管家对话建团队」示例，默认折叠、点标题展开。
           只在新建模式显示；编辑已有群聊时不需要再引导去和管家对话。
           独立页与弹窗版共用本字段区，所以两个新建入口都能看到（各自外层容器可滚动）。 */}
       {state.editTeam === null && <TeamBuilderPromptSamples />}

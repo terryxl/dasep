@@ -669,6 +669,36 @@ async function currentTeamIdsForSession(
 }
 
 /**
+ * 当前会话所在群的「群设定」（2026-11-25）。
+ *
+ * 只认 `currentTeamIdsForSession` 推出的那**一个** teamId：单聊/试聊 → 空 → 不注入；
+ * 群聊 → 群自己；任务会话 → 该任务所属团队。⚠️ **不要**改成读 `collabInfoFor` 的 `teams`
+ * ——那是「该员工所属的全部团队」，多群员工会拿到别的群的规矩，现象只是「口径不对」，测试很难抓到。
+ *
+ * 语义上群设定属群不属人：随会话走、不落员工状态，切群即换设定。
+ * fail-open：查库失败只 warn 返回 undefined，绝不阻断装配（与 persona/记忆段同款）。
+ */
+async function currentTeamPromptFor(
+  teamIds: readonly string[],
+): Promise<{ team: string; text: string } | undefined> {
+  if (teamIds.length === 0 || teamStore === undefined) return undefined
+  const tid = safeId(teamIds[0] ?? '')
+  if (tid === '') return undefined
+  try {
+    const team = await teamStore.get(tid)
+    if (team === undefined) return undefined
+    const text = typeof team.teamPrompt === 'string' ? team.teamPrompt.trim() : ''
+    if (text === '') return undefined
+    // 未命名群（name 允许空串，展示层才拼名）退回 id，避免出现「本群设定 · 」这种半截标题。
+    const label = team.name.trim() === '' ? tid : team.name.trim()
+    return { team: label, text }
+  } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'currentTeamPromptFor' }, err, { teamId: tid })
+    return undefined
+  }
+}
+
+/**
  * P1-2：检索记忆段（会话装配补充注入）。
  * 配置 `memory.retrieval.enabled`（默认关）开时：按当前会话作用域检索相关历史消息，
  * 拼成「检索记忆段」作为状态 md 段的**补充**注入（不影响既有全量注入）；
@@ -1183,6 +1213,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               // ⚠️ 只注入「当前会话所在群」的记忆（单聊=空=只看 SELF.md），绝不带同员工其它群的内容。
               // P1-4：域边界消费 common memoryDomainsForContext(ctx)（ctx 由会话维度推导）。
               const { teamIds, ctx: memoryCtx } = await currentTeamIdsForSession(sessionId)
+              // 群设定（2026-11-25）：与记忆同源（都按会话维度收敛），但用途不同 —— 它进协作协议段末尾。
+              // 放在这里算，是因为「这一轮到底是哪个群」只在会话维度上才答得准。
+              const teamPrompt = await currentTeamPromptFor(teamIds)
               // 长期记忆「与」两个开关（2026-11-03 接线）：
               //   模块总闸 `longConversation.memory.enabled`（设置页「长期记忆」）× 员工级 `long_term_memory`。
               //   此前模块总闸是死配置（设置页能关、实际只认员工级），关掉根本不生效。
@@ -1261,7 +1294,11 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                   collab !== undefined && collab.teams.length > 0
                     ? // selfIsLead 决定是否带 Lead 专属协议段（派活/看板/叫停）——只有 kind='lead'
                       // 才有那批工具，写错会让普通员工去调它没有的工具。
-                      buildCollabProtocolSection({ ...(collab as CollabInfo), selfIsLead: cap.employee.kind === 'lead' })
+                      buildCollabProtocolSection({
+                        ...(collab as CollabInfo),
+                        selfIsLead: cap.employee.kind === 'lead',
+                        ...(teamPrompt === undefined ? {} : { teamPrompt }),
+                      })
                     : null,
                 stateSections,
               })
@@ -1296,6 +1333,12 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                   stateCount: stateSections.length,
                   hasCollab: collab !== undefined && collab.teams.length > 0,
                   workspace,
+                  // 群设定注入结果（2026-11-25）：排查「我填了但我没看到生效」时，
+                  // 三个字段就能定因 —— 没 teamId = 会话不在群里；chars=0 = 该群没设定；
+                  // 有 chars 却没进 wire = 镜像/前端侧问题，不用再猜。
+                  teamId: teamIds.length > 0 ? teamIds[0] : null,
+                  teamPromptTeam: teamPrompt === undefined ? null : teamPrompt.team,
+                  teamPromptChars: teamPrompt === undefined ? 0 : teamPrompt.text.length,
                 },
               })
             }

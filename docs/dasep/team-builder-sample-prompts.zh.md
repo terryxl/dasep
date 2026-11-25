@@ -18,7 +18,7 @@
 | 落点 | `docs/`，**绝不挪进 `skills/team-builder/references/`** |
 
 界面展示同源：`dasep-modules/dasep-employee/frontend/workspaces/employees/teamBuilderPrompts.ts`
-（「创建群聊」页底部的六条示例，由 `TeamBuilderPromptSamples.tsx` 渲染，默认全部展开）。
+（「创建群聊」页底部的六条示例，由 `TeamBuilderPromptSamples.tsx` 渲染，默认折叠，点标题展开）。
 P1–P6 文案与本文逐字一致，改任何一段要同时改这两处，别只改一边。
 
 🔥 **为什么不能放进 references**：`draft-generator.ts#buildSystem()` 会把

@@ -8,9 +8,11 @@
 import { loadPermissionMatrix } from '@dasep-ai/common'
 import { normalizeCapabilityAllowlist, unknownCapabilities } from '../capabilities.ts'
 import { EMPLOYEE_COLLAB_TOOL_SET } from '../../collab-contract.ts'
+import { lintTeamPrompt } from '../team-prompt.ts'
 import {
   TEAM_DRAFT_MAX_BUSINESS_CHARS,
   TEAM_DRAFT_MAX_EMPLOYEES,
+  TEAM_PROMPT_MAX_CHARS,
   type TeamDraft,
   type TeamDraftEmployee,
   type TeamDraftValidation,
@@ -69,6 +71,31 @@ export function validateTeamDraft(raw: unknown): TeamDraftValidation {
 
   const businessRaw = typeof raw.business === 'string' ? raw.business.trim() : ''
   if (businessRaw.length > TEAM_DRAFT_MAX_BUSINESS_CHARS) errors.push('业务描述过长')
+
+  /**
+   * 群级提示词（2026-11-25）：可选字段，缺省 = 不注入（团队照建）。
+   * 超长**报错而不截断**：静默截断会让用户以为写进去了，实际群里每个员工都按半段规矩干活，
+   * 这种错在业务结果上表现成「口径飘了」，极难归因。
+   */
+  let teamPrompt: string | undefined
+  if (raw.teamPrompt !== undefined && raw.teamPrompt !== null) {
+    if (typeof raw.teamPrompt !== 'string') {
+      errors.push('群设定必须是字符串')
+    } else {
+      const t = raw.teamPrompt.trim()
+      if (t.length > TEAM_PROMPT_MAX_CHARS) {
+        errors.push(`群设定过长（${t.length} 字，上限 ${TEAM_PROMPT_MAX_CHARS} 字）`)
+      } else if (t !== '') {
+        // P3（2026-11-25）：进 system 段的东西先过 lint——隐形字符剔掉，覆盖型指令直接报错。
+        const lint = lintTeamPrompt(t)
+        if (!lint.ok) {
+          errors.push(lint.reason ?? '群设定内容不合法')
+        } else {
+          teamPrompt = lint.cleaned.trim()
+        }
+      }
+    }
+  }
 
   if (!Array.isArray(raw.employees) || raw.employees.length === 0 || raw.employees.length > TEAM_DRAFT_MAX_EMPLOYEES) {
     errors.push(`员工数量必须在 1–${TEAM_DRAFT_MAX_EMPLOYEES} 之间`)
@@ -135,6 +162,7 @@ export function validateTeamDraft(raw: unknown): TeamDraftValidation {
 
   if (errors.length > 0 || teamName === undefined) return { ok: false, errors }
   const draft: TeamDraft = { teamName, business: businessRaw, employees }
+  if (teamPrompt !== undefined) draft.teamPrompt = teamPrompt
   if (quota !== undefined && Object.keys(quota).length > 0) draft.quota = quota
   return { ok: true, errors: [], draft }
 }

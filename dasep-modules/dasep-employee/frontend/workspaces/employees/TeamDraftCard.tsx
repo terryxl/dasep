@@ -50,9 +50,14 @@ const btn: CSSProperties = {
   fontSize: 13,
 }
 
+/** 与后端 `TEAM_PROMPT_MAX_CHARS` 对齐（2026-11-25） */
+const TEAM_PROMPT_MAX = 2000
+
 export function TeamDraftCard({ draft, onCancel, onConfirmed, onError }: TeamDraftCardProps) {
   const rpc = useEmployeeRpc()
   const [teamName, setTeamName] = useState(draft.teamName)
+  // 2026-11-25：群级提示词（本群设定）——草案没给就留空，确认前可在这里改/补/清空。
+  const [teamPrompt, setTeamPrompt] = useState(draft.teamPrompt ?? '')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -61,7 +66,12 @@ export function TeamDraftCard({ draft, onCancel, onConfirmed, onError }: TeamDra
     setSubmitting(true)
     setError(null)
     try {
-      const result = await rpc.teamProvision({ ...draft, teamName: teamName.trim() || draft.teamName })
+      const trimmedPrompt = teamPrompt.trim()
+      const result = await rpc.teamProvision({
+        ...draft,
+        teamName: teamName.trim() || draft.teamName,
+        ...(trimmedPrompt === '' ? {} : { teamPrompt: trimmedPrompt }),
+      })
       onConfirmed(result)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -94,6 +104,27 @@ export function TeamDraftCard({ draft, onCancel, onConfirmed, onError }: TeamDra
             background: 'transparent', color: 'inherit',
           }}
         />
+      </label>
+      <label style={{ display: 'block', marginBottom: 10 }}>
+        <div style={{ opacity: .8, marginBottom: 4 }}>本群设定（全员共读，可留空）</div>
+        <textarea
+          aria-label="本群设定"
+          data-testid="team-draft-prompt"
+          value={teamPrompt}
+          maxLength={TEAM_PROMPT_MAX}
+          rows={4}
+          placeholder="只写四类事实与边界：服务对象（哪家店/什么客群）/ 数据口径（营业额、菜品命名…）/ 权限与发布（谁能发布、谁能改价）/ 交付去处（发哪个群、交给谁）"
+          onChange={(e) => setTeamPrompt(e.target.value)}
+          style={{
+            width: '100%', minWidth: 0, padding: '6px 8px', fontSize: 12, lineHeight: 1.55,
+            border: '1px solid rgba(128,128,128,.4)', borderRadius: 6,
+            background: 'transparent', color: 'inherit', resize: 'vertical',
+            fontFamily: 'inherit',
+          }}
+        />
+        <div style={{ opacity: .55, fontSize: 11, marginTop: 2 }}>
+          {teamPrompt.trim().length} / {TEAM_PROMPT_MAX} · 岗位方法论请写在员工 Persona，别写这里
+        </div>
       </label>
       <div style={{ opacity: .8, marginBottom: 4 }}>拟创建 {draft.employees.length} 名数字员工：</div>
       <div style={{ maxHeight: 220, overflowY: 'auto' }}>

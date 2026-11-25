@@ -115,6 +115,13 @@ export interface Team {
     workspacePath: string | null
     /** 头像 id（前端头像目录稳定键，如 'a37'；null=未设置 → 前端按名字哈希取群头像渲染）。 */
     avatar: string | null
+    /**
+     * 群级提示词（2026-11-25）：这个群的设定正文（服务对象 / 数据口径 / 权限与发布 / 交付去处）。
+     * 空串 = 未设定 → 装配时该段不注入。语义上「属群」不「属人」，所以存在这张表而不是员工表。
+     */
+    teamPrompt: string
+    /** 群设定版本号：内容真变更时 +1，供审计与「这轮按哪版执行」复盘。 */
+    teamPromptVersion: number
     createdAt: number
     updatedAt: number
 }
@@ -156,6 +163,11 @@ export interface TeamInput {
     workspacePath?: string | null
     /** 头像 id（前端头像目录键；null=清除回默认群头像） */
     avatar?: string | null
+    /**
+     * 群级提示词（2026-11-25）：合并更新语义 —— 显式传（含 ''/null = 清除）覆盖，未传保留旧值。
+     * 长度上限由 RPC 侧把关（TEAM_PROMPT_MAX_CHARS），DAO 只做 trim。
+     */
+    teamPrompt?: string | null
     members?: TeamMemberInput[]
 }
 

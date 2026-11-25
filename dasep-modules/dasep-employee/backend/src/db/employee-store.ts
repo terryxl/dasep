@@ -12,7 +12,7 @@
  * 脏值归一：status / member_type 字面量非法 → 该行按默认处理（active / 直接判非法跳过），
  * 读路径不因脏数据整体失败（与 skill-store 口径一致）。
  */
-import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations } from '../domain/index.ts'
+import { missingSkillReferences, normalizeEmployeeStatus, quotaViolations, resolveTeamPrompt } from '../domain/index.ts'
 import { type Employee, type EmployeeChatKind, type EmployeeDetail, type EmployeeInput, type EmployeeSession, type EmployeeSessionStatus, type EmployeeStatus, type IEmployeeSessionStore, type Team, type TeamDetail, type TeamInput, type TeamMember, type TeamMemberInput, type TeamMemberType } from '../domain/index.ts'
 import { getDefaultLogger, logCatch, type IAppDb } from '@dasep-ai/common'
 import { randomUUID } from 'node:crypto'
@@ -115,6 +115,8 @@ interface RawTeamRow {
     credential_scope: string | null
     workspace_path: string | null
     avatar: string | null
+    team_prompt: string | null
+    team_prompt_version: number
     created_at: number
     updated_at: number
 }
@@ -149,6 +151,9 @@ function toTeam(r: RawTeamRow): Team {
         credentialScope: r.credential_scope,
         workspacePath: r.workspace_path,
         avatar: r.avatar,
+        // 群级提示词：NULL（存量群）与空串统一成 ''，调用方只需判一次空。
+        teamPrompt: typeof r.team_prompt === 'string' ? r.team_prompt : '',
+        teamPromptVersion: Number.isFinite(Number(r.team_prompt_version)) ? Number(r.team_prompt_version) : 0,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
     }
@@ -585,6 +590,12 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
             const avatar = input.avatar !== undefined
                 ? (typeof input.avatar === 'string' && input.avatar.trim() !== '' && input.avatar.trim().length <= 32 ? input.avatar.trim() : null)
                 : (prevTeam?.avatar ?? null)
+            // 群级提示词（2026-11-25）：与 workspacePath/avatar 同款合并语义，但规则收在
+            // domain/team-prompt.ts 里（未传=保留、''=清除、内容真变才 +1 版本），
+            // 因为「技能建团队」和「群设置保存」走的是两条不同的写库路径，语义必须同源。
+            const promptResolution = resolveTeamPrompt(prevTeam?.team_prompt ?? null, input.teamPrompt)
+            const teamPrompt = promptResolution.prompt
+            const teamPromptVersion = (prevTeam?.team_prompt_version ?? 0) + (promptResolution.changed ? 1 : 0)
             if (members.length > 0) {
                 const violations = quotaViolations(quota, {
                     members: members.length,
@@ -597,14 +608,15 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
             await db.transaction(async () => {
                 await db.exec(
                     `INSERT INTO dasep_team
-                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope, workspace_path, avatar)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode, credential_scope, workspace_path, avatar, team_prompt, team_prompt_version)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(id) DO UPDATE SET
                        name=excluded.name, lead_employee_id=excluded.lead_employee_id,
                        routing_policy=excluded.routing_policy, meeting_policy=excluded.meeting_policy,
                        quota=excluded.quota, sandbox_mode=excluded.sandbox_mode,
                        credential_scope=excluded.credential_scope, workspace_path=excluded.workspace_path,
-                       avatar=excluded.avatar,
+                       avatar=excluded.avatar, team_prompt=excluded.team_prompt,
+                       team_prompt_version=excluded.team_prompt_version,
                        updated_at=strftime('%s','now')*1000`,
                     [
                         id,
@@ -617,6 +629,8 @@ export function createTeamStore(db: IAppDb): import('../domain/index.ts').ITeamS
                         input.credentialScope ?? null,
                         workspacePath,
                         avatar,
+                        teamPrompt,
+                        teamPromptVersion,
                     ],
                 )
                 // members 显式传入才全量替换（白名单语义）；未传不清已有成员
