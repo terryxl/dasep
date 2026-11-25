@@ -965,6 +965,37 @@ function writeOpsOf(doc: Record<string, unknown> | null, listPath: string): Writ
 }
 
 /** 某张表单在契约里具备的写能力（不猜：只有契约真有的 op 才出现在清单里）。 */
+/**
+ * 在已部署清单里找「这张表单这个按钮」对应的能力 id。
+ *
+ * 配准顺序：**method + path** 精确配对（路径按忽略大小写、去尾斜杠比较）→
+ * 对不上才退回"按 `kind` 取第一条"（老清单可能改写过 route），并让调用方留痕。
+ *
+ * 为什么不直接按 kind：清单是按录制顺序排的，一个系统里有多张表时，
+ * 按 kind 取第一条会把**所有表单的新增**都绑到第一张表的新增能力 ——
+ * 档位就设到了别的表的按钮上，本表单的按钮还会因能力不属于本表单而算成 `unknown`。
+ *
+ * @returns `matched`：`route` 精确命中 / `kind` 退回按 kind（需告警）/ `none` 找不到
+ */
+export function deployedCapabilityIdFor(
+  ops: readonly { op: { kind?: string; method?: string; path?: string }; capabilityId?: string }[],
+  kind: string,
+  method: string,
+  path: string,
+): { toolId: string; matched: 'route' | 'kind' | 'none' } {
+  const normPath = (p: unknown): string => String(p ?? '').trim().replace(/\/+$/, '').toLowerCase()
+  const sameRoute = (d: (typeof ops)[number]): boolean =>
+    String(d.op.method ?? '').toUpperCase() === String(method ?? '').toUpperCase()
+    && normPath(d.op.path) === normPath(path)
+  const exact = ops.find(sameRoute)
+  if (exact !== undefined && (exact.capabilityId ?? '') !== '') {
+    return { toolId: exact.capabilityId ?? '', matched: 'route' }
+  }
+  const byKind = ops.find((d) => d.op.kind === kind && (d.capabilityId ?? '') !== '')
+  if (byKind !== undefined) return { toolId: byKind.capabilityId ?? '', matched: 'kind' }
+  return { toolId: '', matched: 'none' }
+}
+
 export async function readReflectActions(
   store: BusinessSystemStore,
   args: { viewId: string },
@@ -990,8 +1021,22 @@ export async function readReflectActions(
     const op = found.find((w) => w.kind === kind)
     if (op === undefined) continue
     const meta = contractOpMeta(doc, op.path, op.method)
-    // 按钮的稳定身份 = 已部署连接器里这个 kind 对应的能力 id（`<systemId>.<resource>.<kind>`）
-    const toolId = dep.ops.find((d) => d.op.kind === kind)?.capabilityId ?? ''
+    // 按钮的稳定身份 = 已部署连接器里**这个接口**对应的能力 id（`<systemId>.<resource>.<kind>`）。
+    //
+    // ⚠️ 必须按 method + path 精确配对（2026-11-23 实报「新增 显示未知、设了档位也不生效」）：
+    //    这里原先只按 `kind` 取**整份清单里第一条**，而清单是按录制顺序排的 —— 于是每张表单的
+    //    「新增」都被绑到清单第一张表的新增能力（本例 `Nextjs_original_stack_frames.create`）：
+    //    该能力不属于本表单 ⇒ 目录查不到 ⇒ 生效动作算成 `unknown`，档位规则也永不命中。
+    const picked = deployedCapabilityIdFor(dep.ops, kind, op.method, op.path)
+    if (picked.matched === 'kind') {
+      // 老清单里方法/路径可能被改写过（对不上就退回按 kind 取第一条），必须留痕：
+      // 一旦出现这行，档位很可能绑错了按钮
+      getDefaultLogger('dasep-business-store').warn('按钮能力 id 未能按 method+path 配对，退回按 kind 取第一条', {
+        where: 'dasep-modules/dasep-business/backend/src/openapi-forge/reflect-catalog.ts#readReflectActions',
+        fields: { viewId, kind, method: op.method, path: op.path, picked: picked.toolId },
+      })
+    }
+    const toolId = picked.toolId
     list.push({
       kind,
       method: op.method,

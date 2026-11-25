@@ -1321,3 +1321,69 @@ AP-20261123-0001 | approved | 1u8xdrf      ← 原始键在老单上
 
 **回归测试**：`approval-supersede.test.ts` 加第 4 条 —— 内容 A 建单 → 驳回（占住键 A）→
 内容 B 建单（pending）→ 再改回内容 A ⇒ 必须成功覆盖 B，不抛错、不另建。全套 **190 / 190**。
+
+## 二十六、页面功能按钮的能力 id 按 method+path 配对（2026-11-23 实报「新增 未知」）
+
+### 26.1 现象
+
+> 截图：UI设置 → 页面功能按钮，`新增 POST /api/archive/company/add` 的"当前生效"显示**未知**，
+> 而同一表单的修改 / 删除都显示**需审核**。问：新增 没有审核？
+
+日志直接点破：
+
+```
+WARN 工具不在判定目录里，生效动作按未知处理
+fields: { toolId: "sys-mwin3zks-27t.Nextjs_original_stack_frames.create",
+          engineId: "openapi_oas-sys-mwin3zks-27t_nextjs_original-stack-frames_create" }
+```
+
+"新增"按钮绑的是**另一张表**（`Nextjs_original_stack_frames`）的新增能力。
+
+### 26.2 根因
+
+`reflect-catalog.ts#readReflectActions` 取按钮身份时：
+
+```ts
+const toolId = dep.ops.find((d) => d.op.kind === kind)?.capabilityId ?? ''
+```
+
+只按 `kind` 取**整份部署清单第一条**。清单按录制顺序排，第一条恰是
+`Nextjs_original_stack_frames.create` ⇒ 每张表单的「新增」都绑到它：
+
+- 该能力不属于本表单 ⇒ 换算出的物理工具名不在本表单目录 ⇒ `effectiveActionOfTool` 返回 `unknown`；
+- 用户在这行选的档位也写在这个错误能力上 ⇒ 规则永远命不中真实调用。
+
+修改/删除没露馅，纯属清单里这两个 kind 的第一条正好就是本表的。
+
+**注意**：`unknown` **不等于放行**。`effectiveActionOfTool` 的纪律是"两套 id 都查不到 ⇒ 不猜，
+回 `unknown`"；真正的写闸门走的是目录 `bindings`（`deployedNameOf(kind, path)` 按 kind+path 配对，
+本来是对的），所以「新增」的保存照样按默认 `create ⇒ approve` 建单。
+
+### 26.3 修改
+
+抽出纯函数 `deployedCapabilityIdFor(ops, kind, method, path)`：
+
+1. **method + path 精确配对**（路径忽略大小写、去尾斜杠）→ `matched: 'route'`；
+2. 对不上才退回"按 kind 取第一条"→ `matched: 'kind'`，并由调用方**打 warn**
+   （出现这行就说明档位可能绑错按钮）；
+3. 都没有 → `matched: 'none'`，身份留空（不猜）。
+
+### 26.4 验证（真实数据实跑）
+
+```
+company.create  => approve
+company.update  => approve
+Company.delete  => approve
+readReflectActions ops:
+  create:sys-mwin3zks-27t.company.create:-->approve
+  update:sys-mwin3zks-27t.company.update:-->approve
+  delete:sys-mwin3zks-27t.Company.delete:-->approve
+```
+
+三个按钮现在都指向**本表自己的能力**，默认口径均为"需审核"。
+
+### 26.5 回归测试
+
+`backend/tests/reflect-action-toolid.test.ts`（**4 / 4**）：本表 create 按 path 命中（不是清单第一条）、
+修改/删除同样按 route 命中（尾斜杠/大小写不影响）、route 对不上才退回 kind 且标记 `kind`、
+没有该 kind 回 `none`。全套 **194 / 194**。
