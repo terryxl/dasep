@@ -130,17 +130,29 @@ function AgentStatusRow({
     name,
     avatarId,
     time,
+    selected,
+    selMode,
+    onToggleSel,
 }: {
     marker: AgentStatusMarker
     name: string
     avatarId: string | null
     time: number
+    selected: boolean
+    selMode: boolean
+    onToggleSel: () => void
 }) {
     const fallback =
         marker.kind === 'reply-stopped' ? '回复中断' : marker.kind === 'reply-truncated' ? '回复被截断' : '回复失败'
     const text = marker.message ?? fallback
     return (
-        <div className={msg.aiRow} title={timeLabel(time)}>
+        <div
+            className={msg.aiRow}
+            title={timeLabel(time)}
+            onClick={selMode ? onToggleSel : undefined}
+            style={selMode ? { cursor: 'pointer' } : undefined}
+        >
+            {selMode && <SelBox on={selected} />}
             <span className={msg.aiAvatar}>
                 <SenderAvatar avatarId={avatarId} name={name} />
             </span>
@@ -407,12 +419,15 @@ export function TeamChat(props: TeamChatProps) {
     messagesRef.current = chat.messages
     /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。
      *  推理过程消息不在预选范围（2026-11-04：它们已不在对话时间线渲染，隐形消息不该被顺手删掉）；
-     *  Agent 状态行（2026-11-06）同理 —— 不进气泡也不进多选。 */
+     *  Agent 终态标记现在是可见回复卡片（2026-11-26），和普通消息一样可勾选/可删除 ——
+     *  仅 compacted 仍静默不渲染，继续排除。 */
     const enterSelect = useCallback((id: string) => {
         setSelMode(true)
         const turn = collectTurnIds(messagesRef.current, id)
         const visible = new Set(
-            messagesRef.current.filter((m) => !REASONING_RE.test(m.content) && parseAgentStatus(m.content) === null).map((m) => m.id),
+            messagesRef.current
+                .filter((m) => !REASONING_RE.test(m.content) && parseAgentStatus(m.content)?.kind !== 'compacted')
+                .map((m) => m.id),
         )
         setSelIds(new Set(turn.filter((i) => visible.has(i) || i === id)))
     }, [])
@@ -1223,7 +1238,18 @@ export function TeamChat(props: TeamChatProps) {
                                 ? (members?.find((mm) => mm.id === m.senderId)?.name ?? (m.senderName !== '' ? m.senderName : '成员'))
                                 : (m.senderName !== '' ? m.senderName : '成员')
                         const statusAvatarId = m.senderKind === 'employee' ? (avatarIdOf.get(m.senderId) ?? null) : null
-                        return <AgentStatusRow key={m.id} marker={agentStatus} name={statusName} avatarId={statusAvatarId} time={m.createdAt} />
+                        return (
+                            <AgentStatusRow
+                                key={m.id}
+                                marker={agentStatus}
+                                name={statusName}
+                                avatarId={statusAvatarId}
+                                time={m.createdAt}
+                                selected={selIds.has(m.id)}
+                                selMode={selMode}
+                                onToggleSel={() => toggleSel(m.id)}
+                            />
+                        )
                     }
                     if (isMine(m)) {
                         /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/删除（与左侧 AI 消息同一套交互，2026-11-01） */

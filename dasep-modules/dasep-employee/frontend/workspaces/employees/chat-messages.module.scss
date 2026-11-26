@@ -521,7 +521,7 @@
    长原因文本自己折行（旧版红底 12px 与主程序明显不一致）。 */
 .noReplyTip {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: nowrap;
   gap: 4px;
   margin: 2px 0 6px;
@@ -535,6 +535,8 @@
     flex-shrink: 0;
     width: 14px;
     height: 14px;
+    // 与主程序一致：图标对齐第一行文字（3px = 21px 行盒 leading 的一半）。
+    margin-top: 3px;
   }
 }
 .noReplyTipError {

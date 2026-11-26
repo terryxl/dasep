@@ -379,7 +379,7 @@
 // 带上下间距（直接挂在轮容器下，不在 meta 行内）。
 .noReplyTip {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: nowrap;
   gap: 4px;
   margin: 2px 0 6px;
@@ -393,6 +393,8 @@
     flex-shrink: 0;
     width: 14px;
     height: 14px;
+    // 14px 图标对齐 21px 行高的第一行文字（3px = 行盒 leading 的一半）。
+    margin-top: 3px;
   }
 }
 
