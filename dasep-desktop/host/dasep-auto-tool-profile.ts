@@ -429,13 +429,31 @@ function skillKeepFor(sessionId: string): ReadonlySet<string> {
  */
 const employeeSessionCache = new Map<string, { v: boolean; at: number; allow: readonly string[] }>()
 const EMPLOYEE_CACHE_TTL_MS = 15_000
+/**
+ * 负结果缓存 TTL（2026-11-25 修「管家没有 task_assign」）。
+ *
+ * 事故链：`agent/created` 早于会话入库（员工会话是在 sendTeamChat 的 openChatImpl 里才建的）
+ * → 那一刻 resolver 必然答「不是员工会话」→ 若按 15s 缓存这个**否定答案**，随后同一轮的
+ * pre-step（1~2s 后）手里仍是「否」→ light 档把 task_assign / team_chat_say 等协作工具当
+ * 「非核心」全摘 → 员工手里没有派活工具，判定对了也干不了活。
+ *
+ * 所以：**肯定答案长期缓存（查库结论稳定），否定答案 500ms 过期**（会话随时会被建出来，
+ * 下一拍必须重新问库）。代价是每次 step 多一次轻量查询，换来「首轮就挂对工具」。
+ */
+const EMPLOYEE_NEGATIVE_TTL_MS = 500
+
+/** 缓存条目是否仍新鲜（肯定/否定走不同 TTL，见 {@link EMPLOYEE_NEGATIVE_TTL_MS}）。 */
+function cacheFresh(entry: { v: boolean; at: number } | undefined, now: number): boolean {
+  if (entry === undefined) return false
+  return now - entry.at < (entry.v ? EMPLOYEE_CACHE_TTL_MS : EMPLOYEE_NEGATIVE_TTL_MS)
+}
 
 /** 该会话是否为「启用的数字员工会话」（async：await 后缓存必命中，同步读不再有首轮盲区）。 */
 async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
   if (sessionId === '') return false
   const now = Date.now()
   const cached = employeeSessionCache.get(sessionId)
-  if (cached !== undefined && now - cached.at < EMPLOYEE_CACHE_TTL_MS) return cached.v
+  if (cacheFresh(cached, now)) return cached!.v
   let ok = false
   let allow: readonly string[] = []
   try {
@@ -468,7 +486,9 @@ async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
  */
 function employeeKeepForSync(sessionId: string): ReadonlySet<string> {
   const cached = employeeSessionCache.get(sessionId)
-  const hit = cached !== undefined && Date.now() - cached.at < EMPLOYEE_CACHE_TTL_MS && cached.v
+  // 与 isActiveEmployeeSession 同一条新鲜度口径（否定答案只活 500ms）：否则 pre-step
+  // 预热拿到「是」之后，这里仍可能读到刚才那个「否」的旧条目，豁免继续为空。
+  const hit = cacheFresh(cached, Date.now()) && cached !== undefined && cached.v
   if (!hit) return NO_EXTRA_KEEP
   const out = new Set<string>(employeeExt().collabToolIds)
   for (const n of cached.allow) out.add(n)
@@ -1012,6 +1032,17 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         where: 'dasep-auto-tool-profile/applyProfile',
         fields: { count: deny.length, tools: deny },
       })
+      // 诊断（2026-11-25）：员工会话却没豁免任何协作工具 —— 就是「管家手里没有
+      // task_assign / team_chat_say」这一类事故的直接信号（判定对了也派不出活）。
+      const collabIds = employeeExt().collabToolIds
+      const keptCollab = collabIds.filter((n) => keep.has(n)).length
+      const isEmployeeSession = employeeSessionCache.get(sid)?.v === true
+      if (isEmployeeSession && collabIds.length > 0 && keptCollab === 0) {
+        log().warn('员工会话未豁免协作工具（light 档会摘掉 task_assign 等，检查会话判定/缓存）', {
+          where: 'dasep-auto-tool-profile/applyProfile',
+          fields: { sessionId: sid, collabTotal: collabIds.length, keepKey },
+        })
+      }
     } catch (err) {
       log().warn('auto 隐藏失败（模型仍可见非核心工具，由既有策略兜底）', {
         where: 'dasep-auto-tool-profile/applyProfile',
@@ -1182,6 +1213,29 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
         if (currentMode() === 'manual') return
         const pin = profilePin(sid)
         applyProfile(agent, pin === 'strong' ? 'strong' : 'light')
+        // 2026-11-25：员工群聊会话的**入库时刻晚于** agent/created（会话在 sendTeamChat 的
+        // openChatImpl 里才建），所以上面这次 restrict 必然拿不到员工豁免 —— 协作工具会被当
+        // 「非核心」摘掉。这里延后一拍预热并**按当前档重算一次**（幂等：豁免集没变就直接返回）。
+        // 不阻塞创建流程；失败只 warn。
+        setTimeout(() => {
+          void (async () => {
+            try {
+              await isActiveEmployeeSession(sid)
+            } catch {
+              /* 预热失败：保持现状 */
+            }
+            const st = states.get(agent)
+            if (st === undefined || st.profileId === null) return
+            try {
+              applyProfile(agent, st.profileId)
+            } catch (err) {
+              log().warn('agent/created 补挂工具档失败（保持首挂结果）', {
+                where: 'dasep-auto-tool-profile/agent-created#reapply',
+                fields: { sessionId: sid, error: String(err) },
+              })
+            }
+          })()
+        }, 250)
       } catch (err) {
         log().warn('agent/created 预挂工具档失败（退化全工具，由 pre-step 重算兜底）', {
           where: 'dasep-auto-tool-profile/agent-created',

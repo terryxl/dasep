@@ -5,15 +5,25 @@
  * 产品口径：**默认按模型**——每个模型在 config `reasoningEffortByModel` 里独立声明自己的档位
  * 策略：`auto`（按用户输入自动选低/中/高档）或具体档位（手动）；没写的模型用目录
  * `defaultEffort`（不干预）。内核（DSH）原生没有自动选 effort 的能力
- * （`docs/dasep/auto-reasoning-effort.zh.md` §一），我们挂两个官方水瀑实现：
- *   - `agent/pre-step`（payload 含 agent + messages，每个 step 一次）：取本轮用户文本与
- *     当前模型路由（`agent.options.provider/model`），按 agent 存进模块级 Map
- *     （按 turn 覆盖、消费后清理，避免串轮）；
- *   - `agent/request`（每次请求前的水瀑）：`await next()` 拿到 LlmCallConfig，
- *     按该 agent 的模型路由查 `reasoningEffortByModel`：
- *       - 值 `auto` → `pickEffort(text)` 判定 → 保守夹取 → 改写 `resolved.reasoningEffort`；
- *       - 值 = 具体档位 → 直接改写为该档位（模型不支持时 vendor 补丁去 effort 正常调用）；
- *       - 没写 / 空 → 放行 DSH 的值（目录 defaultEffort）。
+ * （`docs/dasep/auto-reasoning-effort.zh.md` §一），我们挂官方水瀑实现：
+ *   - `agent/pre-step`（payload 含 agent + messages + 本步 modelSelection，每个 step 一次）：
+ *     取本轮用户文本与模型路由，按该模型查 `reasoningEffortByModel`：
+ *       - 值 `auto` → `pickEffort(text)` 判定 → 保守夹取；
+ *       - 值 = 具体档位 → 直接用该档位；
+ *       - 没写 / 空 → 不干预；
+ *     然后用 **`agent.model.select({ provider, model, reasoningEffort })`** 写入模型选择。
+ *
+ * ⚠️ **不再改 `agent/request` 的 payload**（2026-11-26 内核不变量）：
+ * 内核在 step preparation 时就冻结了本步的 `ModelSelection`，`agent/request` 水瀑若返回
+ * 不同的 `provider/model/reasoningEffort` 会直接抛错，整轮失败：
+ *
+ * > agent/request proposed reasoning effort "low" after step preparation fixed "adapter default";
+ * > use agent.model.select() before step preparation
+ *
+ * （vendor `core/agent-loop/src/agent.ts:635-640`）。因此本插件的唯一正确姿势是在
+ * `agent/pre-step` 里 `agent.model.select()`。代价：`selection` 在 pre-step 派发**之前**
+ * 已被捕获（agent.ts:288），所以**本次 step 仍用原档，下一次 step 起生效**；多步执行
+ * （员工/任务轮次基本都多步）实际影响可忽略，且一旦写入即持久（`model/selection` 事件）。
  *
  * ⚠️ **没有全局 mode**（2026-10-17 从 `reasoningEffortMode: auto|manual` 改为 per-model）：
  * 全局开关会让「给模型 A 设 auto → 所有模型都被自动覆盖」；每个模型自己的档位策略互不干扰。
@@ -23,13 +33,12 @@
  * - 本插件读 config 的 `reasoningEffortByModel`（**推理档 per-model**），只改每请求的 effort。
  *   两条轴解耦（文档 §八.1「与工具档的关系 = 现状解耦」）。
  *
- * ## agent/request 的挂载位置（为什么 per-agent）
- * `agent/request` 的 waterfall payload 只有 `{ turn, step, signal }` —— **没有 agent 字段**
- * （vendor `core/agent-loop/src/agent.ts:559-562`），而文本/模型 Map 是 per-agent 的。
- * 官方可抄写法是挂在 **agent scope 的 ctx** 上（`model-selection.ts` 的 `agentCtx.on('agent/request')`）。
- * 做法：pre-step 里拿到 agent 对象后**惰性**在其 `ctx` 上挂一次 listener（闭包直接绑定该
- * agent，多会话并发零串扰）；`agent.ctx.on` 不可用的退化路径才走 root ctx 全局 listener
- * （payload 无 agent → 用最近一次 pre-step 的文本+模型，有并发串扰风险，首次命中 warn 提示）。
+ * ## agent/model.select 的调用时机（为什么在 pre-step）
+ * `agent.model.select({ provider, model, reasoningEffort })` 是内核唯一受支持的「改模型/档位」
+ * 入口（vendor `core/agent/src/model-selection.ts:112`，写 `model/selection` 会话事件）。
+ * pre-step 的 payload 自带本步 `modelSelection`（provider/model 已定），我们只在其上补
+ * `reasoningEffort`，因此 provider/model 不会被误改（那也是内核会抛错的字段）。
+ * 取不到 provider/model → 放行 + warn，绝不瞎写。
  *
  * ## 当前模型路由怎么拿（per-model 干预的前提）
  * `Agent` 实例暴露 `public readonly options: AgentOptions`，含 `provider` / `model`
@@ -149,84 +158,76 @@ export function apply(ctx: unknown): void {
   configPath = resolveDesktopConfigPath()
 
   const states = new Map<object, EffortState>()
-  /** 已在该 agent 的 ctx 上挂过 request listener（防重复挂）。 */
-  const attached = new Set<object>()
-  /** 退化路径用的最近文本 / 模型（仅当 agent.ctx.on 不可用；首见 warn 提示并发风险）。 */
-  let fallbackText = ''
-  let fallbackModelKey = ''
-  let fallbackWarned = false
 
   /** pre-step payload 形状的一次性 info 日志（确认 turn 序号来源；文档 §五.1 前置验证）。 */
   let turnShapeLogged = false
-  /** agent/request payload 形状的一次性 info 日志（确认有无 agent 字段，验证走哪条路径）。 */
-  let requestShapeLogged = false
   /** agent.options 形状的一次性 info 日志（确认当前模型路由可拿；per-model 干预的前提）。 */
   let optionsShapeLogged = false
 
-  /** 挂 per-agent 的 agent/request listener（官方写法 agentCtx.on('agent/request')）。 */
-  const attachRequestListener = (agent: object): void => {
-    if (attached.has(agent)) return
-    const actx = (agent as { ctx?: unknown }).ctx
-    const canOn = actx !== null && typeof actx === 'object' && typeof (actx as { on?: unknown }).on === 'function'
-    if (!canOn) {
-      if (!fallbackWarned) {
-        fallbackWarned = true
-        log().warn('agent.ctx.on 不可用：agent/request 走 root 兜底（最近文本+模型），多会话并发可能串档', {
-          where: 'dasep-effort-router/attachRequestListener',
-        })
-      }
-      return
+  /**
+   * 该 agent / 该轮应下发的 effort；`undefined` = 不干预（没配 / 配置为空 / 文本缺失）。
+   * 只做纯计算，不碰 agent，便于出错时整段放行。
+   */
+  const desiredEffort = (st: EffortState): { effort: string; judged?: string; reason?: string } | undefined => {
+    if (st.modelKey === '' || st.userText === '') return undefined
+    const entry = currentByModel()[st.modelKey]
+    if (entry === undefined || entry === '') return undefined
+    if (entry === 'auto') {
+      const judged = pickEffort({ text: st.userText })
+      return { effort: CLAMP[judged.effort], judged: judged.effort, reason: judged.reason }
     }
-    attached.add(agent)
-    ;(actx as { on(event: string, listener: (payload: unknown, next?: () => Promise<unknown>) => unknown): void }).on(
-      'agent/request',
-      async (payload: unknown, next?: () => Promise<unknown>) => {
-        const resolved = await (typeof next === 'function' ? next() : Promise.resolve(undefined))
-        try {
-          const st = states.get(agent)
-          if (st === undefined || st.modelKey === '' || st.userText === '') return resolved
-          const byModel = currentByModel()
-          const entry = byModel[st.modelKey]
-          // 模型没在表里 / 空值 → 放行 DSH 的值（目录 defaultEffort），不干预。
-          if (entry === undefined || entry === '') return resolved
-          if (!requestShapeLogged) {
-            requestShapeLogged = true
-            log().info('agent/request payload 形状核对（per-agent 路径）', {
-              where: 'dasep-effort-router/agent-request',
-              fields: { payloadKeys: Object.keys((payload ?? {}) as object) },
-            })
-          }
-          if (entry === 'auto') {
-            // auto：按用户文本自动判定
-            const judged = pickEffort({ text: st.userText })
-            const nextEffort = CLAMP[judged.effort]
-            log().info('auto effort：已按用户输入改写本次请求的 reasoningEffort', {
-              where: 'dasep-effort-router/agent-request',
-              fields: {
-                modelKey: st.modelKey,
-                effort: nextEffort,
-                judged: judged.effort,
-                reason: judged.reason,
-                textLen: st.userText.length,
-              },
-            })
-            return { ...(resolved as object), reasoningEffort: nextEffort }
-          }
-          // 手动档：直接改写为该档位（模型不支持时 vendor 补丁去 effort 正常调用，不炸）
-          log().info('manual effort：按模型档位表改写本次请求的 reasoningEffort', {
-            where: 'dasep-effort-router/agent-request',
-            fields: { modelKey: st.modelKey, effort: entry, textLen: st.userText.length },
-          })
-          return { ...(resolved as object), reasoningEffort: entry }
-        } catch (err) {
-          log().warn('effort 改写失败（放行 DSH 原值，不影响请求）', {
-            where: 'dasep-effort-router/agent-request',
-            fields: { error: String(err) },
-          })
-          return resolved
-        }
-      },
-    )
+    return { effort: entry }
+  }
+
+  /**
+   * 把档位写进模型选择（内核唯一受支持入口）。
+   *
+   * ⚠️ 2026-11-26：**不能**再在 `agent/request` 里返回 `reasoningEffort` —— 内核在本步
+   * step preparation 时已冻结 selection，`agent/request` 提出不同值会抛错整轮失败
+   * （vendor `core/agent-loop/src/agent.ts:635-640`）。改在 pre-step 里 `model.select()`：
+   * 本次 step 仍用旧档（selection 已捕获），**下一 step 起生效**，且写入即持久。
+   */
+  const selectEffort = (agent: object, selection: Readonly<Record<string, unknown>>, st: EffortState): void => {
+    try {
+      const want = desiredEffort(st)
+      if (want === undefined) return
+      const provider = selection.provider
+      const model = selection.model
+      if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') {
+        log().warn('模型路由缺失：跳过 effort 写入（保持内核默认档）', {
+          where: 'dasep-effort-router/selectEffort',
+          fields: { modelKey: st.modelKey, providerType: typeof provider, modelType: typeof model },
+        })
+        return
+      }
+      if (selection.reasoningEffort === want.effort) return
+      const target = agent as { model?: { select?: (s: unknown) => void } }
+      if (typeof target.model?.select !== 'function') {
+        log().warn('agent.model.select 不可用：跳过 effort 写入（保持内核默认档）', {
+          where: 'dasep-effort-router/selectEffort',
+          fields: { modelKey: st.modelKey, effort: want.effort },
+        })
+        return
+      }
+      target.model.select({ provider, model, reasoningEffort: want.effort })
+      log().info('effort 已写入模型选择（下一 step 起生效）', {
+        where: 'dasep-effort-router/selectEffort',
+        fields: {
+          modelKey: st.modelKey,
+          effort: want.effort,
+          judged: want.judged,
+          reason: want.reason,
+          previous: selection.reasoningEffort ?? 'adapter default',
+          textLen: st.userText.length,
+        },
+      })
+    } catch (err) {
+      // 写入失败绝不阻断请求：保持内核默认档继续跑。
+      log().warn('effort 写入失败（保持内核默认档，不影响请求）', {
+        where: 'dasep-effort-router/selectEffort',
+        fields: { modelKey: st.modelKey, error: String(err) },
+      })
+    }
   }
 
   /** agent/pre-step：存文本 + 当前模型路由（按 turn 覆盖）+ 惰性挂 per-agent request listener。 */
@@ -253,7 +254,6 @@ export function apply(ctx: unknown): void {
             },
           })
         }
-        attachRequestListener(agent)
 
         // 轮次边界：两层兼容读取 turn（顶层 / position.turn，同 auto-tool-profile 的遗留确认项）；
         // 首次打 info 记录实际形状。
@@ -285,8 +285,9 @@ export function apply(ctx: unknown): void {
         // 模型路由：每次 pre-step 都刷新（切换模型后下一次 pre-step 即用新路由）
         st.modelKey = mk
         states.set(agent, st)
-        fallbackText = text
-        fallbackModelKey = mk
+        // 档位写入（内核唯一受支持入口；本次 step 已冻结 selection，下一 step 起生效）。
+        const selection = (payload as { modelSelection?: unknown } | undefined)?.modelSelection
+        selectEffort(agent, (selection !== null && typeof selection === 'object' ? selection : {}) as Record<string, unknown>, st)
         return typeof next === 'function' ? next() : undefined
       } catch (err) {
         log().warn('effort pre-step 失败（放行 DSH 原值）', {
@@ -299,57 +300,26 @@ export function apply(ctx: unknown): void {
     { prepend: true },
   )
 
-  /** 退化路径：agent.ctx.on 不可用时，root ctx 挂全局 listener（payload 无 agent → 最近文本+模型）。 */
-  c.on(
-    'agent/request',
-    (async (payload: unknown, next?: () => Promise<unknown>) => {
-      const resolved = await (typeof next === 'function' ? next() : Promise.resolve(undefined))
-      try {
-        const agent = (payload as { agent?: unknown } | undefined)?.agent
-        if (agent !== undefined && agent !== null) return resolved // 有 agent → per-agent 路径已处理
-        if (fallbackModelKey === '' || fallbackText === '') return resolved
-        const byModel = currentByModel()
-        const entry = byModel[fallbackModelKey]
-        if (entry === undefined || entry === '') return resolved
-        if (entry === 'auto') {
-          const judged = pickEffort({ text: fallbackText })
-          log().info('auto effort（root 兜底路径）：按最近用户文本改写本次请求', {
-            where: 'dasep-effort-router/agent-request-fallback',
-            fields: { modelKey: fallbackModelKey, effort: CLAMP[judged.effort], judged: judged.effort, reason: judged.reason },
-          })
-          return { ...(resolved as object), reasoningEffort: CLAMP[judged.effort] }
-        }
-        log().info('manual effort（root 兜底路径）：按模型档位表改写本次请求', {
-          where: 'dasep-effort-router/agent-request-fallback',
-          fields: { modelKey: fallbackModelKey, effort: entry },
-        })
-        return { ...(resolved as object), reasoningEffort: entry }
-      } catch (err) {
-        log().warn('effort（root 兜底）改写失败（放行原值）', {
-          where: 'dasep-effort-router/agent-request-fallback',
-          fields: { error: String(err) },
-        })
-        return resolved
-      }
-    }) as never,
-    { prepend: true },
-  )
+  /**
+   * 注：**不再挂 `agent/request` 监听**（2026-11-26）。
+   * 内核在 step preparation 时冻结本步 `ModelSelection`，`agent/request` 返回不同的
+   * provider/model/reasoningEffort 会直接抛错整轮失败；档位只能走 pre-step 的
+   * `agent.model.select()`。保留这段说明是为了让后来者不要把它当作「漏了兜底」补回去。
+   */
 
-  /** 生命周期：agent 销毁 → 清文本状态（attached 的 request listener 随 scoped ctx 自动清理）。 */
+  /** 生命周期：agent 销毁 → 清文本状态。 */
   c.on(
     'agent/disposed',
     ((payload: { agent?: object }) => {
       const agent = payload?.agent
       if (agent === undefined || agent === null) return
       states.delete(agent)
-      attached.delete(agent)
     }) as never,
   )
 
   c.effect(
     () => () => {
       states.clear()
-      attached.clear()
     },
     'dasep-effort-router: per-model reasoning-effort routing',
   )

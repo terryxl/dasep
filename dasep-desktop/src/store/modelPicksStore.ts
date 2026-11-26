@@ -25,9 +25,11 @@
 import { createRpcClient } from "@dasep-ai/component"
 import { setModelSelection, type StoredModelSelection } from "@dasep-ai/component/src/chat-view/store/modelStore.ts"
 import { errorFields } from '@dasep-ai/component/src/chat-view/services/log.ts'
+import { invalidateDescribeCache } from '@dasep-ai/component/src/chat-view/services/describeSettingsCache.ts'
+import { asRecord, pathOps } from '@dasep-ai/component/src/chat-view/services/modelProfile.ts'
+import { SETTINGS_NS, type ModelSource } from '@dasep-ai/component/src/chat-view/services/types.ts'
 import { getDefaultLogger } from "@dasep-ai/common"
 import type { ModelCapability } from '../components/setting/modelCatalog'
-import type { ModelSource } from '@dasep-ai/component/src/chat-view/services/types.ts'
 
 const client = createRpcClient()
 const log = getDefaultLogger('dasep-ui.model-picks')
@@ -128,6 +130,62 @@ export function selectionFromPickId(id: string): StoredModelSelection | null {
 }
 
 /**
+ * 把设置页选定的主模型同步到 DSH 的 `agent-default-model` 命名空间。
+ *
+ * 为什么必须有这一步：设置页下拉读的是桌面 config.yml 的 `defaultModels.llm`，
+ * 而 DSH agent（含数字员工会话）运行时读的是 `settings/describe` 的
+ * `agent-default-model`。只写前者会出现「界面显示 GLM、实际跑 doubao」的脱节。
+ *
+ * 空选择 = 跟随企业默认：把用户层 provider/model 回填成 namespace base，
+ * 让 DSH 恢复企业下发的默认，而不是继续用上一次的个人选择。
+ */
+export async function syncDefaultModelSelection(id: string | undefined): Promise<void> {
+  try {
+    const describe = await client.describeSettings();
+    const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.defaultModel);
+    if (ns === undefined) {
+      log.warn('DSH 默认模型命名空间不可用，跳过同步', {
+        op: 'sync',
+        where: `${WHERE}#syncDefaultModelSelection`,
+      });
+      return;
+    }
+    const user = asRecord(ns.user);
+    const selection = id === undefined ? null : selectionFromPickId(id);
+    const base = asRecord(ns.base);
+    const baseProvider = typeof base.provider === 'string' ? base.provider : '';
+    const baseModel = typeof base.model === 'string' ? base.model : '';
+    const next = selection ?? (baseProvider !== '' && baseModel !== ''
+      ? { provider: baseProvider, model: baseModel }
+      : null);
+    if (next === null) {
+      log.warn('主模型 id 无法还原成 DSH provider/model，保留 DSH 当前默认', {
+        op: 'sync',
+        where: `${WHERE}#syncDefaultModelSelection`,
+        fields: { id: id ?? null },
+      });
+      return;
+    }
+    const target: Record<string, unknown> = { ...user, provider: next.provider, model: next.model };
+    const ops = pathOps([], user, target);
+    if (ops.length === 0) return;
+    await client.mutateSettings(SETTINGS_NS.defaultModel, ops, ns.revision);
+    invalidateDescribeCache();
+    log.debug('主模型已同步到 DSH', {
+      op: 'sync',
+      where: `${WHERE}#syncDefaultModelSelection`,
+      fields: { provider: next.provider, model: next.model },
+    });
+  } catch (err) {
+    log.warn('同步主模型到 DSH 失败（桌面配置仍已保存）', {
+      op: 'sync',
+      where: `${WHERE}#syncDefaultModelSelection`,
+      fields: errorFields(err),
+    });
+  }
+}
+
+/**
  * 新建任务时把「当前模型」复位到 **设置·模型与智能·个人自定义模型 → 主模型**。
  *
  * 为什么需要：`selectModel` 除了把模型装到会话上，还会**把这次选择持久化为 DSH 的全局
@@ -207,4 +265,6 @@ export async function setDefaultModels(value: ModelPicks): Promise<void> {
       fields: errorFields(err),
     })
   }
+  // DSH 默认模型与桌面下拉是两份存储：不同步就会出现界面显示 A、agent 实际跑 B。
+  await syncDefaultModelSelection(clean.llm?.id)
 }

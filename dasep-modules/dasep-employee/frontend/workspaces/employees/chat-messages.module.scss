@@ -515,22 +515,31 @@
 }
 
 /* ── 轮次终态行内块（2026-11-07，对齐主程序 ChatHistory.noReplyTip）──
-   挂在出错那一轮的提问/回复之后，不是底部横幅，也不是落库消息。 */
+   挂在出错那一轮的提问/回复之后，不是底部横幅，也不是落库消息。
+   2026-11-26 用户定版：视觉与主程序彻底一致 —— 14px 中性灰、无底色无圆角；
+   flex-wrap: nowrap + SVG flex-shrink:0 保证图标和「回复失败：」同一起始行，
+   长原因文本自己折行（旧版红底 12px 与主程序明显不一致）。 */
 .noReplyTip {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 4px;
   margin: 2px 0 6px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  font-size: 12px;
+  padding: 0 4px;
+  font-size: 14px;
   line-height: 1.5;
-  color: var(--text-tertiary, #888);
-  background: rgba(136, 136, 136, 0.1);
+  color: var(--text-secondary, #888);
+  opacity: 0.6;
+  word-break: break-all;
+  svg {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+  }
 }
 .noReplyTipError {
-  color: #e5484d;
-  background: rgba(229, 72, 77, 0.1);
+  color: inherit;
+  opacity: 0.6;
 }
 .noReplyTipText {
   flex: 1;

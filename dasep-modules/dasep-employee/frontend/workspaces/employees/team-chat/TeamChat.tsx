@@ -118,25 +118,44 @@ function fmtSize(n: number): string {
 const REASONING_RE = /^<reasoning>([\s\S]*?)<\/reasoning>$/
 
 /**
- * Agent 状态行（2026-11-06 方案 A·群聊 ①②③）：后端把 DSH 会话终态（turn/end 的
- * 失败/停止/截断、compact-checkpoint 压缩）落成 `<agent-status>` 标记消息进时间线，
- * 这里渲染成**居中状态行**（不进气泡、不进多选，与单聊压缩分隔线同款观感）。
- * 归属名：群内多员工各有独立 DSH 会话，状态行必须说清「是谁的轮次/上下文」。
+ * Agent 终态（失败/停止/截断）在群聊里的呈现。
+ *
+ * 2026-11-26 改版：以前渲染成居中状态行，用户反馈「错误信息单独悬在时间线中间，
+ * 不像这个员工的回复」。现在改成**回复位卡片**：左侧头像 + 名字 + 错误条，
+ * 看起来就是「管家这条回复没成功」，而不是一条与对话割裂的系统提示。
+ * 正文只显示 marker.message（已含「回复失败：…」），不再重复一遍名字。
  */
-function AgentStatusRow({ marker, name, time }: { marker: AgentStatusMarker; name: string; time: number }) {
-    const isError = marker.kind === 'reply-error'
+function AgentStatusRow({
+    marker,
+    name,
+    avatarId,
+    time,
+}: {
+    marker: AgentStatusMarker
+    name: string
+    avatarId: string | null
+    time: number
+}) {
     const fallback =
         marker.kind === 'reply-stopped' ? '回复中断' : marker.kind === 'reply-truncated' ? '回复被截断' : '回复失败'
     const text = marker.message ?? fallback
-    const label =
-        marker.kind === 'compacted'
-            ? `✓ ${name}：上下文已压缩`
-            : `${name} · ${text}`
     return (
-        <div className={styles.tmStatus} title={timeLabel(time)}>
-            <span className={isError ? styles.tmStatusLineErr : styles.tmStatusLine} />
-            <span className={isError ? styles.tmStatusTextErr : styles.tmStatusText}>{label}</span>
-            <span className={isError ? styles.tmStatusLineErr : styles.tmStatusLine} />
+        <div className={msg.aiRow} title={timeLabel(time)}>
+            <span className={msg.aiAvatar}>
+                <SenderAvatar avatarId={avatarId} name={name} />
+            </span>
+            <div className={msg.aiMain}>
+                <div className={msg.aiHead}>
+                    <span className={msg.aiName}>{name}</span>
+                    <span className={msg.aiTime}>{timeLabel(time)}</span>
+                </div>
+                {/* 与主程序 ChatHistory.noReplyTip 同款：小图标 + 灰色终态说明，
+                    图标和文字同起始行，长原因自己折行（不再用红底 errBar）。 */}
+                <div className={`${msg.noReplyTip} ${marker.kind === 'reply-error' ? msg.noReplyTipError : ''}`}>
+                    {ICONS['stop']}
+                    <span className={msg.noReplyTipText}>{text}</span>
+                </div>
+            </div>
         </div>
     )
 }
@@ -188,6 +207,30 @@ function teamChainEntriesOf(msgs: readonly TeamChatChainMessageWire[]) {
 /** 待发送附件 → 附件文本行（📎 名称 (大小)；落 SQLite 纯文本的临时形态）。 */
 function attachmentLines(names: readonly { name: string; size: number }[]): string {
     return names.map((a) => `📎 ${a.name} (${fmtSize(a.size)})`).join('\n')
+}
+
+/**
+ * Lead 分派阶段文案（2026-11-26 用户口径）：状态行让真人知道「管家接住了、还在干、干了多久」。
+ *
+ * 只报**真值**：接手时刻（running.startedAt）+ 本轮真人消息里的事项数（圈号计数）。
+ * 不按秒猜「读任务板 / 拆解 / 派给 N 人」——猜错比不猜更假：管家卡住或失败时，
+ * 按秒推断会一直停在「派给 5 人…」，真人以为在正常推进。真实阶段由任务板/最终播报交付。
+ */
+function fmtElapsed(ms: number): string {
+    const s = Math.max(0, Math.floor(ms / 1000))
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`
+}
+
+function leadStageText(run: TeamChatRunningWire, messages: readonly TeamChatMessage[], now: number): string {
+    const elapsed = Math.max(0, now - run.startedAt)
+    // 本轮真人消息：取 startedAt 之前最近的一条（markRunning 发生在投喂时，消息只可能更早）。
+    const human = [...messages]
+        .reverse()
+        .find((m) => m.senderKind === 'human' && m.createdAt <= run.startedAt + 1000)
+    const itemCount = ((human?.content ?? '').match(/[①②③④⑤⑥⑦⑧⑨⑩]/g) ?? []).length
+    if (elapsed < 3_000) return '已接手…'
+    const scope = itemCount > 0 ? ` · 共 ${itemCount} 项` : ''
+    return `已接手${scope} · 处理中 ${fmtElapsed(elapsed)}`
 }
 
 /** 乐观唤醒预测的目标（单命中才有意义；多目标会被后端拦截，不预测）。 */
@@ -840,16 +883,21 @@ export function TeamChat(props: TeamChatProps) {
         // 发送前先预测（正文剥引用块，与后端 mentionBody 同口径）；命中即画占位，零等待。
         const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [])
         if (wake !== null) setOptimisticRuns((cur) => [...cur.filter((o) => o.employeeId !== wake.employeeId), wake])
+        // 2026-11-25：点发送就立刻清空输入框 + 时间线出真人消息（useTeamChat 乐观行），
+        // 不等后端路由/投喂跑完；失败才把正文还回输入框，避免「以为没发出去又发一遍」。
+        const draftBefore = composed ?? chat.draft
+        chat.setDraft('')
         void chat.send(body).then((ok) => {
             if (ok) {
-                chat.setDraft('')
                 setQuotes([])
                 attachments.clear()
                 // 投喂登记即时可见：send 返回时后端已完成落板/投喂（runningTurns 已登记），
                 // 立刻刷新 running 让真实占位行接管乐观行（不等 3s 心跳）。
                 chat.refreshRunning()
             } else {
-                // 发送失败：后端根本没派活，乐观行必须撤，否则对着空气「准备中」。
+                // 发送失败：后端根本没派活，正文还给输入框，乐观行/唤醒占位行都撤，
+                // 否则对着空气「准备中」。
+                chat.setDraft(draftBefore)
                 if (wake !== null) setOptimisticRuns((cur) => cur.filter((o) => o.employeeId !== wake.employeeId))
             }
         })
@@ -1174,7 +1222,8 @@ export function TeamChat(props: TeamChatProps) {
                             m.senderKind === 'employee'
                                 ? (members?.find((mm) => mm.id === m.senderId)?.name ?? (m.senderName !== '' ? m.senderName : '成员'))
                                 : (m.senderName !== '' ? m.senderName : '成员')
-                        return <AgentStatusRow key={m.id} marker={agentStatus} name={statusName} time={m.createdAt} />
+                        const statusAvatarId = m.senderKind === 'employee' ? (avatarIdOf.get(m.senderId) ?? null) : null
+                        return <AgentStatusRow key={m.id} marker={agentStatus} name={statusName} avatarId={statusAvatarId} time={m.createdAt} />
                     }
                     if (isMine(m)) {
                         /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/删除（与左侧 AI 消息同一套交互，2026-11-01） */
@@ -1466,7 +1515,7 @@ export function TeamChat(props: TeamChatProps) {
                                         2026-11-25：文案走 .thinkingText 动态扫光（与主程序执行块同一套），
                                         排队/停止等附属物仍静态。 */}
                                     <span className={msg.thinkingText}>
-                                        {r.isLead ? '分析分派中…' : (r.sessionId !== '' ? '思考执行中…' : '准备中…')}
+                                        {r.isLead ? leadStageText(r, chat.messages, Date.now()) : (r.sessionId !== '' ? '思考执行中…' : '准备中…')}
                                     </span>
                                     {r.queued > 0 && <span className={styles.tmQueueHint}>（还有 {r.queued} 条排队）</span>}
                                     {/* 群聊叫停（2026-11-06 方案 A·③）：打断该员工当前轮 ——

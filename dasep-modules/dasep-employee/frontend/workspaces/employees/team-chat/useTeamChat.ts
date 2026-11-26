@@ -121,9 +121,36 @@ const PROBE_LIMIT = TEAM_CHAT_PAGE + 1
  */
 export const TEAM_CHAT_POLL_MS = 3000
 
+/**
+ * 乐观（尚未被后端确认）消息 id 前缀。
+ *
+ * 2026-11-25：`teamChatSend` 后端路径会做路由判定 + 落板 + 投喂，秒级延迟；旧实现等它 resolve
+ * 才把真人消息塞进时间线，界面先只看到员工「准备中…」，自己的话反而迟到。
+ * 现在发送瞬间先插一条乐观行，等 RPC 回来再按真实消息替换/去重。
+ * 这类 id **不能当增量轮询的 after 游标**（库里没有），pollMessages 要跳过。
+ */
+const OPTIMISTIC_ID_PREFIX = 'optimistic:'
+const isOptimisticId = (id: string): boolean => id.startsWith(OPTIMISTIC_ID_PREFIX)
+
+/**
+ * 轮询比 send RPC 先回来时，真实消息会先被 poll 追加，而乐观行还在屏上。
+ * 两条 id 不同（乐观 id 库里没有），按 id 去重挡不住 ⇒ 界面短暂出现两条。
+ * 这里按「同一发送者 + 同一正文 + 时间接近」认领乐观行，保证只留真实行。
+ */
+const isSamePendingHumanMessage = (
+    optimistic: TeamChatMessage,
+    real: TeamChatMessage,
+): boolean =>
+    isOptimisticId(optimistic.id)
+    && optimistic.senderKind === 'human'
+    && real.senderKind === 'human'
+    && optimistic.senderId === real.senderId
+    && optimistic.content === real.content
+    && Math.abs(optimistic.createdAt - real.createdAt) < 60_000
+
 export function useTeamChat(
     teamId: string,
-    _sender: TeamChatSender,
+    sender: TeamChatSender,
     transport: TeamChatTransport,
 ) {
     const [messages, setMessages] = useState<TeamChatMessage[]>([])
@@ -190,7 +217,10 @@ export function useTeamChat(
         const cur = messagesRef.current
         // 首屏尚未加载（或已重置）→ 等 load()，避免用空游标重复拉首屏。
         if (cur.length === 0) return
-        const after = cur[cur.length - 1]!.id
+        // 乐观行的 id 不在库里，不能当 after 游标；取最后一条**真实**消息。
+        const lastReal = [...cur].reverse().find((m) => !isOptimisticId(m.id))
+        if (lastReal === undefined) return
+        const after = lastReal.id
         pollingRef.current = true
         try {
             const rows = await transport.list(teamId, { after, limit: TEAM_CHAT_PAGE })
@@ -199,7 +229,19 @@ export function useTeamChat(
                 // 按 id 去重：自己刚发的消息已由 send 追加，不该出现两次。
                 const seen = new Set(prev.map((m) => m.id))
                 const fresh = rows.filter((m) => !seen.has(m.id))
-                return fresh.length === 0 ? prev : [...prev, ...fresh]
+                if (fresh.length === 0) return prev
+                // 轮询可能早于 send RPC 拿到刚落库的真人消息：此时乐观行还在，
+                // 单靠 id 会放行第二条。先把被真实行认领的乐观行撤掉，再追加新行。
+                const claimed = new Set<string>()
+                for (const row of fresh) {
+                    for (const old of prev) {
+                        if (isSamePendingHumanMessage(old, row)) claimed.add(old.id)
+                    }
+                }
+                const base = claimed.size === 0 ? prev : prev.filter((m) => !claimed.has(m.id))
+                const now = new Set(base.map((m) => m.id))
+                const add = fresh.filter((m) => !now.has(m.id))
+                return add.length === 0 ? base : [...base, ...add]
             })
         } catch (err) {
             // 轮询失败仍「静默」于界面（下轮重试），但必须落日志 —— 不再吞掉异常。
@@ -293,7 +335,14 @@ export function useTeamChat(
         }
     }, [teamId, transport])
 
-    /** 发送：transport.send → 追加到时间线尾部（发送者由消费方注入 sender）。 */
+    /**
+     * 发送：先插乐观真人消息（零等待可见），RPC 回来再用真实消息替换。
+     *
+     * 2026-11-25：后端 `teamChatSend` 要做路由判定/落板/投喂，秒级延迟；旧实现等它 resolve
+     * 才追加消息，于是群里先冒出员工「准备中…」，真人自己的话反而过一会才出现。
+     * 乐观行同时让 TeamChat 的「最后一条真人消息」基准立刻前移，running 登记一到就能正确接管。
+     * 发送失败撤掉乐观行（error 由 UI 呈现），轮询若先拿到真实消息则按 id 去重。
+     */
     const send = useCallback(
         async (content: string) => {
             const text = content.trim()
@@ -301,11 +350,27 @@ export function useTeamChat(
             sendingRef.current = true
             setSending(true)
             setError(null)
+            const tempId = `${OPTIMISTIC_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`
+            const optimistic: TeamChatMessage = {
+                id: tempId,
+                teamId,
+                senderKind: sender.kind,
+                senderId: sender.id,
+                senderName: sender.name,
+                content: text,
+                createdAt: Date.now(),
+            }
+            setMessages((prev) => [...prev, optimistic])
+            messagesRef.current = [...messagesRef.current, optimistic]
             try {
                 const msg = await transport.send({ teamId, content: text })
-                setMessages((prev) => [...prev, msg])
+                setMessages((prev) => {
+                    const withoutTemp = prev.filter((m) => m.id !== tempId)
+                    return withoutTemp.some((m) => m.id === msg.id) ? withoutTemp : [...withoutTemp, msg]
+                })
                 return true
             } catch (err) {
+                setMessages((prev) => prev.filter((m) => m.id !== tempId))
                 setError(err instanceof Error ? err.message : String(err))
                 return false
             } finally {
@@ -313,7 +378,7 @@ export function useTeamChat(
                 setSending(false)
             }
         },
-        [teamId, transport],
+        [teamId, transport, sender.kind, sender.id, sender.name],
     )
 
     /**

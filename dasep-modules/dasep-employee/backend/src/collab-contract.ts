@@ -114,6 +114,22 @@ export function keepCollabTools(deny: readonly string[]): string[] {
     return deny.filter((n) => !EMPLOYEE_COLLAB_TOOL_SET.has(n) && !TEAM_PROVISION_TOOL_SET.has(n))
 }
 
+/**
+ * Lead 专属工具的能力轴豁免：Lead 会话不得把 team_task_status / task_assign /
+ * team_chat_say 等协作工具摘掉 —— 提示词要求它「先看板再派活再播报」，
+ * wire 上却没有这些工具，模型只能在正文里说「我先看一下…」然后空转超时。
+ * 非 Lead 仍保留 deny（execute 侧也有身份校验，两层互不依赖）。
+ *
+ * ⚠️ 这是一处**有意的例外**：Lead 的协作工具绕过了员工「能力白名单」（effectiveAllow）。
+ * 取舍理由：管家接不住活整个群就停摆，白名单在这里是次要约束。用户可见口径写在
+ * 群设置页「团队协调者」下方的一行说明（TeamCreateForm），改这里要同步改那句文案。
+ * 另：此函数只能救「wire 上已注册、被装配层 deny」的情况；若更早的档位裁剪
+ * （dasep-auto-tool-profile 的 light 档）已把工具摘掉，这里无对象可救。
+ */
+export function keepLeadToolsFor(deny: readonly string[], isLead: boolean): string[] {
+    return isLead ? deny.filter((n) => !EMPLOYEE_LEAD_TOOL_SET.has(n)) : [...deny]
+}
+
 /** 校验结果：ok=清洗后的值；fail=模型可读的错误提示。 */
 export type CollabCheck<T> = { ok: true; value: T } | { ok: false; error: string }
 

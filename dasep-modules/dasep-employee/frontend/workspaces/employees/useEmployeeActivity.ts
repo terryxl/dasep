@@ -64,6 +64,15 @@ export type ActivityKey = `emp:${string}` | `team:${string}`
 export interface EmployeeActivity {
   /** 直接查某行的状态位（undefined = 不显示任何标志）。 */
   stateOf: (key: ActivityKey) => SessionRowState | undefined
+  /**
+   * 该行会话的「最后活动时间」（ms）：单聊取 chat/test 里最大，群聊取 team 会话的。
+   *
+   * 2026-11-25：侧栏排序要用"最新问答"而不是只靠一次性拉回来的 conversations ——
+   * 这里的数据由 session activity 事件流 + focus/markActive 补拉驱动，比 conversations 新鲜。
+   */
+  lastActiveAtOf: (key: ActivityKey) => number | undefined
+  /** 会话数据的变更计数：下游据此重算排序（值本身无意义，只当依赖项）。 */
+  revision: number
   /** 打开某行（单聊 / 群聊）→ 记为当前会话（已读 + 不显示转圈）。 */
   markActive: (key: ActivityKey) => void
   /** 离开某行 / 关闭页面 → 撤销当前会话。 */
@@ -252,5 +261,17 @@ export function useEmployeeActivity(rpc: Rpc, enabled = true): EmployeeActivity 
     [activity.revision, sessionOf],
   )
 
-  return { stateOf, markActive, clearActive }
+  const lastActiveAtOf = useCallback(
+    (key: ActivityKey): number | undefined => {
+      // 与 stateOf 同口径：会话行 lastActiveAt + 共享 store 的水位（取大者，
+      // 因为 store 里可能已有更新的活动时间而库里还没回写）。
+      const hit = sessionOf(key)
+      if (hit === undefined) return undefined
+      void activity.revision
+      return Math.max(hit.lastActiveAt, sessionUpdatedAt(hit.sessionId, hit.lastActiveAt))
+    },
+    [activity.revision, sessionOf],
+  )
+
+  return { stateOf, lastActiveAtOf, revision: activity.revision, markActive, clearActive }
 }

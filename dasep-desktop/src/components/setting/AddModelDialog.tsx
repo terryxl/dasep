@@ -714,8 +714,9 @@ export default function AddModelDialog({
                   ? `共 ${String(modelOptions.length)} 个可选 · 点开勾选（可多选）`
                   : `共 ${String(modelOptions.length)} 个可选 · 可再勾选一并新增`
             }
-            // 清单本身就是用户接下来要看的东西：默认展开，别让它看起来像个空输入框
-            defaultOpen={modelOptions.length > 0}
+            // 2026-11-25：不再默认展开 —— 弹窗一打开下拉就自己弹出来会挡住下方的
+            // 手填模型名输入框，也违背「先填端点/Key、需要时再点开看清单」的操作顺序。
+            // 组件默认收起即所需行为（defaultOpen 默认 false），placeholder 已提示「点开勾选」。
             searchPlaceholder="搜索模型名…"
           />
           {initial === undefined && (

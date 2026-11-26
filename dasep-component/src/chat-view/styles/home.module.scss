@@ -690,7 +690,7 @@
   filter: brightness(1.1);
 }
 .send-btn:disabled {
-  background: var(--surface);
+  background: var(--work-bg);
   color: var(--text-3);
   box-shadow: none;
   cursor: not-allowed;
@@ -702,7 +702,7 @@
 
 // 生成中：发送键切换为「停止」（中性底 + 悬停转红），点击中断当前输出
 .send-btn.stop {
-  background: var(--surface);
+  background: var(--work-bg);
   color: var(--text);
   border: 1px solid var(--line);
   box-shadow: none;

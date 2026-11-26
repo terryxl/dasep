@@ -41,6 +41,29 @@ const log = () => getDefaultLogger('dasep-employee.reply')
 /** 聊天室单条上限（与 chat-store CONTENT_MAX 对齐；超长截断不丢）。 */
 export const REPLY_MAX_CHARS = 2000
 
+/**
+ * Lead 在工具调用前说的过程独白（「我先看一下工作区/看板…」）只走推理链路，不进群正文。
+ * 群里应该看到的是阶段状态行 + 最终分工清单；这类句子既不是结论也不是给真人的回复。
+ * 只认短句 + 明确的「先看/先查/先确认」前缀，避免误吞 Lead 的正常简短结论。
+ */
+export function isLeadProgressMonologue(text: string): boolean {
+    const t = text.trim()
+    if (t === '' || t.length > 120) return false
+    if (!/^(我先|先|让我先|我来先|正在|准备)/.test(t)) return false
+    if (!/(看|查|确认|读|检查|整理)/.test(t)) return false
+    /**
+     * 2026-11-26 修：问句与「索要」一律不是独白 —— 那是给真人的回复，必须留在群正文。
+     *
+     * 反例（旧规则会误吞，用户在群里看不到管家要什么、任务就卡住）：
+     *   「我先确认一下：③的差评数据我拿不到，需要你提供门店账号。」
+     *   「我来看下你给的菜单，③的交付物是要周报还是月报？」
+     * 判定口径取「宁可少吞」：漏判的代价只是多一条旁白，误判的代价是回复丢失。
+     */
+    if (/[?？]/.test(t)) return false
+    if (/(你|您|请|需要|提供|补充)/.test(t)) return false
+    return !/(已派|已分|已完成|分工清单|派完|完成分派)/.test(t)
+}
+
 /** 状态标记 message 的截断线（终态文案给个可读上限，防止原始错误 JSON 刷屏）。 */
 const STATUS_MESSAGE_MAX_CHARS = 200
 
@@ -314,9 +337,34 @@ export async function flushEmployeeReplyToChat(
         // ③ 回写目标团队（多团队路由；与状态标记共用）
         const team = await resolveTeamForSession(deps, sess, emp)
         if (team === undefined) return { written: false, reason: '员工不属于任何团队' }
-
         // P1-1 参数化：回复截断线与聊天室入库上限同源（现读配置，缺省 2000 等价现状）。
         const replyMax = deps.contentMaxChars?.() ?? REPLY_MAX_CHARS
+
+        // 2026-11-26 展示口径：Lead 的工具前过程独白不进群正文，只落 <reasoning> 推理链路。
+        // 群里用状态行的阶段推进（读任务板 → 拆解 → 派发）代替这类「我先看一下…」。
+        if (emp.kind === 'lead' && sess.chatKind === 'team' && isLeadProgressMonologue(text)) {
+            try {
+                const rContent = `<reasoning>${text.length > replyMax ? `${text.slice(0, replyMax)}…（已截断）` : text}</reasoning>`
+                await deps.chat.send(
+                    {
+                        teamId: team.id,
+                        senderKind: 'employee',
+                        senderId: emp.id,
+                        senderName: emp.name,
+                        content: rContent,
+                    },
+                    disabledGrace ? { allowInactiveSender: true } : undefined,
+                )
+                log().info('Lead 过程独白已转推理链路（不进群正文）', {
+                    where: WHERE,
+                    fields: { sessionId, employeeId: emp.id, teamId: team.id, chars: text.length },
+                })
+            } catch (rErr) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat.leadProgress' }, rErr, { sessionId })
+            }
+            return { written: false, reason: 'Lead 过程独白（仅推理链路）' }
+        }
+
         const content = text.length > replyMax ? `${text.slice(0, replyMax)}…（已截断）` : text
         const msg = await deps.chat.send(
             {

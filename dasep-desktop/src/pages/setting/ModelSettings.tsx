@@ -14,7 +14,7 @@ import {
   type SettingProvider,
 } from "../../components/setting/modelCatalog";
 import { useConfiguredModels } from "../../hooks/useConfiguredModels";
-import { getDefaultModels, setDefaultModels, type ModelPicks } from "../../store/modelPicksStore";
+import { getDefaultModels, setDefaultModels, syncDefaultModelSelection, type ModelPicks } from "../../store/modelPicksStore";
 import { friendlyModelError } from "@dasep-ai/component/src/chat-view/services/modelProfile.ts";
 import { useModelCatalog, type CatalogModelRow } from "@dasep-ai/component/src/chat-view/hooks/useModelCatalog.ts";
 
@@ -189,7 +189,13 @@ export default function ModelSettings() {
         llm: llmPool,
       });
       setPicks(reconciled);
-      if (dirty) await setDefaultModels(reconciled);
+      if (dirty) {
+        await setDefaultModels(reconciled);
+      } else {
+        // 存量修复：config.yml 已是 GLM，但 DSH agent-default-model 可能还停留在旧值。
+        // 打开设置页即对齐一次，避免「界面显示 A、员工实际跑 B」。
+        await syncDefaultModelSelection(reconciled.llm?.id);
+      }
     })();
   }, [status, chatCatalog.status, orgModels, pools, llmPool]);
   const [addOpen, setAddOpen] = useState(false);

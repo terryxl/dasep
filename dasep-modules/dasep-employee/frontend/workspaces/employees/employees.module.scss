@@ -3507,6 +3507,13 @@
   color: var(--text-2);
 }
 
+/* 字段下方的一行小字说明（2026-11-26：协调者工具豁免口径）。 */
+.pubFieldHint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
 .pubInput,
 .pubTextarea,
 .pubSelect {

@@ -447,6 +447,11 @@ export function TeamCreateFields({ state, employees }: {
                 </option>
               ))}
             </select>
+            {/* 2026-11-26 口径说明：内置管家对协作工具的豁免（keepLeadToolsFor）。
+                不写清会让人以为「能力白名单」对管家也生效，然后怀疑管家为什么不派单。 */}
+            <span className={styles.pubFieldHint}>
+              内置「管家」始终可以看任务板、派任务、批低危写文件，不受它的「能力白名单」勾选影响（否则它接不住活）；改选其他员工作协调者时，工具仍按那名员工自己的能力白名单。
+            </span>
           </label>
           {/* 配额：拆成三格数字输入（留空 = 不限制） */}
           <div className={styles.pubField}>

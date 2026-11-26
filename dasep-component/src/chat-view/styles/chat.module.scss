@@ -372,12 +372,15 @@
 }
 
 // 无输出轮次的兜底说明行（2026-11-05）：独立执行块下方的「已停止，没有产生回复 /
-// 回复失败：…」标记。与操作行内 stoppedTag 同款视觉，但**允许换行**（error 轮的
-// endMessage 可能很长，如 429 原文）并带上下间距（直接挂在轮容器下，不在 meta 行内）。
+// 回复失败：…」标记。error 轮 endMessage 可能很长（如 429 原文），长文本自身折行即可；
+// 但**图标必须和第一行文字留在一起** —— 旧实现 flex-wrap: wrap 会把 SVG 单独甩到上一行，
+// 变成「■」独占一行、原因在下一行。2026-11-26 改 nowrap：SVG flex-shrink:0 不压缩，
+// 匿名文本 item 靠 word-break: break-all 折行，图标始终贴着「回复失败：」起始位置。
+// 带上下间距（直接挂在轮容器下，不在 meta 行内）。
 .noReplyTip {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   margin: 2px 0 6px;
   padding: 0 4px;

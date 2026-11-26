@@ -39,8 +39,9 @@ export interface MultiSelectDropdownProps {
   searchPlaceholder?: string
   disabled?: boolean
   /**
-   * 初始即展开。用于「选项就是用户下一步要看的东西」的场景（如添加模型时直接看到可用清单），
-   * 免得用户以为控件是空的。仍是同一个下拉，点外部区域照常收起。
+   * 初始即展开。**默认不要用**：弹窗/表单刚打开时自动弹下拉会遮挡后续输入框
+   * （2026-11-25「添加自定义模型」踩过）。只有整页就是「从这个清单里选」这种单一目的时才考虑。
+   * 仍是同一个下拉，点外部区域照常收起。
    */
   defaultOpen?: boolean
 }

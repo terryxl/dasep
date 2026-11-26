@@ -70,7 +70,7 @@ import { createEmployeeMessageStore } from './long-conversation-store.ts'
 import { toScenario } from './employee-session-service.js'
 import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@dasep-ai/common/long-conversation'
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
-import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
+import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, keepLeadToolsFor, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）+ 方案 A 状态标记（turn/end / compact-checkpoint → 群聊终态行）。
 import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd } from './employee-reply.ts'
 // P1 状态 md（会话全局状态的**摘要层**）。注意 md 目录按 **teamId** 组织，
@@ -800,7 +800,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     // 2026-11-11：再保住基础交互工具（ask_user_question / present，契约真源在 dasep-common）。
     // 这两条是「跟人对话」的通道，与本地操作权限正交 —— 不豁免则存量员工（白名单里没勾）
     // 在单聊 / 群聊 / 任务会话里拿不到提问工具，前端问询面板永远弹不出来。
-    return keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))).filter((n) => n !== RUN_CODE_NAME)
+    // 2026-11-26：Lead 的协作工具（task_assign / team_task_status / task_cancel 等）常驻可见，
+    // 否则提示词让它「先看板再派活」而 wire 上无工具，模型只会输出过程独白后空转超时。
+    return keepLeadToolsFor(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))), cap.employee.kind === 'lead').filter((n) => n !== RUN_CODE_NAME)
   }
 
   /**
@@ -1168,7 +1170,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 // P2/S30：deny 结果减法保协作工具（能力裁剪与协作必需面在调用侧合成）。
                 // 能力集 = 本地白名单 ∪ 已选技能的工具 ∪ `skill` 入口（技能按员工配置才给）。
                 // 2026-11-11：基础交互工具（问询 / 展示）同样常驻，见 denyFor 的说明。
-                const deny = new Set(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))))
+                const deny = new Set(keepLeadToolsFor(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))), cap.employee.kind === 'lead'))
                 // P4/S33：team_form 是 Lead 专属 —— 非 Lead 员工会话从 wire 摘除
                 // （execute 内还有一层身份校验兜底，两层都不依赖对方）。
                 if (cap.employee.kind !== 'lead') {
