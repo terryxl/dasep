@@ -24,7 +24,7 @@ import { loadPermissionMatrix } from '@dasep-ai/common'
 import { EMPLOYEE_COLLAB_TOOL_SET } from './collab-contract.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
 // 2026-11-09：无 @ 消息的分流决策与即时回执文案也是纯函数（口径可单测）。
-import { resolveL0, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, looksLikeTask, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent } from './domain/index.ts'
+import { resolveL0, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, isAcknowledgement, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent } from './domain/index.ts'
 import type { TeamChatRouterService } from './team-chat-router-service.ts'
 import type { IInboxQueueStore } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type MemoryCostRow, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
@@ -2410,21 +2410,48 @@ export function employeeChannelMethods(
             // chat = 打招呼 / 闲聊 / 简单问答 → 只让被点名员工回一句话，不建任务、不 claim、
             // 不 dispatch、不进 SLA —— 从根上消除「@X 在不在」这类僵尸任务被反复催办。
             // 必须在 running 检查之前：闲聊不该被塞进人家正在执行的任务会话。
-            const intentRaw = teamChatRouter === undefined
-                ? null
-                : await teamChatRouter.classifyIntent({ teamId, text: mentionBody, routerModel })
-            const intent: 'task' | 'chat' = intentRaw ?? (looksLikeTask(mentionBody) ? 'task' : 'chat')
-            if (intentRaw === null) {
-                log().warn('群聊意图判定不可用（回落确定性规则）', {
-                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.intentFallback',
-                    fields: { teamId, employeeId: emp.id, fallback: intent, chars: mentionBody.length },
-                })
+            //
+            // 2026-11-25 口径纠正（模型判定失败时的兜底方向）：
+            //   **只有严格命中的日常用语**（isAcknowledgement 词表，如「在不在 / 收到 / 谢谢」）
+            //   才回落 chat；其余一切（提问 / 观点 / 派活 / 模棱两可）一律回落 task 交给模型，
+            //   绝不让规则层替模型把活吞成闲聊。旧版 `looksLikeTask ? task : chat` 方向相反：
+            //   「把五项拆成任务派给同事」被 aborted 后按「不像派活」当闲聊，管家收到的是
+            //   「不要开工」的提示 —— 任务就这么无声丢了。
+            //
+            // 2026-11-25 用户口径（本轮定版）：
+            //   ① 严格模式关 → **能整串切完的寒暄**（isAcknowledgement：你好/在不在/收到/谢谢）
+            //      走规则直答，**不进模型**（省一次路由调用）；
+            //   ② 其余一切（含长句、提问、派活、模棱两可）→ 一律走 Router 模型判 task/chat；
+            //   ③ 严格模式开（设置 · 数字员工 · 助理）→ 连寒暄也走模型，规则短路整体关闭；
+            //   ④ 模型不可用 → 回落 task（交目标员工/管家自己判），绝不回落 chat。
+            const strictOn = strictMode === true
+            const pureGreeting = !strictOn && isAcknowledgement(mentionBody)
+            let intentRaw: 'task' | 'chat' | null = null
+            if (!pureGreeting) {
+                intentRaw = teamChatRouter === undefined
+                    ? null
+                    : await teamChatRouter.classifyIntent({ teamId, text: mentionBody, routerModel })
+                if (intentRaw === null) {
+                    log().warn('群聊意图判定不可用（回落确定性规则）', {
+                        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.intentFallback',
+                        fields: { teamId, employeeId: emp.id, fallback: 'task', chars: mentionBody.length },
+                    })
+                }
             }
+            const intent: 'task' | 'chat' = pureGreeting ? 'chat' : intentRaw ?? (isAcknowledgement(mentionBody) ? 'chat' : 'task')
+            const intentSource: 'greeting-rule' | 'llm' | 'fallback' = pureGreeting
+                ? 'greeting-rule'
+                : intentRaw === null
+                  ? 'fallback'
+                  : 'llm'
             if (intent === 'chat') {
-                const chatBody = `[群聊·${senderName}] ${content}\n（这是群里的一句对话，不是任务。请用一两句话自然回应即可：不要开工、不要产出交付物、不要调用任务/进度类工具；不要输出分析过程或 Markdown 代码块围栏。）`
+                // 2026-11-25：不再断言「这不是任务」。那句硬话会把一次误判直接变成任务的死因
+                // （模型严格照做：不建任务、不调工具、只回一句「收到」）。改成软约束：模型若看出
+                // 这其实是活，可以在同一轮里按任务处理（派活工具本来就在它的 wire 里）。
+                const chatBody = `[群聊·${senderName}] ${content}\n（若这句其实是要派的活，按任务处理：先建任务/派任务再回话；若只是寒暄或闲聊，用一两句话自然回应即可。不要输出分析过程或 Markdown 代码块围栏。）`
                 try {
                     await sessionService.sendTeamChat(emp.id, teamId, chatBody)
-                    auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/direct-reply', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intent, source: intentRaw === null ? 'fallback' : 'llm' }) })
+                    auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/direct-reply', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intent, source: intentSource }) })
                     log().info('群聊闲聊 → 直接回话（未建任务）', {
                         where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.chatOnly',
                         fields: { teamId, employeeId: emp.id, employeeName: emp.name, chars: content.length },
@@ -2492,6 +2519,29 @@ export function employeeChannelMethods(
                 where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.queueFallback',
                 fields: { teamId, employeeId: emp.id, sessionId: running.sessionId },
               })
+            }
+            // 2026-11-25 用户口径（B）：目标是**团队管家（Lead）**且判定为任务时——**不建任务**。
+            // 管家是协调者，任务板上不该出现「管家」名下的条目（会进 SLA / 统计 / 验收口径，
+            // 而它真正的产出是「把活拆给具体的人」）。直接投进它的群会话，由它自己 task_assign 拆解；
+            // 投喂后登记运行轮次，下一条消息才能落到上面的「执行中追加」而不是再起一轮。
+            // 放在 running 检查之后：管家正在跑时先走上方的追加语义（steer/queue），不抢跑。
+            // 模型降级（intentSource='fallback'）也走这里 —— 正好把「拿不准」交给管家自己判。
+            if (emp.kind === 'lead') {
+                const leadBody = `[群聊·${senderName}] ${content}\n（这是交给团队管家的活：先 team_task_status 看板上已有什么、避免重复派，再 task_assign 拆给具体的人并写清可验收的标题；派完用 team_chat_say 在群里播报分工。你自己不用背任务，不要给自己建任务。）`
+                try {
+                    const fed = await sessionService.sendTeamChat(emp.id, teamId, leadBody)
+                    runningTurns?.markRunning({ teamId, employeeId: emp.id, sessionId: fed.sessionId })
+                    await say('已交给团队管家拆活分派，派完会在群里播报分工。')
+                    auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/lead-direct', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intentSource, taskCreated: false }) })
+                    log().info('群聊任务 → 直投团队管家（不建任务）', {
+                        where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.leadDirect',
+                        fields: { teamId, employeeId: emp.id, employeeName: emp.name, chars: content.length, intentSource, sessionId: fed.sessionId },
+                    })
+                } catch (err) {
+                    logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.leadDirect' }, err, { teamId, employeeId: emp.id })
+                    await say(`转交团队管家失败（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试或 @ 指定员工。`)
+                }
+                return
             }
             try {
               // P0-3 精确去重（2026-10-31）：同一条群聊消息派给同一员工，无论因重试/重启恢复/并发被处理几次，
@@ -2657,13 +2707,14 @@ export function employeeChannelMethods(
             //           助理 = 零模型确定性层（即时反馈/任务提醒/当前任务状态/系统回执）；
             //           Router = 只在管家不可用时借用的一次归属判定，不是角色。
             // ① 即时反馈：助理回执零模型、毫秒级，不等投喂、不等模型；
-            // ② 派发（2026-11-12 用户口径）：**只有纯问候**在非严格模式下零唤醒；
-            //    其余一切非问候消息（task / unknown / 提问 / 闲聊）一律主路径投喂管家；
+            // ② 派发：非严格模式只有纯问候零唤醒，其余交管家；
+            //    严格模式（2026-11-25 定版）**没有闲聊过滤** —— 含纯问候在内一律投喂管家走模型。
             // ③ 兜底：管家不可用 / 投喂失败才跑 Router L1（fail-fast），判不出提示显式 @。
             // ⚠️ 一次消息只走一条派发链：主路径成功绝不重复跑 Router。
             // 共享意图分类（greeting / task / unknown）：与单聊同一处口径，单一真源。
             const intent = classifyIntent(mentionBody).intent
-            const isTask = intent === 'task'
+            // 严格模式下不看规则层的闲聊判定：一切消息都按「要处理」对待，不再静默。
+            const isTask = strictMode || intent === 'task'
             // ⚠️ isCasual 只能是「纯问候」：unknown 不是寒暄，不能让助理用
             //    「没检测到要派的活儿」把它挡在管家之外（旧口径会把群聊模型链整个掐掉，
             //    也就永远跑不到 ask_user_question 这类交互工具）。

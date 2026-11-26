@@ -549,22 +549,28 @@ export default function Employees() {
    * 2) **内置管家默认置顶**（2026-11-25 用户定版）：`isBuiltin` 的员工即使没手动置顶、
    *    近期也没有对话，也排在普通条目之前 —— 它是系统级协调者，翻历史找不到它很费劲；
    *    想让它让位就给别的条目手动置顶（手动 > 默认）。
-   * 3) 其余按最近对话时间倒序。
+   * 3) **其余按最新问答倒序**（2026-11-25 用户定版）：时间取「conversations 最后一次活动」
+   *    与「会话活动水位」的较大值 —— 后者由 session activity 事件流 + focus/markActive 补拉驱动，
+   *    发完消息/收到回复立刻变，不必等重开面板（conversations 只在初始化拉一次，靠它排会停在旧序）。
    */
   const empTabRows = useMemo<EmpTabRow[]>(() => {
     const rows: EmpTabRow[] = [
       ...(employees ?? []).map((emp) => ({ kind: 'employee' as const, emp })),
       ...(teams ?? []).map((team) => ({ kind: 'team' as const, team })),
     ]
-    const at = (r: EmpTabRow) => lastActiveMap.get(r.kind === 'employee' ? r.emp.id : r.team.id) ?? 0
+    const keyOf = (r: EmpTabRow): `emp:${string}` | `team:${string}` =>
+      r.kind === 'employee' ? `emp:${r.emp.id}` : `team:${r.team.id}`
+    const at = (r: EmpTabRow): number =>
+      Math.max(lastActiveMap.get(r.kind === 'employee' ? r.emp.id : r.team.id) ?? 0, activity.lastActiveAtOf(keyOf(r)) ?? 0)
     const pinned = (r: EmpTabRow) =>
       r.kind === 'employee' ? pinCtl.isPinnedEmp(r.emp.id) : pinCtl.isPinnedTeam(r.team.id)
     /** 2 = 手动置顶，1 = 内置管家（默认置顶），0 = 普通。 */
     const rank = (r: EmpTabRow): number =>
       pinned(r) ? 2 : r.kind === 'employee' && r.emp.isBuiltin === true ? 1 : 0
     return rows.sort((a, b) => rank(b) - rank(a) || at(b) - at(a))
+    // activity.revision 是刷新触发器（值本身不用）：不加它排序不会随新问答重算。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [employees, teams, lastActiveMap, pinCtl.pins])
+  }, [employees, teams, lastActiveMap, pinCtl.pins, activity.revision])
 
   /** 预览里的阻断原因（内置员工 / 还在职）；有值时确认按钮禁用。 */
   const previewBlockers = deletePreview?.data?.blockers ?? []

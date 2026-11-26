@@ -840,16 +840,21 @@ export function TeamChat(props: TeamChatProps) {
         // 发送前先预测（正文剥引用块，与后端 mentionBody 同口径）；命中即画占位，零等待。
         const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [])
         if (wake !== null) setOptimisticRuns((cur) => [...cur.filter((o) => o.employeeId !== wake.employeeId), wake])
+        // 2026-11-25：点发送就立刻清空输入框 + 时间线出真人消息（useTeamChat 乐观行），
+        // 不等后端路由/投喂跑完；失败才把正文还回输入框，避免「以为没发出去又发一遍」。
+        const draftBefore = composed ?? chat.draft
+        chat.setDraft('')
         void chat.send(body).then((ok) => {
             if (ok) {
-                chat.setDraft('')
                 setQuotes([])
                 attachments.clear()
                 // 投喂登记即时可见：send 返回时后端已完成落板/投喂（runningTurns 已登记），
                 // 立刻刷新 running 让真实占位行接管乐观行（不等 3s 心跳）。
                 chat.refreshRunning()
             } else {
-                // 发送失败：后端根本没派活，乐观行必须撤，否则对着空气「准备中」。
+                // 发送失败：后端根本没派活，正文还给输入框，乐观行/唤醒占位行都撤，
+                // 否则对着空气「准备中」。
+                chat.setDraft(draftBefore)
                 if (wake !== null) setOptimisticRuns((cur) => cur.filter((o) => o.employeeId !== wake.employeeId))
             }
         })

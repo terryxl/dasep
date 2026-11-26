@@ -6,7 +6,8 @@
  * 裂缝迟早出现。这里把 L0 之后的判定链收成一处：
  *
  *   ① 意图分类：复用群聊同一个 `TeamChatRouterService.classifyIntent`（Router 模型 /
- *      maxTokens 64 / 20s 超时），模型不可用回落 `looksLikeTask`，仍判不出一律 chat。
+ *      maxTokens 64 / 20s 超时），模型不可用时回落严格日常用语判定（`isAcknowledgement`）：
+ *      只有纯寒暄（在吗 / 收到 / 谢谢）才判 chat，其余一律 task 交模型，不让规则层吞活。
  *   ② chat：只把原文投喂给员工回一句话，不建任务、不登记 Lead dm 意图、不进 SLA。
  *   ③ task：先落共享任务板 `dasep_task`（挂靠员工所属团队 + `originKind='chat'` /
  *      `originKey=员工 id`），拿到 taskId 后作为「只给模型看」的 systemHint 带进本次投喂；
@@ -21,7 +22,7 @@
  * 桌面与 IM 判出来的 intent 必须一样，才叫一条链路。
  */
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
-import { looksLikeTask, classifyIntent, GREETING_REPLY, CREATE_TEAM_REPLY } from './domain/index.ts'
+import { isAcknowledgement, classifyIntent, GREETING_REPLY, CREATE_TEAM_REPLY } from './domain/index.ts'
 import type { ITeamStore, ITaskBoardStore, IAuditStore, AuditEntry } from './domain/index.ts'
 import type { ILeadIntentStore } from './db/index.ts'
 import type { EmployeeSessionService } from './employee-session-service.js'
@@ -40,7 +41,7 @@ export interface DmChatServiceDeps {
     teamStore: Pick<ITeamStore, 'list'>
     taskBoardStore: Pick<ITaskBoardStore, 'create' | 'claim'>
     auditStore: Pick<IAuditStore, 'record'>
-    /** 缺省 = 不跑模型，一律走确定性回落（looksLikeTask）。 */
+    /** 缺省 = 不跑模型，一律走确定性回落（严格日常用语 isAcknowledgement）。 */
     teamChatRouter?: TeamChatRouterService
     /** 缺省 = 收件人是 Lead 时不登记 dm 意图。 */
     leadIntentStore?: ILeadIntentStore
@@ -95,10 +96,12 @@ export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmCh
         const body = (input.intentText ?? message).trim()
         const trace = traceOf(input)
 
-        // ① 规则层意图（零模型，先行）：问候/寒暄类直接回通用话术，不进模型、不建任务、不唤醒任何人。
-        //    必须早于下方 LLM Router 判定 —— 否则「在吗」也会烧一次 Router 模型调用。
+        // ① 规则层意图（零模型，先行）：非严格模式下问候/寒暄直接回通用话术，不进模型、不建任务。
+        //    严格模式（2026-11-25 定版）：没有闲聊过滤 —— 连「在吗」也交模型判定、由员工走模型回话。
+        //    必须早于下方 LLM Router 判定 —— 否则非严格模式下「在吗」也会烧一次 Router 调用。
+        const routerCfg = getEmployeeModuleSettings().router
         const ruleIntent = body !== '' ? classifyIntent(body) : null
-        if (ruleIntent?.intent === 'greeting') {
+        if (ruleIntent?.intent === 'greeting' && !routerCfg.strictMode) {
             log().info('单聊问候类 → 通用回复（零模型）', {
                 where: `${WHERE}#chatSend.greeting`,
                 fields: { employeeId, chars: body.length, ...trace },
@@ -111,8 +114,8 @@ export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmCh
             return { employeeId, sessionId: '', intent: 'chat', taskId: null, replyText: GREETING_REPLY }
         }
 
-        // ①b 建团队意图（零模型，且必须早于 task 判定）：「帮我创建一个团队」含动词「创建」，
-        //     会被 looksLikeTask 命中，先落 dasep_task 再派给管家 —— 那不是用户要的。
+        // ①b 建团队意图（零模型，且必须早于 task 判定）：「帮我创建一个团队」含动作语义，
+        //     会被意图判定当成派活，先落 dasep_task 再派给管家 —— 那不是用户要的。
         //     IM 私聊没有确认卡（确认卡在桌面 ChatPanel），这里给人话兜底，不投喂、不建任务；
         //     桌面入口在发送前已被前端拦下走 teamDraft，本分支主要覆盖 IM 与漏拦的调用。
         if (ruleIntent?.intent === 'createTeam') {
@@ -129,13 +132,16 @@ export function createDmChatService(deps: DmChatServiceDeps): { send(input: DmCh
         }
 
         // ② 意图判定（task/chat）。空正文（只带附件）沿用旧行为：不判、不建任务，只把文件交给员工。
-        const routerModel = getEmployeeModuleSettings().router.model
+        const routerModel = routerCfg.model
         const intentRaw = body !== '' && deps.teamChatRouter !== undefined
             ? await deps.teamChatRouter.classifyIntent({ teamId: `dm:${employeeId}`, text: body, routerModel })
             : null
+        // 2026-11-25 口径纠正：模型判定不可用时，**只有严格日常用语**（isAcknowledgement）
+        // 才回落 chat；其余一律回落 task 交给模型/管家。旧版 `looksLikeTask ? task : chat`
+        // 方向相反 —— 拿不准就当闲聊，会把「拆成任务派给同事」这类话无声吞掉。
         const intent: 'task' | 'chat' = body === ''
             ? 'chat'
-            : intentRaw ?? (looksLikeTask(body) ? 'task' : 'chat')
+            : intentRaw ?? (isAcknowledgement(body) ? 'chat' : 'task')
         if (body !== '' && intentRaw === null) {
             log().warn('单聊意图判定不可用（回落确定性规则）', {
                 where: `${WHERE}#chatSend.intentFallback`,

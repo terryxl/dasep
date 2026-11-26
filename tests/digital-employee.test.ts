@@ -55,6 +55,8 @@ import {
   formatDeicticTaskStatus,
   DEFAULT_EMPLOYEE_MODULE_SETTINGS,
   parseEmployeeModuleSettings,
+  INTENT_SYSTEM_PROMPT,
+  isAcknowledgement,
 } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 import { taskPhase, TASK_PHASE_LABEL } from '../dasep-modules/dasep-employee/frontend/workspaces/employees/task-status.ts'
 import {
@@ -72,7 +74,6 @@ import {
   ASK_TTL_MS,
   ASK_MAX_PER_THREAD,
 } from '../dasep-modules/dasep-employee/backend/dist/domain/ticket-ask.js'
-import { isAcknowledgement } from '../dasep-modules/dasep-employee/backend/dist/domain/ticket-assessor.js'
 
 /* ── shared.ts#employeeDisplayName 的逐行镜像（shared.ts 引 React，node 下不可 import） ── */
 function employeeDisplayName(
@@ -397,11 +398,11 @@ test('TC-174b 大 roster 时未派发回执不超聊天消息上限', () => {
   assert.doesNotMatch(hint, /「员工100」/)
 })
 
-// 2026-11-12 定版：L0 全未命中时「反馈与派发解耦」的分流矩阵。
+// 2026-11-12 定版 → 2026-11-25 严格模式口径纠正：L0 全未命中时「反馈与派发解耦」的分流矩阵。
 // **只有纯问候/附和**在非严格模式下助理即时回执后终止（零唤醒）；
-// 其余一切非问候消息（派活 / 提问 / 观点 / 闲聊）一律投喂管家，
-// 避免助理用「没检测到要派的活儿」把话挡在管家之外、群聊模型链被掐断。
-test('TC-174c 无 @ 消息分流：纯问候零唤醒 / 非问候一律交管家', () => {
+// 其余一切非问候消息（派活 / 提问 / 观点 / 闲聊）一律投喂管家。
+// 2026-11-25：严格模式开启 = **没有闲聊过滤**，一切消息（含纯问候）一律投喂管家（走模型）。
+test('TC-174c 无 @ 消息分流：非严格纯问候零唤醒 / 严格模式一律交管家', () => {
   assert.equal(looksLikeTask('在不在'), false)
   assert.equal(looksLikeTask('收到，谢谢'), false)
   assert.equal(looksLikeTask('帮我整理一下会议纪要'), true)
@@ -411,21 +412,33 @@ test('TC-174c 无 @ 消息分流：纯问候零唤醒 / 非问候一律交管家
   assert.match(formatNoMentionReceipt(casual), /有事直接说/)
   assert.doesNotMatch(formatNoMentionReceipt(casual), /不打扰大家/)
 
+  // 2026-11-25：严格模式下纯问候不再得到「不用派活」的零模型回执，一律走 task 投喂管家。
   const casualStrict = resolveNoMentionDispatch({ isTask: false, isCasual: true, strictMode: true })
-  assert.deepEqual(casualStrict, { kind: 'casual', wakeLead: true })
-  assert.match(formatNoMentionReceipt(casualStrict), /已同步给团队管家/)
+  assert.deepEqual(casualStrict, { kind: 'task' })
+  assert.match(formatNoMentionReceipt(casualStrict), /交给团队管家拆活分派/)
 
   const task = resolveNoMentionDispatch({ isTask: true, isCasual: false, strictMode: false })
   assert.deepEqual(task, { kind: 'task' })
   assert.match(formatNoMentionReceipt(task), /交给团队管家拆活分派/)
   assert.match(formatNoMentionReceipt(task), /排队接上/)
 
-  // 2026-11-12：unknown（非问候、也非明确派活）必须交管家，不能零唤醒。
+  // unknown（非问候、也非明确派活）必须交管家，不能零唤醒。
   assert.deepEqual(resolveNoMentionDispatch({ isTask: false, isCasual: false, strictMode: false }), { kind: 'task' })
   assert.deepEqual(resolveNoMentionDispatch({ isTask: false, isCasual: false, strictMode: true }), { kind: 'task' })
 
-  // 严格模式不改变派活类消息的决策（仍走主路径，不额外跑 Router）
+  // 严格模式下所有组合都是 task：规则层不再替模型把任何一句话判成闲聊。
   assert.deepEqual(resolveNoMentionDispatch({ isTask: true, isCasual: false, strictMode: true }), { kind: 'task' })
+  assert.deepEqual(resolveNoMentionDispatch({ isTask: false, isCasual: true, strictMode: true }), { kind: 'task' })
+})
+
+// 2026-11-25：闲聊必须严格判定 —— 模型挂了也不能用「不像派活」把正经消息吞成闲聊。
+test('TC-174f 意图兜底方向：只有严格日常用语才当 chat，其余一律交模型', () => {
+  assert.equal(isAcknowledgement('在不在'), true)
+  assert.equal(isAcknowledgement('收到，谢谢'), true)
+  assert.equal(isAcknowledgement('帮我整理一下会议纪要'), false)
+  assert.equal(isAcknowledgement('管家，把下面五项拆成任务派给群里对应同事'), false)
+  assert.match(INTENT_SYSTEM_PROMPT, /拿不准就输出 task/)
+  assert.doesNotMatch(INTENT_SYSTEM_PROMPT, /拿不准就输出 chat/)
 })
 
 // 2026-11-09：全库 roster（168 人）不能整份塞进 Router 提示词。
