@@ -601,10 +601,13 @@ export interface CollabInfo {
      */
     recentApprovalNotes?: readonly string[]
     /**
-     * 团队工作空间（2026-10-29）：任务会话的 cwd，也是沙箱可写边界。
-     * 多团队且空间不同 / 未配置 → 不传（写进协议段会让模型以为有那么个目录）。
+     * 当前会话的工作空间（2026-11-27 重构）：群会话（含任务）= 当前群根；私聊 = 员工个人空间。
+     * 也是沙箱可写边界。**必须由调用方按会话动态传入**（与 teamPrompt 同源），
+     * 不再是「员工所属全部团队去重后恰好一个」那套多群就丢口径的老逻辑。
      */
     workspacePath?: string
+    /** 工作空间归属（2026-11-27）：team=当前群级空间 / personal=员工个人空间；缺省按 team。 */
+    workspaceScope?: 'team' | 'personal'
     /**
      * 当前会话所在群的群级提示词（2026-11-25）。
      *
@@ -661,12 +664,15 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
             ? '【最近授权处理记录】这些请求**已经处理过**，不要再重复批准或拒绝：' + info.recentApprovalNotes.join('；')
             : ''
     /**
-     * 工作空间（2026-10-29）：任务会话的 cwd = 沙箱可写边界。不写这句，员工会在
+     * 工作空间（2026-11-27 重构）：群会话（含任务）写当前群根、私聊写个人空间，
+     * 由调用方按会话动态传入（与 teamPrompt 同源）。不写这句，员工会在
      * 「DSH 进程目录 / 用户桌面 / 瞎猜的路径」之间乱放文件，而且越界写还会反复撞授权。
      */
     const workspaceNote =
         typeof info.workspacePath === 'string' && info.workspacePath !== ''
-            ? `【团队工作空间】${info.workspacePath}（团队文件默认读写在这里；往这个目录之外写会触发授权询问）。`
+            ? info.workspaceScope === 'personal'
+                ? `【个人工作空间】${info.workspacePath}（这是你的私聊个人空间，文件默认读写在这里；往这个目录之外写会触发授权询问）。`
+                : `【团队工作空间】${info.workspacePath}（本群文件默认读写在这里；往这个目录之外写会触发授权询问）。`
             : ''
     /**
      * 群级提示词段（2026-11-25）：把「这个群服务谁、能用到什么数据、能说到什么程度、结果发到哪」

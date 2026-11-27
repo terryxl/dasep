@@ -40,6 +40,7 @@ import { getDefaultLogger, type IAppDb } from '@dasep-ai/common'
 import type { DasepSessionPurgePort } from '@dasep-ai/core'
 import { deleteFtsBySessionIds } from './db/longconv-fts.ts'
 import type { PurgePreview, PurgePreviewGroup } from './domain/types.ts'
+import { collectTaskSubtree } from './domain/task-subtree.ts'
 import {
   employeeSelfPath,
   listEmployeeTeamMemories,
@@ -906,6 +907,44 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
       }
     }
 
+    // 2026-11-27（删主任务同时删子任务）：预览范围必须与 taskRemove 的级联范围一致。
+    // 只取精简列（与 TaskBoard.groupTasks 同判据），失败则退回「只预览本任务」。
+    const subtree: { id: string; title: string; status: string; parentTaskId: string | null; blockedBy: string[] }[] = []
+    if (teamId !== '') {
+      try {
+        const rows = await db.query<{
+          id: string
+          title: string
+          status: string
+          parent_task_id: string | null
+          blocked_by: string
+        }>('SELECT id, title, status, parent_task_id, blocked_by FROM dasep_task WHERE team_id = ?', [teamId])
+        for (const row of rows) {
+          let blockedBy: string[] = []
+          try {
+            const parsed: unknown = JSON.parse(String(row.blocked_by))
+            if (Array.isArray(parsed)) blockedBy = parsed.filter((v): v is string => typeof v === 'string')
+          } catch {
+            /* 坏 JSON 按无依赖处理（与读取侧一致） */
+          }
+          subtree.push({
+            id: String(row.id),
+            title: String(row.title),
+            status: String(row.status),
+            parentTaskId: row.parent_task_id == null ? null : String(row.parent_task_id),
+            blockedBy,
+          })
+        }
+      } catch (err) {
+        log().warn('预览任务删除：读子树失败（只预览本任务）', {
+          where: `${WHERE.file}#previewTask.subtree`,
+          fields: { taskId, error: err instanceof Error ? err.message : String(err) },
+        })
+      }
+    }
+    const { descendants } = collectTaskSubtree(subtree, taskId)
+    const removingIds = new Set([taskId, ...descendants.map((d) => d.id)])
+
     const statusLabel: Record<string, string> = {
       pending: '待认领',
       in_progress: '进行中',
@@ -918,17 +957,29 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
     if (ownerName !== '') highlights.push(`负责人「${ownerName}」`)
     else if (ownerId !== '') highlights.push('负责人：员工已不存在')
 
-    const snapshot = await snapshotTask(taskId)
+    // 整棵子树都要取快照（必须在删库前）：子任务也有自己的会话与任务工作目录。
+    const snapshots = await Promise.all(
+      [taskId, ...descendants.map((d) => d.id)].map(async (mid) => ({
+        taskId: mid,
+        snapshot: await snapshotTask(mid),
+      })),
+    )
+    const allSessionIds = snapshots.flatMap((s) => s.snapshot.sessionIds)
+    const allDirs = snapshots.flatMap((s) => s.snapshot.dirs)
 
-    // 依赖阻断：与 taskRemove 同一判据 —— 被别的任务 blockedBy 引用时必须先解依赖，
-    // 否则硬删后后继任务 unblockDependents 取不到前置，会永远卡在 pending。
-    if (teamId !== '') {
+    // 依赖阻断：子树内部的 blockedBy 随子树一起删，不算阻断；只看集合外的任务，
+    // 与 taskRemove 同一判据。子树查询失败时退回旧的 SQL 判据，避免预览放行、真删报错。
+    let dependents: string[] = []
+    if (subtree.length > 0) {
+      dependents = subtree
+        .filter((t) => !removingIds.has(t.id) && t.blockedBy.some((dep) => removingIds.has(dep)))
+        .map((t) => t.title)
+    } else if (teamId !== '') {
       try {
         const rows = await db.query<{ title: string; blocked_by: string }>(
           'SELECT title, blocked_by FROM dasep_task WHERE team_id = ? AND id <> ?',
           [teamId, taskId],
         )
-        const dependents: string[] = []
         for (const row of rows) {
           try {
             const parsed: unknown = JSON.parse(String(row.blocked_by))
@@ -937,40 +988,64 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
             /* 忽略坏 JSON */
           }
         }
-        if (dependents.length > 0) {
-          blockers.push(
-            `被 ${String(dependents.length)} 个任务依赖（${dependents.map((t) => `「${t}」`).join('、')}），需先解除依赖或删除后继任务`,
-          )
-        }
       } catch {
         /* 依赖查询失败不阻断预览 */
       }
     }
-
-    removes.push({
-      label: '任务记录',
-      items: ['dasep_task：1 行（标题、描述、检查点、交付小结、求助与验收记录全部字段）'],
-    })
-
-    const sessionItems: string[] = []
-    if (snapshot.sessionIds.length > 0) {
-      highlights.push(`${String(snapshot.sessionIds.length)} 条任务会话`)
-      sessionItems.push(
-        `${String(snapshot.sessionIds.length)} 条 DSH 会话${ownerName !== '' ? `（负责员工「${ownerName}」的任务会话）` : ''}`,
-        '会话文件 + 投影缓存 + 消息镜像 + 检索索引一并删除',
+    if (dependents.length > 0) {
+      blockers.push(
+        `任务及其子任务被集合外 ${dependents.length} 个任务依赖（${dependents.map((t) => `「${t}」`).join('、')}），需先解除依赖或删除后继任务`,
       )
-      if (status === 'in_progress') sessionItems.push('该任务正在执行：会话会被立即终止，员工下一轮不再看到它')
-      removes.push({ label: '任务会话', items: sessionItems })
     }
 
-    if (blockedBy.length > 0) {
+    if (descendants.length > 0) {
+      const sample = descendants.slice(0, 3).map((d) => `「${d.title}」`).join('、')
+      highlights.push(
+        `还有 ${String(descendants.length)} 个子任务会一起删除（${sample}${descendants.length > 3 ? ' 等' : ''}）`,
+      )
+    }
+    removes.push({
+      label: '任务记录',
+      items: [
+        `dasep_task：${String(removingIds.size)} 行（主任务 1 + 子任务 ${String(descendants.length)}；标题、描述、检查点、交付小结、求助与验收记录全部字段）`,
+      ],
+    })
+    if (descendants.length > 0) {
       removes.push({
-        label: '依赖关系',
-        items: [`本任务对 ${String(blockedBy.length)} 个前置任务的依赖记录（前置任务本身保留）`],
+        label: '一并删除的子任务',
+        items: descendants.map((d) => {
+          const label = statusLabel[d.status] ?? d.status
+          return `${d.title}（${label}）`
+        }),
       })
     }
 
-    for (const dir of snapshot.dirs) {
+    const sessionItems: string[] = []
+    if (allSessionIds.length > 0) {
+      highlights.push(`${String(allSessionIds.length)} 条任务会话（含子任务）`)
+      sessionItems.push(
+        `${String(allSessionIds.length)} 条 DSH 会话（主任务与子任务）`,
+        '会话文件 + 投影缓存 + 消息镜像 + 检索索引一并删除',
+      )
+      const anyRunning = status === 'in_progress' || descendants.some((d) => d.status === 'in_progress')
+      if (anyRunning) sessionItems.push('有任务正在执行：会话会被立即终止，员工下一轮不再看到它')
+      removes.push({ label: '任务会话', items: sessionItems })
+    }
+
+    const ownDepCount = subtree.length > 0
+      ? [taskId, ...descendants.map((d) => d.id)].reduce(
+          (n, mid) => n + (subtree.find((t) => t.id === mid)?.blockedBy.length ?? 0),
+          0,
+        )
+      : blockedBy.length
+    if (ownDepCount > 0) {
+      removes.push({
+        label: '依赖关系',
+        items: [`本组任务对 ${String(ownDepCount)} 个前置任务的依赖记录（前置任务本身保留）`],
+      })
+    }
+
+    for (const dir of allDirs) {
       const view = dirPreview(dir)
       if (view.kept) {
         keeps.push({
@@ -991,12 +1066,12 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
       label: '固定保留',
       items: [
         '群聊里的派单播报与聊天记录（dasep_chat_message 不删）',
-        '群本身与其他任务；群工作空间根目录只摘掉本任务那一层',
+        '群本身与子树之外的其他任务；群工作空间根目录只摘掉本组任务那一层',
         '审计流水 dasep_audit（「谁在何时删了什么」要能事后查）',
       ],
     })
 
-    if (highlights.length === 0) highlights.push('没有发现该任务名下的会话或工作目录')
+    if (highlights.length === 0) highlights.push('没有发现该任务及其子任务的会话或工作目录')
     return { kind: 'task', id: taskId, name: title, highlights, removes, keeps, blockers }
   }
 

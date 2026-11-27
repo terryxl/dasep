@@ -1598,7 +1598,7 @@ export default function EmployeeSettings() {
                 </div>
                 <div>
                   工作目录与产物：<code>{paths === null ? "<资源目录>/workspaces/" : `${paths.workspacesRoot}/`}</code>
-                  （<code>team-&lt;群名&gt;/tasks/…</code>、<code>employee-&lt;员工UUID&gt;/</code>）
+                  （<code>team-&lt;群名&gt;/</code> 群工作空间：群聊与任务共用；<code>employee-&lt;员工UUID&gt;/</code> 个人空间：单聊专用）
                 </div>
               </div>
               <div className={styles.ds}>

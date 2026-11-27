@@ -19,6 +19,8 @@ import { readdir, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
 import { projectRoster, planGoalTasks, parseMentions, normalizeCapabilityAllowlist, unknownCapabilities, stripSkillOwnedTools, TEAM_PROMPT_MAX_CHARS, lintTeamPrompt, auditTeamPromptPolicy } from './domain/index.ts'
+// 删主任务连带子任务（2026-11-27）：与前端 TaskBoard.groupTasks 同一判据，弹框/真删共用
+import { collectTaskSubtree } from './domain/task-subtree.ts'
 // 能力白名单「在册」校验真源（与服务端权限矩阵同一份：config/permission-matrix.json，mtime 缓存）
 import { loadPermissionMatrix } from '@dasep-ai/common'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
@@ -399,9 +401,9 @@ export interface TaskArtifactItem {
 
 /**
  * 产物分组（2026-10-30）：一个任务可能有多条会话/多个扫描根。
- * - `session`：该任务 task 会话落库的 cwd（2026-10-30 起每任务独立子目录，**整目录即产物**，
- *   不做 mtime 过滤）——首选，员工实际在哪干活就扫哪。
- * - `team-fallback`：老会话 cwd 未落库 → 回落团队 workspace_path + 「开工后新写出」mtime 过滤。
+ * - `session`：该任务 task 会话落库的 cwd。2026-11-27 起 = **群根**（与群聊会话同一根），
+ *   所以也按任务开工时间做 mtime 过滤，不把同群其它任务的产物算进来。
+ * - `team-fallback`：老会话 cwd 未落库 → 回落团队 workspace_path + 同样的 mtime 过滤。
  */
 export interface TaskArtifactGroup {
   root: string
@@ -1790,28 +1792,58 @@ export function employeeChannelMethods(
     },
     'employee/taskRemove': async (args): Promise<{ removed: boolean }> => {
       const id = requireString(args.id, 'id')
-      const task = await taskBoardStore.get(id)
-      // 删除不断依赖链（2026-11-09 修）：被别的任务 blockedBy 引用时硬删，后继任务的
-      // unblockDependents 取不到前置（get 返回 undefined）→ ready 恒 false，任务永远挂
-      // pending 且群里没有任何提示。这里拒绝并列出依赖方，让人先解除依赖/删后继再删它。
-      if (task !== undefined) {
-        const dependents = (await taskBoardStore.listByTeam(task.teamId)).filter((t) =>
-          t.blockedBy.includes(id),
+      const root = await taskBoardStore.get(id)
+      // 2026-11-27（用户口径「删主任务同时删子任务」）：任务板按 parentTaskId 优先、
+      // 其次 blockedBy 串行链把任务折叠成「主任务 + 子任务」。以前只删主任务这一行：
+      // ① 子任务的 parent_task_id 悬空；② blockedBy 指向父任务的子任务永远卡 pending；
+      // ③ 反过来这些子任务还会命中下面的依赖阻断，导致父任务根本删不掉。
+      // 这里用与 TaskBoard.groupTasks 相同的判据取整棵子树，整棵一起删。
+      const teamTasks = root === undefined ? [] : await taskBoardStore.listByTeam(root.teamId)
+      const { descendants } = collectTaskSubtree(teamTasks, id)
+      const removing = root === undefined ? [] : [root, ...descendants]
+      const removingIds = new Set(removing.map((t) => t.id))
+
+      // 依赖阻断（2026-11-09 修）：子树**内部**的 blockedBy 随子树一起删，不算阻断；
+      // 只看集合外的任务，避免硬删后后继 unblockDependents 取不到前置而永远挂 pending。
+      const dependents = teamTasks.filter(
+        (t) => !removingIds.has(t.id) && t.blockedBy.some((dep) => removingIds.has(dep)),
+      )
+      if (dependents.length > 0) {
+        throw new Error(
+          `任务「${root?.title ?? id}」及其 ${String(descendants.length)} 个子任务被集合外 ${dependents.length} 个任务依赖（${dependents.map((t) => `「${t.title}」`).join('、')}），请先解除依赖或删除后继任务`,
         )
-        if (dependents.length > 0) {
-          throw new Error(
-            `任务「${task.title}」被 ${dependents.length} 个任务依赖（${dependents.map((t) => `「${t.title}」`).join('、')}），请先解除依赖或删除后继任务`,
-          )
-        }
       }
-      // 2026-11-14（用户口径「任务板的数据删了要同步清理」）：删库前快照任务会话 id + 任务工作目录
+
+      // 2026-11-14（用户口径「任务板的数据删了要同步清理」）：删库前快照会话 id + 任务工作目录
       // `team-*/tasks/<taskId8>-<标题>/`。删库后 session_key=taskId 的映射行与 title 都读不到，
       // 会话正文（jsonl）与任务产物目录就成了永久孤儿。
-      const purgeSnapshot = purge === undefined ? undefined : await purge.snapshotTask(id)
-      const removed = await taskBoardStore.remove(id)
-      const report = purge !== undefined && purgeSnapshot !== undefined ? await purge.purgeTask(purgeSnapshot) : undefined
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: task?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, removed, title: task?.title ?? null, ...(report === undefined ? {} : { purge: report }) }) })
-      log().info('任务已删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, teamId: task?.teamId ?? null, removed, sessions: report?.sessionsDeleted ?? 0, dirs: report?.dirsRemoved.length ?? 0 } })
+      // 顺序与 teamRemove 一致：先清运行登记（映射行删了就取不到 sessionId），再取快照。
+      const snapshots: { task: TeamTask; snapshot: import('./employee-purge.ts').TaskPurgeSnapshot | undefined }[] = []
+      for (const t of removing) {
+        if (t.ownerId !== null) {
+          try {
+            const s = await sessionStore.getActive(t.ownerId, 'task', t.id)
+            if (s !== undefined) runningTurns?.clear(t.ownerId, s.sessionId)
+          } catch (err) {
+            log().warn('删任务时单条会话清理失败（不阻断）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove.cleanup', fields: { taskId: t.id, error: String(err) } })
+          }
+        }
+        snapshots.push({ task: t, snapshot: purge === undefined ? undefined : await purge.snapshotTask(t.id) })
+      }
+      let removed = false
+      const reports: import('./employee-purge.ts').PurgeReport[] = []
+      for (const item of snapshots) {
+        const ok = await taskBoardStore.remove(item.task.id)
+        removed = removed || ok
+        if (purge !== undefined && item.snapshot !== undefined) {
+          reports.push(await purge.purgeTask(item.snapshot))
+        }
+      }
+      const sessionsDeleted = reports.reduce((n, r) => n + r.sessionsDeleted, 0)
+      const dirsRemoved = reports.flatMap((r) => [...r.dirsRemoved])
+      const purgeSummary = reports.length === 0 ? undefined : { sessionsDeleted, dirsRemoved }
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: root?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, taskIds: [...removingIds], childCount: descendants.length, removed, title: root?.title ?? null, titles: removing.map((t) => t.title), ...(purgeSummary === undefined ? {} : { purge: purgeSummary }) }) })
+      log().info('任务已删除（含子任务）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, taskIds: [...removingIds], children: descendants.length, teamId: root?.teamId ?? null, removed, sessions: sessionsDeleted, dirs: dirsRemoved.length } })
       return { removed }
     },
     // ---------- S16：任务执行进度/失败记录（CAS 保护；前端/执行方回写检查点） ----------
@@ -1916,8 +1948,10 @@ export function employeeChannelMethods(
       const id = requireString(args.taskId, 'taskId')
       const task = await taskBoardStore.get(id)
       if (task === undefined) throw new Error(`任务不存在: ${id}`)
-      // ① 首选：该任务 task 会话落库的 cwd（2026-10-30 起每任务独立子目录，整目录即产物）。
-      //    重开会话会换 sessionId 但目录不变（同 taskId 同 slug）→ 去重后通常只有一根。
+      // ① 首选：该任务 task 会话落库的 cwd。2026-11-27 起任务 cwd = **群根**（不再是每任务独立
+      //    子目录），所以必须按任务开工时间（claimedAt，缺省 createdAt）过滤，否则会把群里所有
+      //    任务/群聊产物都算到当前任务名下。
+      const since = task.claimedAt ?? task.createdAt
       const groups: TaskArtifactGroup[] = []
       try {
         const sessions = await sessionStore.listTaskSessions()
@@ -1929,7 +1963,7 @@ export function employeeChannelMethods(
         }
         for (const root of cwds) {
           try {
-            groups.push({ root, source: 'session', items: await listWorkspaceFiles(root, 0), note: null })
+            groups.push({ root, source: 'session', items: await listWorkspaceFiles(root, since), note: null })
           } catch (err) {
             logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'taskArtifacts.scanSession' }, err, { root })
             groups.push({ root, source: 'session', items: [], note: `扫描失败：${err instanceof Error ? err.message : String(err)}` })
@@ -1952,7 +1986,6 @@ export function employeeChannelMethods(
             note: '该任务还没有会话工作目录，团队也未配置工作空间。重开一次任务会话（或等下一次派发）后会自动建出默认目录。',
           }
         }
-        const since = task.claimedAt ?? task.createdAt
         try {
           groups.push({ root, source: 'team-fallback', items: await listWorkspaceFiles(root, since), note: null })
         } catch (err) {
@@ -2369,6 +2402,21 @@ export function employeeChannelMethods(
           }
 
           /**
+           * 执行错误回执（员工本人发声，2026-11-27 用户口径）：
+           * 「助理」只接管**员工忙 / 通用信息回复**（排队第 N 位、状态查询、无 Lead 等）；
+           * 派发/投喂失败是员工自己的执行结果，必须由它本人在群里说明，不再借助理的嘴。
+           * 附带好处：前端 optimisticRun 的撤除判据是「该员工发了一条消息」，员工本人回执
+           * 会顺手撤掉「准备中」占位，不会出现「助理报错、管家还在准备中」的两张皮。
+           */
+          const sayAsEmployee = async (employee: { id: string; name: string }, text: string): Promise<void> => {
+            try {
+              await chatStore.send({ teamId, senderKind: 'employee', senderId: employee.id, senderName: employee.name, content: text })
+            } catch (err) {
+              logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.sayAsEmployee' }, err, { teamId, employeeId: employee.id })
+            }
+          }
+
+          /**
            * 点名（@ / 路由判定）到「群外」员工 → 先把他拉进本群。
            *
            * 为什么单独抽出来、且必须放在所有派发 return 之前：旧实现只在 routeToEmployee
@@ -2561,7 +2609,7 @@ export function employeeChannelMethods(
                     })
                 } catch (err) {
                     logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.chatOnly' }, err, { teamId, employeeId: emp.id, employeeName: emp.name })
-                    await say(`「${emp.name}」没能接上这句话（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试。`)
+                    await sayAsEmployee(emp, `我没能接上这句话（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试。`)
                 }
                 return
             }
@@ -2644,7 +2692,7 @@ export function employeeChannelMethods(
                     })
                 } catch (err) {
                     logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.leadDirect' }, err, { teamId, employeeId: emp.id })
-                    await say(`转交团队管家失败（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试或 @ 指定员工。`)
+                    await sayAsEmployee(emp, `这条活我没接住（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后再发一次或 @ 指定同事。`)
                 }
                 return
             }
@@ -2704,7 +2752,7 @@ export function employeeChannelMethods(
             } catch (err) {
               // 落板/投喂失败不回滚聊天消息（消息已落 SQLite），回执告知避免「以为派下去了」。
               logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.assignOne' }, err, { teamId, employeeId: emp.id, employeeName: emp.name })
-              await say(`派发给「${emp.name}」失败了（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试。`)
+              await sayAsEmployee(emp, `派给我的这条活失败了（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后重试。`)
             }
           }
 

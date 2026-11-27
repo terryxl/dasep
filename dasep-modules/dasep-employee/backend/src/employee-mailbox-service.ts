@@ -282,9 +282,14 @@ export function createEmployeeMailboxService(deps: {
             // 周期活提示（2026-11-27）：派工消息是员工最容易想起「这是不是每周都要干」的时机。
             // 只提醒、不代建 —— 职责归属必须是员工本人，管家不替别人设。
             const routineHint = '\n\n（若这是固定周期重复的例行工作，用 routine_manage 的 upsert 自己设成你的常驻职责；缺数据就在职责要求里写明需要谁提供什么。）'
+            // 2026-11-27 实测：派工文案原先只给标题，模型从工作区目录名
+            // `tasks/<id 前 8 位>-<标题>/` 猜 taskId，task_report 传成
+            // `9e6151f9-每周门店+外卖菜单制作` / `88456ab6`，被 storage UUID 校验拒绝，
+            // 任务状态一直停在 in_progress 并被反复催办。这里把完整 UUID 原样给出。
+            const taskIdHint = `\n任务 id（task_report / task_ask / task_complete 必须原样传这个完整 UUID，不要用工作区目录名）：${task.id}`
             const body = digest === ''
-                ? `[任务派发·${from.name}] ${task.title}${routineHint}`
-                : `[任务派发·${from.name}] ${task.title}${routineHint}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
+                ? `[任务派发·${from.name}] ${task.title}${taskIdHint}${routineHint}`
+                : `[任务派发·${from.name}] ${task.title}${taskIdHint}${routineHint}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
             // 落盘（不丢）：kind='task'，payload 携带任务信息（恢复投递时可用于重组消息）。
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,
@@ -497,7 +502,9 @@ export function createEmployeeMailboxService(deps: {
                         })
                     }
                     if (taskId !== undefined) {
-                        const head = `[任务派发·${fromName ?? '系统'}] ${taskTitle ?? '（任务标题缺失）'}`
+                        // 与主投递路径保持一致：把完整 UUID 交给模型，别让它从目录名猜 id。
+                        const head = `[任务派发·${fromName ?? '系统'}] ${taskTitle ?? '（任务标题缺失）'}` +
+                            `\n任务 id（task_report / task_ask / task_complete 必须原样传这个完整 UUID，不要用工作区目录名）：${taskId}`
                         const body = digest === ''
                             ? head
                             : `${head}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`

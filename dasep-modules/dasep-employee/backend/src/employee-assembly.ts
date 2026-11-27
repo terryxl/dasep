@@ -84,6 +84,8 @@ import { buildEmployeeStateSections, safeId, type EmployeeStateSection } from '.
 import { distillFromTurn, getDistillLlm } from './employee-memory-distill.ts'
 // P0-5：记忆面计费归集（复用既有 auditStore 通道；摘要/蒸馏/检索事件落 dasep_audit）。
 import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
+// 2026-11-27：工作空间按会话动态解析（与群提示词同源）；路径生成仍只认 workspace-defaults 一处真源。
+import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir } from './workspace-defaults.ts'
 
 export const name = 'dasep-employee-assembly'
 
@@ -173,7 +175,9 @@ const SKILL_CATALOG_TTL_MS = 60_000
 async function skillCatalogFor(ids: readonly string[], cwd?: string): Promise<EmployeePromptSkill[]> {
   const wanted = [...new Set(ids.map((s) => (typeof s === 'string' ? s.trim() : '')).filter((s) => s !== ''))]
   if (wanted.length === 0) return []
-  const key = [...wanted].sort().join(',')
+  // 2026-11-27：cwd 进 key —— 同一员工的技能目录在不同群/个人空间可能不同（按 cwd 扫描），
+  // 多群切换时不能复用上一群的描述，否则技能说明与当前工作空间对不上。
+  const key = `${cwd ?? ''}|${[...wanted].sort().join(',')}`
   const now = Date.now()
   const hit = skillCatalogCache.get(key)
   if (hit !== undefined && now - hit.at < SKILL_CATALOG_TTL_MS) {
@@ -433,7 +437,7 @@ const COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOO
  * 预渲染成文本行随 CollabInfo.recentApprovalNotes 注入协议段 —— 否则 Lead 批/拒完
  * 下一轮 prompt 没有记忆，容易重复问/重复批同一件事。查库失败按无记录处理（fail-open）。
  */
-async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[]; recentApprovalNotes?: string[]; workspacePath?: string } | undefined> {
+async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; teammates: { name: string; kind: 'employee' | 'human'; isLead: boolean }[]; recentApprovalNotes?: string[] } | undefined> {
   if (!(await ensureStores()) || teamStore === undefined || employeeStore === undefined) return undefined
   try {
     const allTeams = await teamStore.list()
@@ -519,15 +523,10 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
         log().warn('授权回灌查询失败（协议段不带最近处理记录）', { ...WHERE, fields: { employeeId, error: String(err) } })
       }
     }
-    // 工作空间（2026-10-29）：只有「我参与/我带的团队去重后恰好一个」已配置空间才写进协议段 ——
-    // 多个不同空间时写哪个都是错的（员工会往错目录放文件），宁可不说。
-    const wsSet = new Set<string>()
-    for (const t of allTeams) {
-      const mine = t.leadEmployeeId === employeeId || t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId)
-      if (mine && typeof t.workspacePath === 'string' && t.workspacePath !== '') wsSet.add(t.workspacePath)
-    }
-    const workspacePath = wsSet.size === 1 ? [...wsSet][0] : undefined
-    return { teams: teams.map((t) => t.name), teammates, recentApprovalNotes, ...(workspacePath === undefined ? {} : { workspacePath }) }
+    // 工作空间已于 2026-11-27 迁到 `currentWorkspaceForSession`（按会话动态取当前群根 / 个人空间）。
+    // 这里不再算「员工所属全部团队去重后恰好一个」—— 多群员工会拿到别的群路径，且多群时干脆不写。
+    // 保留返回结构不含 workspacePath，调用方显式传新值。
+    return { teams: teams.map((t) => t.name), teammates, recentApprovalNotes }
   } catch (err) {
     log().warn('协作面查询失败（persona 段不带协作协议）', { ...WHERE, fields: { employeeId, error: String(err) } })
     return undefined
@@ -704,6 +703,43 @@ async function currentTeamPromptFor(
     return { team: label, text }
   } catch (err) {
     logCatch(log(), { ...WHERE, fn: 'currentTeamPromptFor' }, err, { teamId: tid })
+    return undefined
+  }
+}
+
+/**
+ * 当前会话的工作空间（2026-11-27 用户口径，与群提示词**同源同机制**）：
+ * - 员工**在群里**（team 会话 / task 会话）→ 当前会话所在群的**群级工作空间**（团队根）；
+ * - 员工**私聊单聊**（chat / test）→ 员工自己的**个人工作空间** `employee-<uuid>/`。
+ *
+ * ⚠️ 与 `currentTeamPromptFor` 一样只认 `currentTeamIdsForSession` 推出的那一个群，
+ * 绝不取 `collabInfoFor().teams` 的第一个 —— 多群员工会拿到别的群的工作空间，
+ * 写错目录、撞审批，而且现象只是「文件不在预期位置」，极难发现。
+ *
+ * 返回值同时喂给三处：身份段 [工作空间]、协作段【工作空间】、技能目录 cwd，
+ * 三处同源 = 不会出现「提示词说 A 目录、沙箱可写根是 B 目录」。
+ * fail-open：查不到群 / 路径非法 → 单聊回落个人空间，群会话回落 undefined（不谎报）。
+ */
+async function currentWorkspaceForSession(
+  employeeId: string,
+  teamIds: readonly string[],
+  ctx: InjectContext,
+): Promise<string | undefined> {
+  // 单聊 / 试聊：个人工作空间（与群无关，即使员工属于多个群）。
+  if (teamIds.length === 0 || ctx === 'employee-chat') {
+    const dir = defaultEmployeeWorkspace(employeeId)
+    return ensureDir(dir) ? dir : undefined
+  }
+  if (teamStore === undefined) return undefined
+  const tid = safeId(teamIds[0] ?? '')
+  if (tid === '') return undefined
+  try {
+    const team = await teamStore.get(tid)
+    if (team === undefined) return undefined
+    const dir = cleanWorkspacePath(team.workspacePath) ?? defaultTeamWorkspace(team.name.trim() === '' ? tid : team.name)
+    return ensureDir(dir) ? dir : undefined
+  } catch (err) {
+    logCatch(log(), { ...WHERE, fn: 'currentWorkspaceForSession' }, err, { teamId: tid })
     return undefined
   }
 }
@@ -1017,24 +1053,12 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     })
     const cwd = typeof recorded?.cwd === 'string' && recorded.cwd !== '' ? recorded.cwd : null
     if (cwd === null) return undefined
-    // 允许根 = 会话工作空间 ∪ 该员工所属团队的团队工作空间。
-    // 为什么不能只认会话 cwd：员工单聊的 cwd 是 `employee-<uuid>`（自己的空间），而正常业务
-    // 产物往往要落到团队目录（team-<名>/shared 或 tasks/<id>/）。只认单聊 cwd 会把「写团队文件」
-    // 也当越界拒掉 —— 那我们等于用一条规则误伤了主流程。团队目录同样是「员工的工作范围」，
-    // 真正要挡住的是**代码仓库 / 系统目录 / 别人的目录**。
+    // 允许根 = 会话工作空间（2026-11-27 重构）：
+    // 群聊/任务会话的 cwd 已是**当前群根**（含 tasks/、shared/ 子目录，写哪都在边界内）；
+    // 单聊的 cwd 已是**员工个人空间**。两者都按会话动态解析，与 prompt 的【工作空间】同源。
+    // 不再把「员工所属全部团队」无条件加进白名单 —— 那会让多群员工在 A 群会话里写进 B 群目录，
+    // 正是串群的根源。真正要挡住的是代码仓库 / 系统目录 / 别人的群。
     const allowedRoots: string[] = [cwd]
-    if (recorded !== undefined && recorded.employeeId !== '' && teamStore !== undefined) {
-      try {
-        for (const team of await teamStore.list()) {
-          if (!team.members.some((m) => m.memberType === 'employee' && m.employeeId === recorded.employeeId)) continue
-          const teamWs = typeof team.workspacePath === 'string' ? team.workspacePath.trim() : ''
-          if (teamWs !== '' && isAbsolute(teamWs)) allowedRoots.push(teamWs)
-        }
-      } catch (err) {
-        // 团队查不到 → 只按会话 cwd 判（宁可少放行，也不放行到未知目录）
-        log().warn('员工写文件守卫：团队列表读取失败，按会话 cwd 判定', { ...WHERE, fields: { employeeSession: sessionId, error: String(err) } })
-      }
-    }
     const target = isAbsolute(filePath) ? filePath : resolve(cwd, filePath)
     const normalized = normPath(target)
     const inside = allowedRoots.some((root) => {
@@ -1227,6 +1251,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               // 群设定（2026-11-25）：与记忆同源（都按会话维度收敛），但用途不同 —— 它进协作协议段末尾。
               // 放在这里算，是因为「这一轮到底是哪个群」只在会话维度上才答得准。
               const teamPrompt = await currentTeamPromptFor(teamIds)
+              // 工作空间（2026-11-27）：与群设定**同源同维度**——群里取当前群根、单聊取个人空间。
+              // 放在这里算，是因为「这一轮到底在哪个空间」只在会话维度上才答得准。
+              const sessionWorkspace = await currentWorkspaceForSession(cap.employeeId, teamIds, memoryCtx)
               // 长期记忆「与」两个开关（2026-11-03 接线）：
               //   模块总闸 `longConversation.memory.enabled`（设置页「长期记忆」）× 员工级 `long_term_memory`。
               //   此前模块总闸是死配置（设置页能关、实际只认员工级），关掉根本不生效。
@@ -1271,13 +1298,13 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               const unresolved = configured.filter((n) => !usableLocal.includes(n))
               // ③c 素材：协作面（团队协议段）、技能目录、工作空间、当前权限档。
               const collab = await collabInfoFor(cap.employeeId)
-              const cwdVar = result.variables?.cwd
-              const workspace =
-                typeof cwdVar === 'string' && cwdVar !== ''
-                  ? cwdVar
-                  : typeof collab?.workspacePath === 'string' && collab.workspacePath !== ''
-                    ? collab.workspacePath
-                    : undefined
+              // 2026-11-27：单聊（无当前群）= 个人空间；群聊/任务会话 = 群级工作空间。
+              const workspaceScope: 'team' | 'personal' =
+                teamIds.length === 0 || memoryCtx === 'employee-chat' ? 'personal' : 'team'
+              // 2026-11-27：工作空间真源 = 按会话动态解析的那一个（群根 / 个人空间）。
+              // 不再用 `result.variables.cwd`（DSH 进程的 cwd，可能与员工空间无关），
+              // 也不再用 collab.workspacePath（多群去重后 >1 个就 undefined，多群员工完全没工作空间口径）。
+              const workspace = sessionWorkspace
               const skillCatalog = await skillCatalogFor(cap.skills, workspace)
               // ③d 总装：身份 → 权限（三档，矩阵实时渲染）→ 工具目录（wire 实测）→ 技能 → 设置
               //     → 协作协议 → 状态 md。工具目录直接取 wire，所以「提示里有的工具一定调得到」。
@@ -1309,6 +1336,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                         ...(collab as CollabInfo),
                         selfIsLead: cap.employee.kind === 'lead',
                         ...(teamPrompt === undefined ? {} : { teamPrompt }),
+                        // 显式覆盖 collabInfoFor 的老 workspacePath（多群去重那套已废弃）：
+                        // 解析不到就一个字都不写，绝不把别的群的路径漏进本群上下文。
+                        workspacePath: workspace,
+                        workspaceScope,
                       })
                     : null,
                 stateSections,

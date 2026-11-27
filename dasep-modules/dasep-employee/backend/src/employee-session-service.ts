@@ -18,7 +18,7 @@ import { isAbsolute } from 'node:path'
 import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask, narrowestSandboxMode } from './domain/index.ts'
 import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, logCatch, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
 import type { IMessageStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
-import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder } from './workspace-defaults.ts'
+import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 // 2026-11-13：员工生效模型单一真源（员工显式模型 → 回落「设置·模型与智能」主模型）。
 import { resolveGlobalDefaultModel } from './domain/employee-model.ts'
@@ -442,8 +442,9 @@ export interface WorkspaceResolverDeps {
  * 「越界写」的判定基准本身是错的。
  *
  * 口径（2026-10-30 起**不再有「没配空间」的回落**，目录结构见 workspace-defaults.ts）：
- * - `task`（sessionKey=taskId）：**每任务一个子目录** `<团队根>/tasks/<taskId8>-<标题slug>/`
- *   —— 产物天然按任务隔离，产物页直接扫这个目录（不用 mtime 过滤）。
+ * - `task`（sessionKey=taskId）：**任务所属群的群根**（2026-11-27 改；此前是任务子目录，
+ *   与 prompt 里的群工作空间口径打架 → 员工往群根写文件被 sandbox 判越界弹审批）。
+ *   任务会话就是「在群里」，可写根与群聊会话一致；产物页按会话 + mtime 区分，不靠目录隔离。
  * - `team`（sessionKey=teamId）：**团队根**（2026-11-26 改；此前是子目录 `<团队根>/shared/`，
  *   导致模型按「群工作区 = 团队根」写根目录时被判越界而弹授权）。`shared/` 降级为可选子目录，
  *   写它同样在边界内。新建群/新会话直接就是团队根，**不需要再重开会话**；
@@ -469,8 +470,20 @@ export function createWorkspaceResolver(
                     log().warn('团队查询失败，工作空间按默认处理', { employeeId, chatKind, sessionKey, error: String(err) })
                     return undefined
                 })
+                /**
+                 * 2026-11-27 用户口径（工作空间归属重构）：**员工在群里，工作空间就是群级工作空间**。
+                 * 任务会话也是「在群里」（task.teamId 所在群），cwd 必须是群根，不再是
+                 * `<群根>/tasks/<taskId8>-<标题>` 子目录。
+                 *
+                 * 事故根因：此前 cwd=任务子目录，而 prompt 里【团队工作空间】写的是群根（群设定同源），
+                 * 员工照提示往群根写文件 → sandbox 可写根只有任务子目录 → 判「工作区之外」弹审批。
+                 * 现在两端统一到群根：写群内任何位置（根 / tasks/ / shared/）都在边界内，不再白弹授权。
+                 *
+                 * 与群聊会话（team 分支）完全同一口径；不再有「任务子目录，每任务隔离」这层。
+                 * 任务产物的区分改由产物页按会话 + 时间过滤（taskArtifacts），不靠目录隔离。
+                 */
                 const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? task.teamId)
-                dir = taskDirUnder(base, task.id, task.title)
+                dir = base
             } else if (chatKind === 'team' && sessionKey !== '') {
                 const team = await deps.teams.get(sessionKey).catch((err: unknown) => {
                     log().warn('团队查询失败，工作空间按默认处理', { employeeId, chatKind, sessionKey, error: String(err) })
@@ -486,8 +499,8 @@ export function createWorkspaceResolver(
                  * 用户看到「群的工作空间就是这个目录，为什么还要授权」。
                  *
                  * 口径：群工作区 = 团队根（tasks/ 与 shared/ 都是它的子目录，用户与模型都这么认）。
-                 * 群会话拿到团队根后，写根目录 / shared/ 都在边界内，不再无谓弹窗；
-                 * 每个**任务会话**仍然各用 `<团队根>/tasks/<taskId8>-<标题>` 保持产物隔离（未动）。
+                 * 群会话拿到团队根后，写根目录 / tasks/ / shared/ 都在边界内，不再无谓弹窗；
+                 * 2026-11-27 起**任务会话也用群根**（见上方 task 分支），两端口径彻底统一。
                  */
                 const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? sessionKey)
                 dir = base
@@ -506,6 +519,17 @@ export function createWorkspaceResolver(
             return undefined
         }
     }
+}
+
+/**
+ * 会话失效判据（2026-11-27）：群聊「清上下文」（host 删 DSH 会话 + teamChatForget 清映射）与
+ * 投喂并发时，openChatImpl 会复用映射里尚未清除的旧 sessionId，DSH 侧却已删除 →
+ * `RemoteError: session "session-xxx" not found`。仅这类错误做「重开会话 + 重试一次」自愈；
+ * 其他错误照常抛出，避免把模型/网络故障误判成会话失效而掩盖真实原因。
+ */
+function isSessionNotFoundError(err: unknown): boolean {
+    if (!(err instanceof Error)) return false
+    return /session\s+"[^"]+"\s+not found/i.test(err.message) || /SESSION_NOT_FOUND/i.test(err.message)
 }
 
 export function createEmployeeSessionService(deps: {
@@ -1448,37 +1472,71 @@ export function createEmployeeSessionService(deps: {
                 throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
             }
             const content: DshPromptContentPart[] = text === '' ? [...parts] : [{ type: 'text', text }, ...parts]
-            const requestId = `employee-team-chat-${randomUUID()}`
+            let sessionId = opened.sessionId
+            let requestId = `employee-team-chat-${randomUUID()}`
             log().info('投喂员工群聊会话消息 → 进入执行', {
                 where: 'dasep-employee/employee-session-service#sendTeamChat',
-                fields: { employeeId, teamId: key, sessionId: opened.sessionId, chars: text.length, attachments: parts.length, requestId },
+                fields: { employeeId, teamId: key, sessionId, chars: text.length, attachments: parts.length, requestId },
             })
+            const promptOnce = async (sid: string, rid: string): Promise<{ accepted: boolean }> => {
+                // 闭包内重新窄化：TS 不把外层 `dsh === undefined` 的检查带到闭包里。
+                const api = dsh
+                if (api === undefined || typeof api.prompt !== 'function') {
+                    throw new Error('DSH 会话服务未装配（sessionController.prompt 缺失），无法发送消息')
+                }
+                return await api.prompt({ requestId: rid, sessionId: sid, mode: 'steer', content }, new AbortController().signal)
+            }
+
             let accepted: { accepted: boolean }
             try {
-                accepted = await dsh.prompt({
-                    requestId,
-                    sessionId: opened.sessionId,
-                    mode: 'steer',
-                    content,
-                }, new AbortController().signal)
+                accepted = await promptOnce(sessionId, requestId)
             } catch (err) {
-                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'sendTeamChat' }, err, { employeeId, teamId: key, sessionId: opened.sessionId, requestId })
-                throw err
+                if (!isSessionNotFoundError(err)) {
+                    logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'sendTeamChat' }, err, { employeeId, teamId: key, sessionId, requestId })
+                    throw err
+                }
+                // 2026-11-27 竞态自愈：清上下文与投喂撞车时，openChatImpl 拿到的是已被 DSH
+                // 删除的旧 sessionId。重开会话（关旧建新 + 覆盖映射 + 重装模型）后只重试一次，
+                // 避免真人重发一条消息却永远卡在「群里有消息、员工没接住」。
+                log().warn('投喂命中会话失效（清上下文竞态），重开会话后重试一次', {
+                    where: 'dasep-employee/employee-session-service#sendTeamChat.sessionRetry',
+                    fields: { employeeId, teamId: key, staleSessionId: sessionId },
+                })
+                try {
+                    // 与 restartSession 同语义（关旧建新 + 覆盖映射 + 重装模型）；这里内联，
+                    // 因为 restartSession 是返回对象上的方法，对象方法内部裸调用会 ReferenceError。
+                    const employee = await requireActiveEmployee(employeeId)
+                    const cwd = await resolveCwdForCreate(employeeId, 'team', key)
+                    const recreated = await dsh.create({ cwd })
+                    if (recreated === undefined || typeof recreated.sessionId !== 'string' || recreated.sessionId === '') {
+                        throw new Error(`重开会话失败（返回无 sessionId）: ${JSON.stringify(recreated)}`)
+                    }
+                    await applySandboxMode(employee, recreated.sessionId)
+                    await applyEffectiveModel(recreated.sessionId, employee, true)
+                    const recorded = await deps.sessions.record(employeeId, recreated.sessionId, 'team', key, cwd ?? null)
+                    markHeadlessSession(recreated.sessionId, true)
+                    sessionId = recorded.sessionId
+                    requestId = `employee-team-chat-retry-${randomUUID()}`
+                    accepted = await promptOnce(sessionId, requestId)
+                } catch (retryErr) {
+                    logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-session-service.ts', fn: 'sendTeamChat.sessionRetry' }, retryErr, { employeeId, teamId: key, sessionId, requestId })
+                    throw retryErr
+                }
             }
             if (!accepted.accepted) {
                 log().warn('DSH 会话拒绝受理群聊消息', {
                     where: 'dasep-employee/employee-session-service#sendTeamChat',
-                    fields: { employeeId, teamId: key, sessionId: opened.sessionId, requestId },
+                    fields: { employeeId, teamId: key, sessionId, requestId },
                 })
                 throw new Error(`DSH 会话拒绝受理消息: ${JSON.stringify(accepted)}`)
             }
             log().info('员工群聊会话 turn 已受理（进入模型执行）', {
                 where: 'dasep-employee/employee-session-service#sendTeamChat',
-                fields: { employeeId, teamId: key, sessionId: opened.sessionId, requestId },
+                fields: { employeeId, teamId: key, sessionId, requestId },
             })
             // P1-0 双写镜像：DSH 受理成功 → SQLite（fail-open，不阻断；群聊聊天室消息不经此 —— S11）
-            await mirrorFedMessage(opened.sessionId, 'user', text)
-            return { accepted: true, employeeId, sessionId: opened.sessionId }
+            await mirrorFedMessage(sessionId, 'user', text)
+            return { accepted: true, employeeId, sessionId }
         },
     }
 }

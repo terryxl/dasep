@@ -621,3 +621,42 @@ test('S21 interrupt：叫停员工当前轮（写标记）；resume 恢复；int
     cleanup(dir)
   }
 })
+
+/**
+ * 2026-11-27 竞态回归：清上下文删掉了 DSH 会话、但 SQLite 映射还没清时，
+ * sendTeamChat 会命中 `session "..." not found`。必须重开会话并用新 id 重试一次，
+ * 否则消息落了库、员工却永远没接住，群里一直挂着「准备中」。
+ */
+test('sendTeamChat：会话失效（SESSION_NOT_FOUND）→ 重开会话重试一次，消息不丢', async () => {
+  const employeeId = 'aaaa1111-1111-4111-8111-111111111111'
+  const teamId = 'bbbb2222-2222-4222-8222-222222222222'
+  const oldSessionId = 'session-old-0000-0000-0000-000000000000'
+  const { dir, db, employeeStore, sessionStore } = await setup([{ id: employeeId, name: '管家' }])
+  try {
+    // 模拟「清上下文前已建好映射」，此时映射指向的 DSH 会话已被删除
+    await sessionStore.record(employeeId, oldSessionId, 'team', teamId, null)
+    const dsh = makeDshSessions(
+      ['session-new-0000-0000-0000-000000000000'],
+      async (req) => {
+        if (req.sessionId === oldSessionId) throw new Error(`RemoteError: session "${oldSessionId}" not found`)
+        return { accepted: true }
+      },
+    )
+    const service = createEmployeeSessionService({
+      employees: employeeStore,
+      sessions: sessionStore,
+      getDshSessions: () => dsh,
+    })
+
+    const result = await service.sendTeamChat(employeeId, teamId, '把五项拆成任务派给同事')
+    assert.notEqual(result.sessionId, oldSessionId)
+    assert.equal(dsh.prompts.length, 2, '旧会话失败后应重试一次')
+    assert.equal(dsh.prompts[0]?.sessionId, oldSessionId)
+    assert.equal(dsh.prompts[1]?.sessionId, result.sessionId)
+    // 映射已覆盖成新会话，后续消息不会再拿旧 id
+    assert.equal((await sessionStore.getActive(employeeId, 'team', teamId))?.sessionId, result.sessionId)
+  } finally {
+    await db.close()
+    cleanup(dir)
+  }
+})

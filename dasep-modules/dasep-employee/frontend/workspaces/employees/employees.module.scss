@@ -3092,11 +3092,14 @@
      而 grid item 默认 min-width:auto 会被内容 min-content 撑破轨道 → 徽章和按钮叠在一起、
      整行实际宽度顶到 1000px+ 触发横向滚动把「任务名称」列滚出视野（用户实报重叠+显示不全）。
      这里给状态/操作列留够下限，并让操作按钮可换行；各单元格统一 min-width:0 不撑破轨道。 */
-  /* 列最小值合计 754 + 6×10 gap + 24 padding = 838px < .taskList 的 860px 下限，
-     保证 860px 以上面板不需要横向滚动（名称列不会再被滚出视野）。 */
+  /* 2026-11-27 用户口径：描述加宽、操作列固定到「正好放下 5 个按钮」。
+     5 按钮（对话/查看/产物/审计/删除）每个约 39px（两字 23 + 左右 padding 14 + border 2）
+     + 4×4px gap = 211px → 固定 214px 留 3px 余量；不再用 fr 伸缩吃描述列的宽度。
+     描述列改吃剩余空间（1.4fr → 2.6fr），名称列保持 1.2fr。
+     列最小值合计 778 + 6×10 gap + 24 padding = 862px ≈ .taskList 的 860px 下限。 */
   grid-template-columns:
-    minmax(140px, 1.2fr) 80px minmax(110px, 1.4fr)
-    76px 76px 72px minmax(200px, 1.4fr);
+    minmax(140px, 1.2fr) 80px minmax(120px, 2.6fr)
+    76px 76px 72px 214px;
   align-items: center;
   gap: 10px;
   padding: 9px 12px;

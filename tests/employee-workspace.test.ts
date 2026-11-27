@@ -102,7 +102,7 @@ test('历史库补列：老 dasep_team 没有 workspace_path → ensure 后自�
   }
 })
 
-test('resolve：任务会话 = 团队根下 tasks/<taskId8>-<标题slug>/ 子目录（每任务隔离），目录自动建', async () => {
+test('resolve：任务会话 = 任务所属群的**群级工作空间（团队根）**（2026-11-27 口径），目录自动建', async () => {
   await withDb(async ({ employees, teams, board, dir }) => {
     const worker = await employees.upsert({ name: '空间员工', kind: 'worker', isBuiltin: false })
     const ws = join(dir, 'nested', 'task-ws')
@@ -115,16 +115,17 @@ test('resolve：任务会话 = 团队根下 tasks/<taskId8>-<标题slug>/ 子目
 
     const resolve = createWorkspaceResolver({ teams, taskBoard: board })
     const cwd = await resolve(worker.id, 'task', task.id)
-    const expected = join(ws, 'tasks', `${task.id.slice(0, 8)}-写报告`)
-    assert.equal(cwd, expected, '任务会话 cwd 必须是团队根下的任务子目录')
-    assert.equal(existsSync(expected), true, '目录必须被建出来（否则 DSH create 会失败）')
+    // 用户口径：员工在群里（含任务会话），工作空间就是群级工作空间。
+    // 与群聊会话完全同一根；写群根 / tasks/ / shared/ 都在沙箱边界内，不再弹「工作区之外」审批。
+    assert.equal(cwd, ws, '任务会话 cwd 必须是任务所属群的群根')
+    assert.equal(existsSync(ws), true, '目录必须被建出来（否则 DSH create 会失败）')
 
     // 任务不存在 → undefined（不猜，回落默认 cwd）
     assert.equal(await resolve(worker.id, 'task', 'no-such-task'), undefined)
   })
 })
 
-test('resolve：团队没配空间 → 默认 team-<名slug>/tasks/…（用例内清理真实目录）', async () => {
+test('resolve：团队没配空间 → 任务会话也用默认 team-<名slug>/ 群根（用例内清理真实目录）', async () => {
   await withDb(async ({ employees, teams, board }) => {
     const worker = await employees.upsert({ name: '默认空间员工', kind: 'worker', isBuiltin: false })
     const team = await teams.upsert({
@@ -137,7 +138,7 @@ test('resolve：团队没配空间 → 默认 team-<名slug>/tasks/…（用例�
     const teamRoot = defaultTeamWorkspace('默认空间队zyx')
     try {
       const cwd = await resolve(worker.id, 'task', task.id)
-      assert.equal(cwd, join(teamRoot, 'tasks', `${task.id.slice(0, 8)}-默认目录任务`))
+      assert.equal(cwd, teamRoot)
       assert.equal(existsSync(cwd!), true)
     } finally {
       rmSync(teamRoot, { recursive: true, force: true })
@@ -173,6 +174,27 @@ test('resolve：team 维度（群聊）→ 团队根（群工作区）', async (
     // 导致模型往团队根写文件被沙箱判成「工作区之外」而白弹授权。
     assert.equal(cwd, ws)
     assert.equal(existsSync(ws), true)
+  })
+})
+
+test('resolve：多群员工的任务会话只取任务所属群的根，不串到别的群（2026-11-27）', async () => {
+  await withDb(async ({ employees, teams, board, dir }) => {
+    const worker = await employees.upsert({ name: '多群员工', kind: 'worker', isBuiltin: false })
+    const member = { memberType: 'employee' as const, employeeId: worker.id }
+    const wsA = join(dir, 'team-a-ws')
+    const wsB = join(dir, 'team-b-ws')
+    const teamA = await teams.upsert({ name: 'A群', members: [member], workspacePath: wsA })
+    const teamB = await teams.upsert({ name: 'B群', members: [member], workspacePath: wsB })
+    const taskInB = await board.create({ teamId: teamB.id, title: '只属于B的活', ownerId: worker.id })
+
+    const resolve = createWorkspaceResolver({ teams, taskBoard: board })
+    try {
+      assert.equal(await resolve(worker.id, 'task', taskInB.id), wsB, '任务会话取任务所属群 B 的根')
+      assert.equal(await resolve(worker.id, 'team', teamA.id), wsA, '群聊会话取当前群 A 的根')
+      assert.equal(await resolve(worker.id, 'chat', ''), defaultEmployeeWorkspace(worker.id), '单聊取个人空间')
+    } finally {
+      rmSync(defaultEmployeeWorkspace(worker.id), { recursive: true, force: true })
+    }
   })
 })
 
@@ -216,4 +238,24 @@ test('协作段：配了工作空间才写【团队工作空间】，且写明�
 
   const without = buildCollabProtocolSection(base)
   assert.ok(!without.text.includes('【团队工作空间】'))
+})
+
+test('协作段：私聊个人空间写【个人工作空间】，群会话写【团队工作空间】（2026-11-27）', () => {
+  const base = { teams: ['测试队'], teammates: [] }
+  const personal = buildCollabProtocolSection({
+    ...base,
+    workspacePath: 'D:\\work\\employee-abc',
+    workspaceScope: 'personal',
+  })
+  assert.ok(personal.text.includes('【个人工作空间】D:\\work\\employee-abc'))
+  assert.ok(!personal.text.includes('【团队工作空间】'))
+  assert.ok(personal.text.includes('私聊'))
+
+  const team = buildCollabProtocolSection({
+    ...base,
+    workspacePath: 'D:\\work\\team-a',
+    workspaceScope: 'team',
+  })
+  assert.ok(team.text.includes('【团队工作空间】D:\\work\\team-a'))
+  assert.ok(!team.text.includes('【个人工作空间】'))
 })

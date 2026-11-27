@@ -43,15 +43,13 @@ function ArtifactGroupBlock({ group, onOpen, onReveal }: {
   return (
     <div className={styles.artGroup}>
       <div className={styles.artRoot} title={group.root}>
-        {group.source === 'session' ? '任务工作目录' : '群聊工作空间（回落）'}：{group.root}
-        {group.source === 'team-fallback' ? '（只列任务开工之后新写出的文件）' : ''}
+        {group.source === 'session' ? '群工作空间（任务会话）' : '群聊工作空间（回落）'}：{group.root}
+        （只列任务开工之后新写出的文件）
       </div>
       {group.note !== null && <div className={styles.chatHint}>{group.note}</div>}
       {group.note === null && group.items.length === 0 && (
         <div className={styles.chatHint}>
-          {group.source === 'session'
-            ? '该目录还是空的——员工执行中会陆续写出文件，稍后回来刷新查看。'
-            : '任务开工后还没有写出新文件。'}
+          '任务开工后这个群工作空间里还没有新写出的文件——员工执行中会陆续落盘，稍后回来刷新查看。'
         </div>
       )}
       {group.items.length > 0 && (

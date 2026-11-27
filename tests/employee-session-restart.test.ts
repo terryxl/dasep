@@ -179,8 +179,8 @@ test('record：cwd 写入 / 省略保留 / null 显式清空；冲突时清叫�
 
 test('漂移判定：建会话后改团队空间 → drifted；重开后消除', async () => {
   const h = await harness()
-  // 2026-10-30 起 task 会话 cwd = 团队根/tasks/<taskId8>-<标题slug>/（会话隔离）。
-  const taskDir = (teamRoot: string) => join(teamRoot, 'tasks', `${h.taskId.slice(0, 8)}-整理线索清单`)
+  // 2026-11-27 起 task 会话 cwd = 任务所属群的群根（与群聊会话同一根，不再按任务建子目录）。
+  const taskDir = (teamRoot: string) => teamRoot
   try {
     const opened = await h.service.openTaskChat(h.employeeId, h.taskId)
     assert.equal(opened.cwd, taskDir(join(h.dir, 'team-a')))
@@ -213,7 +213,7 @@ test('漂移判定：历史行 cwd 未知（NULL）→ 不谎报漂移', async (
     await h.sessions.record(h.employeeId, 'legacy-1', 'task', h.taskId)
     const got = await h.service.getTaskChat(h.employeeId, h.taskId)
     assert.equal(got?.cwd, null)
-    assert.equal(got?.expectedCwd, join(h.dir, 'team-a', 'tasks', `${h.taskId.slice(0, 8)}-整理线索清单`))
+    assert.equal(got?.expectedCwd, join(h.dir, 'team-a'))
     assert.equal(got?.workspaceDrifted, false)
   } finally {
     await h.close()

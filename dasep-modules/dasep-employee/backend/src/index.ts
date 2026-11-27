@@ -339,35 +339,68 @@ async function migrateCollabCapabilities(
     store: NonNullable<typeof employeeStore>,
 ): Promise<void> {
     const MARKER = 'collab-capabilities-v1-20261126'
+    // 2026-11-27：新协作工具铺开。v1 marker 已 applied 的存量员工不会再跑 v1 补齐，
+    // 所以「新建员工默认勾选」改动对老员工不生效 —— 员工会话里调 routine_manage 直接
+    // 被 employee-assembly 白名单 deny（协作面实测 0 条职责的根因）。
+    // 这里只补**显式列出的新工具**，不重跑整份 DEFAULT_* （否则用户手工取消的旧工具会被加回来）。
+    const NEW_TOOLS_SINCE_V1 = ['routine_manage']
+    const MARKER_NEW = 'collab-capabilities-v2-routine-20261127'
     try {
         await db.exec('CREATE TABLE IF NOT EXISTS dasep_employee_collab_migration (marker TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
-        const done = await db.query<{ marker: string }>('SELECT marker FROM dasep_employee_collab_migration WHERE marker = ?', [MARKER])
-        if (done.length > 0) return
-
         const rows = await db.query<{ id: string; kind: string | null }>('SELECT id, kind FROM dasep_employee')
-        let changed = 0
-        for (const row of rows) {
-            const wanted = row.kind === 'lead' ? DEFAULT_LEAD_COLLAB_CAPABILITIES : DEFAULT_COLLAB_CAPABILITIES
-            const detail = await store.get(row.id)
-            if (detail === undefined) continue
-            const have = new Set<string>(detail.capabilityAllowlist)
-            const add = wanted.filter((tool) => !have.has(tool))
-            if (add.length === 0) continue
-            try {
-                await store.upsert({ id: row.id, name: detail.name, capabilityAllowlist: [...have, ...add] })
-                changed += 1
-            } catch (err) {
-                log().warn(`员工协作白名单迁移：单个员工补齐失败，跳过（不影响启动）：${String(err)}`, {
-                    where: `${WHERE.file}#migrateCollabCapabilities()`,
-                    fields: { employeeId: row.id },
-                })
+        const done = await db.query<{ marker: string }>('SELECT marker FROM dasep_employee_collab_migration WHERE marker = ?', [MARKER])
+        if (done.length === 0) {
+            let changed = 0
+            for (const row of rows) {
+                const wanted = row.kind === 'lead' ? DEFAULT_LEAD_COLLAB_CAPABILITIES : DEFAULT_COLLAB_CAPABILITIES
+                const detail = await store.get(row.id)
+                if (detail === undefined) continue
+                const have = new Set<string>(detail.capabilityAllowlist)
+                const add = wanted.filter((tool) => !have.has(tool))
+                if (add.length === 0) continue
+                try {
+                    await store.upsert({ id: row.id, name: detail.name, capabilityAllowlist: [...have, ...add] })
+                    changed += 1
+                } catch (err) {
+                    log().warn(`员工协作白名单迁移：单个员工补齐失败，跳过（不影响启动）：${String(err)}`, {
+                        where: `${WHERE.file}#migrateCollabCapabilities()`,
+                        fields: { employeeId: row.id },
+                    })
+                }
             }
+            await db.exec('INSERT OR IGNORE INTO dasep_employee_collab_migration (marker, applied_at) VALUES (?, ?)', [MARKER, Date.now()])
+            log().info('员工协作/派活工具白名单迁移完成（一次性）', {
+                where: `${WHERE.file}#migrateCollabCapabilities()`,
+                fields: { employees: rows.length, changed },
+            })
         }
-        await db.exec('INSERT OR IGNORE INTO dasep_employee_collab_migration (marker, applied_at) VALUES (?, ?)', [MARKER, Date.now()])
-        log().info('员工协作/派活工具白名单迁移完成（一次性）', {
-            where: `${WHERE.file}#migrateCollabCapabilities()`,
-            fields: { employees: rows.length, changed },
-        })
+
+        // v2：只给存量员工补新增工具（含内置 Lead），各自独立 marker，失败下次启动重试。
+        const doneNew = await db.query<{ marker: string }>('SELECT marker FROM dasep_employee_collab_migration WHERE marker = ?', [MARKER_NEW])
+        if (doneNew.length === 0) {
+            let changed = 0
+            for (const row of rows) {
+                const detail = await store.get(row.id)
+                if (detail === undefined) continue
+                const have = new Set<string>(detail.capabilityAllowlist)
+                const add = NEW_TOOLS_SINCE_V1.filter((tool) => !have.has(tool))
+                if (add.length === 0) continue
+                try {
+                    await store.upsert({ id: row.id, name: detail.name, capabilityAllowlist: [...have, ...add] })
+                    changed += 1
+                } catch (err) {
+                    log().warn(`员工新工具白名单迁移：单个员工补齐失败，跳过（不影响启动）：${String(err)}`, {
+                        where: `${WHERE.file}#migrateCollabCapabilities.v2()`,
+                        fields: { employeeId: row.id },
+                    })
+                }
+            }
+            await db.exec('INSERT OR IGNORE INTO dasep_employee_collab_migration (marker, applied_at) VALUES (?, ?)', [MARKER_NEW, Date.now()])
+            log().info('员工新协作工具白名单迁移完成（一次性）', {
+                where: `${WHERE.file}#migrateCollabCapabilities.v2()`,
+                fields: { employees: rows.length, changed, added: NEW_TOOLS_SINCE_V1 },
+            })
+        }
     } catch (err) {
         // 迁移失败不阻断启动；marker 未写入 → 下次启动重试。
         log().warn(`员工协作白名单迁移失败（下次启动重试）：${String(err)}`, {
@@ -533,8 +566,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     }
   })()
   // S6 员工会话装配：窄化 DSH 进程内 sessions 服务（未装配 → openChat 明确报错，不写悬空映射）。
-  // 会话工作空间（2026-10-30）：默认空间 + 会话隔离 —— 任务会话各用 `<团队根>/tasks/<taskId8>-<标题>/`，
-  // 团队群聊用 `<团队根>/shared/`，员工单聊用 `~/.dasep/workspaces/employee-<员工UUID>/`。
+  // 会话工作空间（2026-11-27 口径）：群里 = 群级工作空间 —— 任务会话与团队群聊都用**团队根**
+  // （任务会话此前用 tasks/<taskId8>-<标题>/ 子目录，与 prompt 的群工作空间打架 → 写群根弹审批）；
+  // 员工单聊用 `~/.dasep/workspaces/employee-<员工UUID>/` 个人空间。
   const resolveWorkspaceCwd = createWorkspaceResolver({ teams: teamStore, taskBoard: taskBoardStore })
   const sessionService = createEmployeeSessionService({
     employees: employeeStore,
