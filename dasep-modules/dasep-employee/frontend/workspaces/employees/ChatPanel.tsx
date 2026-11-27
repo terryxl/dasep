@@ -913,8 +913,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             {taskId !== undefined ? (
               <span className={styles.chatSubOn}>任务对话</span>
             ) : (
+              /**
+               * 2026-11-27 文案纠正：这里显示的是**启停状态**（`status==='active'` = 启用，
+               * 可被派单/注入/开会），不是「此刻在线」的实时心跳 —— 写成「在线」会让用户误以为
+               * 员工真在运行（实报：显示在线、点进去却什么都没有）。改口径为「启用中 / 已停用」。
+               */
               <span className={employee?.status === 'active' ? styles.empStatusOn : styles.empStatusOff}>
-                {employee?.status === 'active' ? '在线' : '停用'}
+                {employee?.status === 'active' ? '启用中' : '已停用'}
               </span>
             )}
             {/* 编辑笔：点了弹重命名对话框（父级 RenameDialog，与左栏「…」菜单共用） */}

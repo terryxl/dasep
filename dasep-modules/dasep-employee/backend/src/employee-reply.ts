@@ -362,8 +362,10 @@ export async function flushEmployeeReplyToChat(
         // P1-1 参数化：回复截断线与聊天室入库上限同源（现读配置，缺省 2000 等价现状）。
         const replyMax = deps.contentMaxChars?.() ?? REPLY_MAX_CHARS
 
-        // 2026-11-26 展示口径：Lead 的工具前过程独白不进群正文，只落 <reasoning> 推理链路。
-        // 群里用状态行的阶段推进（读任务板 → 拆解 → 派发）代替这类「我先看一下…」。
+        // 2026-11-27 修：Lead 过程独白同时回写群正文。
+        // 原实现只落 <reasoning>（推理链路 tab 默认折叠），一旦这一轮模型只产出这句
+        // （工具调用失败 / 被叫停），群里就「完全没有回复」；且提前 return 走不到末尾的
+        // running 清理，蓝点常驻。现在保留 reasoning 记录，同时继续走正文回写。
         if (emp.kind === 'lead' && sess.chatKind === 'team' && isLeadProgressMonologue(text)) {
             try {
                 const rContent = `<reasoning>${text.length > replyMax ? `${text.slice(0, replyMax)}…（已截断）` : text}</reasoning>`
@@ -377,14 +379,14 @@ export async function flushEmployeeReplyToChat(
                     },
                     disabledGrace ? { allowInactiveSender: true } : undefined,
                 )
-                log().info('Lead 过程独白已转推理链路（不进群正文）', {
+                log().info('Lead 过程独白已转推理链路（同时回写群正文）', {
                     where: WHERE,
                     fields: { sessionId, employeeId: emp.id, teamId: team.id, chars: text.length },
                 })
             } catch (rErr) {
                 logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat.leadProgress' }, rErr, { sessionId })
             }
-            return { written: false, reason: 'Lead 过程独白（仅推理链路）' }
+            // 不再提前 return：继续走下面的正文回写 + running 清理，避免「群里没回复 + 蓝点常驻」。
         }
 
         const content = text.length > replyMax ? `${text.slice(0, replyMax)}…（已截断）` : text

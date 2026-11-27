@@ -105,7 +105,8 @@ function sameRows(a: Rows, b: Rows): boolean {
       x.chatKind !== y.chatKind ||
       x.sessionKey !== y.sessionKey ||
       x.sessionId !== y.sessionId ||
-      x.lastActiveAt !== y.lastActiveAt
+      x.lastActiveAt !== y.lastActiveAt ||
+      (x.messageCount ?? 0) !== (y.messageCount ?? 0)
     ) return false
   }
   return true
@@ -122,13 +123,23 @@ function sameRows(a: Rows, b: Rows): boolean {
 function lookup(rows: Rows, key: ActivityKey): EmployeeChatSessionWire | undefined {
   if (key.startsWith('emp:')) {
     const employeeId = key.slice(4)
-    let best: EmployeeChatSessionWire | undefined
-    for (const s of rows) {
-      if (s.chatKind !== 'chat' && s.chatKind !== 'test') continue
-      if (s.employeeId !== employeeId) continue
-      if (best === undefined || s.lastActiveAt > best.lastActiveAt) best = s
+    /**
+     * 2026-11-27 修：单聊行**优先取 chat 主线**，test（试聊）只在没有主线时才用。
+     *
+     * 原先两种 kind 混在一起按 lastActiveAt 取最大 —— 试聊会话比主线新的时候，状态位就挂到了
+     * 试聊会话上，而点开员工看到的是 chat 主线：于是「左栏有绿点、点进去什么都没有」。
+     * 行的状态位必须与点开的目标会话一致。
+     */
+    const pick = (kinds: EmployeeChatSessionWire['chatKind'][]): EmployeeChatSessionWire | undefined => {
+      let best: EmployeeChatSessionWire | undefined
+      for (const s of rows) {
+        if (!kinds.includes(s.chatKind)) continue
+        if (s.employeeId !== employeeId) continue
+        if (best === undefined || s.lastActiveAt > best.lastActiveAt) best = s
+      }
+      return best
     }
-    return best
+    return pick(['chat']) ?? pick(['test'])
   }
   const teamId = key.slice(5)
   let best: EmployeeChatSessionWire | undefined
@@ -256,9 +267,18 @@ export function useEmployeeActivity(rpc: Rpc, enabled = true): EmployeeActivity 
       if (hit === undefined) return undefined
       // revision 是重算触发器（running / 水位都在共享 store 里变），引用它是为了让 React 重算。
       void activity.revision
+      /**
+       * 2026-11-27 两条收敛（用户实报「第一次进来显示绿点，但里面没有信息」）：
+       *  ① **空会话不算未读**：后端给了 messageCount，一条对话都没有的会话（chatOpen 刚建出来）
+       *     不该亮绿点 —— 否则新员工的空会话永远是「未读」，点进去一片空白。
+       *  ② **正在看的这条永远不显示状态位**：共享 store 的 isActive 豁免依赖 sessionId 精确命中，
+       *     行→会话的映射一旦漂移（试聊/重开），豁免就会失效；这里用共享 activeId 再兜一道。
+       */
+      if ((hit.messageCount ?? 0) === 0) return undefined
+      if (activity.activeId !== null && activity.activeId === hit.sessionId) return undefined
       return resolveSessionRowState(hit.sessionId, sessionUpdatedAt(hit.sessionId, hit.lastActiveAt), sessionRunning(hit.sessionId))
     },
-    [activity.revision, sessionOf],
+    [activity.revision, activity.activeId, sessionOf],
   )
 
   const lastActiveAtOf = useCallback(

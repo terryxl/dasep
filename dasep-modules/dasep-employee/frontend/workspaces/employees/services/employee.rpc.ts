@@ -362,6 +362,14 @@ export interface EmployeeChatSessionWire {
   sessionKey: string
   sessionId: string
   lastActiveAt: number
+  /**
+   * 会话内**真实对话内容**条数（user + assistant；system/tool 是链路底座镜像，不算）。
+   *
+   * 2026-11-27：用来挡「空会话被标成未读」—— chatOpen 刚建出来、一条消息都没有的会话，
+   * updatedAt 是创建时刻，而共享 store 的「无已读水位 = 未读」会让它永远亮绿点。
+   * 缺省（老后端未返回）= undefined，前端按旧口径处理。
+   */
+  messageCount?: number
 }
 
 /** 重开会话返回值（对齐 backend EmployeeSessionRestartResult）。 */

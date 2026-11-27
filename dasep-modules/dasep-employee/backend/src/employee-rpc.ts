@@ -977,15 +977,52 @@ export function employeeChannelMethods(
       sessionKey: string
       sessionId: string
       lastActiveAt: number
+      /**
+       * 会话里**真实对话内容**的条数（user + assistant；system/tool 是链路底座镜像，不算）。
+       *
+       * 2026-11-27 用户实报：第一次点开员工单聊，左栏显示绿点（未读），点进去却一个字都没有。
+       * 根因是前端「未读」= `无已读水位 ? true : updatedAt > 水位` —— 而员工会话里有**空会话**
+       * （chatOpen 刚建出来、一条消息都没有），它的 updatedAt 是创建时刻，于是永远「未读」。
+       * 空会话不该提示未读，所以由后端给出「有没有内容」这个事实，前端据此收敛。
+       */
+      messageCount: number
     }>> => {
       const rows = (await sessionStore.listActiveChatSessions()).filter((s) => s.chatKind !== 'task')
+      const out: Array<{
+        employeeId: string
+        chatKind: string
+        sessionKey: string
+        sessionId: string
+        lastActiveAt: number
+        messageCount: number
+      }> = []
+      for (const r of rows) {
+        let messageCount = 0
+        if (sessionMessages !== undefined) {
+          try {
+            // 只取一小段判断「非空」即可（limit=20 够用，不为一枚状态点扫全表）。
+            const msgs = await sessionMessages.listBySession(r.sessionId, { limit: 20 })
+            messageCount = msgs.filter((m) => m.role === 'user' || m.role === 'assistant').length
+          } catch {
+            // 镜像表未就绪 → 记 0（前端按「无内容」处理，不显示假绿点）
+          }
+        }
+        out.push({
+          employeeId: r.employeeId,
+          chatKind: r.chatKind,
+          sessionKey: r.sessionKey,
+          sessionId: r.sessionId,
+          lastActiveAt: r.lastActiveAt,
+          messageCount,
+        })
+      }
       // 调用频率是可观测契约：前端的 5s 轮询已于 2026-11-14 撤除，正常只应在
       // 「页面挂载 / 窗口重新可见 / 首次点开某员工」出现，稳态下不再周期性增长。
       log().info('员工会话映射表被读取', {
         where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#chatSessions',
-        fields: { rows: rows.length },
+        fields: { rows: out.length },
       })
-      return rows
+      return out
     },
     /**
      * 会话标题（隔离落地）：把员工会话标题写进本库 dasep_employee_session.user_title。

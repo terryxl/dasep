@@ -309,6 +309,44 @@ function readAgentDefaultModel() {
 }
 
 /**
+ * 读桌面「设置 · 模型与智能 · 主模型」的落盘选择（~/.dasep/dasep-desktop/config.yml），
+ * 生成 profile 的 `agent-default-model` 覆盖行。
+ *
+ * 为什么必须有这一步（2026-11-27 修）：数字员工「模型=默认（跟随设置）」实际跟随的是
+ * DSH `agent-default-model`，其真源是 profile 的 cordis.patch.yml；而设置页下拉写的是桌面
+ * config.yml。此前 dev-all 每次重建 patch 都原样保留旧行 —— 用户在设置页选了 intern-s2，
+ * patch 里却残留 doubao/9（无函数调用，管家跑不出工具），重启只会把豆包重新加载回来。
+ * 现在启动时用设置页选择覆盖，保证「界面显示 A、后台跑 B」不会再发生。
+ *
+ * 空选择 / `dasep:` 形式（无法还原成 DSH provider:model）→ 返回 null，保留 patch 现状。
+ * 纯 .js（ESM），禁止 TS 类型注解。
+ * @returns {string | null} 顶层 agent-default-model 块原文
+ */
+function readDesktopDefaultModelRow() {
+  try {
+    const cfgPath = join(homedir(), '.dasep', 'dasep-desktop', 'config.yml')
+    if (!existsSync(cfgPath)) return null
+    const doc = load(readFileSync(cfgPath, 'utf8')) || {}
+    const pick = doc?.defaultModels?.llm
+    const id = typeof pick?.id === 'string' ? pick.id : ''
+    if (id === '' || id.startsWith('dasep:')) return null
+    const at = id.indexOf(':')
+    if (at <= 0 || at === id.length - 1) return null
+    const provider = id.slice(0, at)
+    const model = id.slice(at + 1)
+    return [
+      '- id: agent-default-model',
+      '  name: "@deepseek-ai/dsh-agent-default-model"',
+      '  config:',
+      `    provider: ${JSON.stringify(provider)}`,
+      `    model: ${JSON.stringify(model)}`,
+    ].join('\n')
+  } catch {
+    return null
+  }
+}
+
+/**
  * 按顶层序列项（列 0 的 `- `）把 profile patch 文本切成块：缩进的续行归入当前块，首个 `- `
  * 之前的注释/空行（dev-all 自己的文件头）丢弃。
  *
@@ -572,6 +610,10 @@ function ensureDshEnvironment() {
     }
     const patchPath = join(profileDir, 'cordis.patch.yml')
     const managed = readUnmanagedRows(existsSync(patchPath) ? readFileSync(patchPath, 'utf8') : '')
+    // 2026-11-27：设置页主模型是启动真源，覆盖 patch 里残留的旧值（如 doubao/9）。
+    // 空选择则保留 managed.agentRow（DSH 原生设置页写的值），不擅自改写。
+    const desktopModelRow = readDesktopDefaultModelRow()
+    if (desktopModelRow !== null) managed.agentRow = desktopModelRow
     writeFileSync(patchPath, buildCordisPatch(active, idMap, managed), 'utf8')
     log(`profile cordis.patch.yml 已同步 active-packages（${active.length} 个：${active.map((n) => idMap.get(n) ?? n).join(', ')}），保留 ${managed.preserved.length} 条非托管行`)
 

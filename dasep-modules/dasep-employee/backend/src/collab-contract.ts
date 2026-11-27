@@ -41,6 +41,12 @@ export const EMPLOYEE_COLLAB_TOOL_IDS = [
      * 与 `task_list_mine` 同款「只读、只看自己团队」，不引入越权面。
      */
     'team_chat_read',
+    /**
+     * 常驻职责自管（2026-11-27）：员工自己判断哪项工作是周期性的，自己给自己建/改/停职责。
+     * 归属**强制为调用者本人**（execute 从 agent 反查 employeeId，schema 不暴露 employeeId）
+     * —— 管家也有这个工具，但只能建管家自己的职责，不能替其他员工建。
+     */
+    'routine_manage',
 ] as const
 
 export type EmployeeCollabToolId = (typeof EMPLOYEE_COLLAB_TOOL_IDS)[number]
@@ -516,6 +522,67 @@ export function checkApprovalDecideArgs(
     return { ok: true, value: { askId: askId.value, allow: args.allow, reason } }
 }
 
+/** 每人最多几条常驻职责（防模型每轮重复建同名职责把库刷满）。 */
+export const EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE = 20
+
+/**
+ * routine_manage 入参（2026-11-27）。
+ *
+ * 归属**不在入参里**：employeeId 由 execute 从 agent 反查，模型无法指定替别人建。
+ * action=upsert 时必须给 name + prompt + frequency（结构校验在这里，频率字段合法性
+ * 由工具层调 common 的 validateFrequency，两层分开因为本契约文件零 import）。
+ */
+export type RoutineManageAction = 'list' | 'upsert' | 'remove' | 'toggle'
+
+export interface RoutineManageArgs {
+    action: RoutineManageAction
+    /** remove/toggle 必填：职责 id（list 拿到的 id）。 */
+    id?: string
+    /** upsert 必填：职责名（同名 = 更新，异名 = 新建）。 */
+    name?: string
+    /** upsert 必填：唤醒时投给员工的完整指令。 */
+    prompt?: string
+    /** upsert 必填：Frequency 契约对象（mode/kind/time/weekdays/…）。 */
+    frequency?: Record<string, unknown>
+    /** upsert 可选：Validity 契约对象；不给 = 长期有效。 */
+    validity?: Record<string, unknown>
+    /** toggle 必填：true=启用 / false=暂停。 */
+    enabled?: boolean
+}
+
+export function checkRoutineManageArgs(args: Record<string, unknown>): CollabCheck<RoutineManageArgs> {
+    const action = args.action
+    if (action !== 'list' && action !== 'upsert' && action !== 'remove' && action !== 'toggle') {
+        return { ok: false, error: '参数 action 必须是 list / upsert / remove / toggle 之一。' }
+    }
+    if (action === 'list') return { ok: true, value: { action } }
+
+    if (action === 'remove' || action === 'toggle') {
+        const id = requireNonEmpty(args.id, 'id', '先用 routine_manage 的 list 查到职责 id。')
+        if (!id.ok) return id
+        if (action === 'toggle' && typeof args.enabled !== 'boolean') {
+            return { ok: false, error: '参数 enabled 必须是布尔值：true=启用，false=暂停。' }
+        }
+        return { ok: true, value: { action, id: id.value, ...(action === 'toggle' ? { enabled: args.enabled as boolean } : {}) } }
+    }
+
+    const name = requireNonEmpty(args.name, 'name', '给这项职责起个稳定名字（如「每周差评周报」），下次说同一件事就会更新而不是重建。')
+    if (!name.ok) return name
+    const prompt = requireNonEmpty(args.prompt, 'prompt', '写清到点后具体要做什么、产出什么（完整一句话，不是人设）。')
+    if (!prompt.ok) return prompt
+    const frequency = args.frequency
+    if (frequency === null || typeof frequency !== 'object' || Array.isArray(frequency)) {
+        return { ok: false, error: '参数 frequency 必须是对象，形如 {"mode":"cycle","kind":"weekly","time":"18:00","weekdays":[4]}。' }
+    }
+    const validity = args.validity === null || typeof args.validity !== 'object' || Array.isArray(args.validity)
+        ? undefined
+        : (args.validity as Record<string, unknown>)
+    return {
+        ok: true,
+        value: { action, name: name.value, prompt: prompt.value, frequency: frequency as Record<string, unknown>, ...(validity === undefined ? {} : { validity }) },
+    }
+}
+
 /** 协作面（assembly 查库组装：所属团队 + 同队成员；M10 数据源）。 */
 export interface CollabInfo {
     /** 员工所属团队（名字列表；空 = 未加入任何团队 → 不追加协作段）。 */
@@ -581,7 +648,8 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
           '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。' +
           '⑦派活时区分串行与并行：串行任务（有严格先后、前一个没做完后一个不能动）→ 派给同一个人让他依次做，或给不同人时在每项加 after（前置任务 id）形成依赖，系统会等前置完成才解锁下一个；并行任务（彼此独立、可同时开工）→ 一次 task_assign 派给多个不同员工、不要加 after。' +
           '⑧要调整已经派出去、但**还没开工**的任务（改标题/说明/换人）：用 task_update 改那一条，不要 task_cancel 再重派 —— 重派会让任务 id 变、群聊任务卡和依赖链都断。已开工的任务改不了，只能 teammate_message 追加要求。' +
-          '⑨有人用 task_ask 向你求助时，任务会挂起等他（SLA 暂停），必须用 task_answer 回答：他会照你这句话做，所以要写成可直接执行的指示，别写「你再想想」。团队任务板里 askWaiting=true 的就是在等你答的人。'
+          '⑨有人用 task_ask 向你求助时，任务会挂起等他（SLA 暂停），必须用 task_answer 回答：他会照你这句话做，所以要写成可直接执行的指示，别写「你再想想」。团队任务板里 askWaiting=true 的就是在等你答的人。' +
+          '⑩周期性职责必须**让负责人自己建**：你派活时若判断某项是固定周期重复的，在任务说明里提醒对方用 routine_manage 设成他自己的常驻职责；你**不要替别人建**——routine_manage 只能作用于你自己的职责。'
         : ''
     /**
      * 授权处理回灌（2026-10-29 §13.8 第 2 条）：Lead 批/拒过的授权只进了聊天室播报，
@@ -622,6 +690,7 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
             '②b 自己手上的活干不动或该交给别人时，用 task_delegate：forward 把任务转派给同事，assist 请同事协办一条子任务；只能动自己名下的任务；' +
             '③要在团队里讨论、同步或提问时用 team_chat_say 在团队聊天室发言；' +
             '④不确定前文/别人已经说过什么时，先用 team_chat_read 看团队聊天室最近的讨论，再动手。' +
+            '④b 收到的工作若是**固定周期重复**的（每周/每日/每月例行产出），自己判断并用 routine_manage 把它设成你自己的常驻职责（upsert 给 name/prompt/frequency），到点你会被自动叫醒、不用等人派单；缺数据的在 prompt 里注明需要谁提供什么。这个工具只能作用于你自己，不能替同事建。' +
             workspaceNote +
             leadRules +
             teamPromptNote +

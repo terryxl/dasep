@@ -17,8 +17,11 @@
  * 模型不给 revision——陈旧冲突时回错误让它重试）；teammate_message → mailboxService.send；
  * team_chat_say → chatStore.send(senderKind='employee')。所有写入双记审计（S22 口径）。
  */
-import type { EmployeeChatKind, EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask } from './domain/index.ts'
+import type { EmployeeChatKind, EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask, IEmployeeRoutineStore } from './domain/index.ts'
 import type { IEmployeeSessionStore } from './domain/index.ts'
+import { EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE, checkRoutineManageArgs, type RoutineManageArgs } from './collab-contract.js'
+import { validateFrequency } from '@dasep-ai/common'
+import type { Frequency, Validity } from '@dasep-ai/common'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
     EMPLOYEE_LEAD_TOOL_IDS,
@@ -146,6 +149,11 @@ export interface EmployeeCollabToolsDeps {
     /** 审计发起真人占位（工具链路无 RPC userId，固定 user:local，与 Lead 意图消费者同口径）。 */
     callerUserId?: string
     /**
+     * 常驻职责 DAO（2026-11-27 routine_manage）：未装配时工具仍注册但返回明确错误，
+     * 不静默假装成功（与 employee-rpc.ts 的 requireRoutineStore 同口径）。
+     */
+    routines?: IEmployeeRoutineStore
+    /**
      * 2026-11-09：一句话建团队（可选装配）。preview 只出草案不写库，commit 内部再做一次
      * 服务端校验并在单事务里落库；工具层不知道 DB，也不自己校验，避免两套口径漂移。
      */
@@ -270,6 +278,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         'team_form',
         'approval_decide',
         'task_delegate',
+        'routine_manage',
     ])
 
     /** 员工所属团队（员工型成员行）。 */
@@ -1905,6 +1914,142 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     `已${allow ? '允许' : '拒绝'}${who} 的 ${target.toolName} 操作${where}` +
                     `${reason === undefined ? '。' : `（原因：${reason}）`}。${allow ? '该成员会继续执行。' : '该成员会收到拒绝并调整做法。'}`
                 )
+            },
+        },
+        /* ── 常驻职责自管（2026-11-27）：员工自己判断周期活、自己建 ────────────────
+         * 归属闸门：employeeId 只从 agent 反查，schema 里没有 employeeId 入参 ——
+         * 管家也只能建自己的职责，不能替别人建。想让谁负责，就让谁自己判断并 set。
+         * ---------------------------------------------------------------------- */
+        {
+            name: 'routine_manage',
+            description:
+                '管理**你自己**的常驻职责：周期性工作（每周/每日/每月例行产出）不用等人派单，设好后到点系统会自动叫醒你继续执行。' +
+                'list 查已有职责（先查，避免重复建）；upsert 新建或更新（同名=更新）；toggle 启用/暂停；remove 删除。' +
+                '只能作用于你自己，不能替同事建；派活时提醒同事自己用本工具设他的周期活。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    action: { type: 'string', enum: ['list', 'upsert', 'remove', 'toggle'], description: 'list=查已有；upsert=新建/更新；toggle=启停；remove=删除' },
+                    id: { type: 'string', description: 'remove/toggle 必填：list 拿到的职责 id' },
+                    name: { type: 'string', description: 'upsert 必填：稳定职责名（同名=更新，不重复建），如「每周差评周报」' },
+                    prompt: { type: 'string', description: 'upsert 必填：到点后要做的完整指令（目标/产出/数据缺口怎么写），不是人设' },
+                    frequency: {
+                        type: 'object',
+                        description:
+                            'upsert 必填：执行频率。每天→mode=cycle,kind=daily,time="HH:mm"；每周→weekly+weekdays=[0..6](0=周一)；' +
+                            '每月→monthly+monthlyDay="N"；每隔N小时→mode=interval,intervalHours="N"。',
+                        properties: {
+                            mode: { type: 'string', enum: ['cycle', 'interval'] },
+                            kind: { type: 'string', enum: ['once', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'] },
+                            time: { type: 'string', description: '时刻 "HH:mm"' },
+                            weekdays: { type: 'array', items: { type: 'integer' }, description: '0=周一…6=周日' },
+                            monthlyDay: { type: 'string' },
+                            month: { type: 'string' },
+                            day: { type: 'string' },
+                            onceAt: { type: 'string' },
+                            intervalHours: { type: 'string' },
+                        },
+                    },
+                    validity: {
+                        type: 'object',
+                        description: '可选：有效期；不给=长期有效',
+                        properties: {
+                            longTerm: { type: 'boolean' },
+                            start: { type: 'string' },
+                            end: { type: 'string' },
+                        },
+                    },
+                    enabled: { type: 'boolean', description: 'toggle 必填：true=启用 / false=暂停' },
+                },
+                required: ['action'],
+                additionalProperties: false,
+            },
+            output: textOutput(),
+            timeoutMs: 30_000,
+            execute: async (rawArgs, exec) => {
+                const emp = await identityOf(exec)
+                if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
+                if (deps.routines === undefined) return toolError('常驻职责 DAO 未装配，暂时不能设置周期职责。')
+                const parsed = checkRoutineManageArgs((rawArgs ?? {}) as Record<string, unknown>)
+                if (!parsed.ok) return toolError(parsed.error)
+                const args: RoutineManageArgs = parsed.value
+                const routines = deps.routines
+
+                if (args.action === 'list') {
+                    const mine = await routines.list({ employeeId: emp.id })
+                    if (mine.length === 0) return `你目前没有常驻职责。若是固定周期重复的活（每周/每日/每月例行产出），用 routine_manage 的 upsert 自己设一个。`
+                    return `你的常驻职责（共 ${mine.length} 条）：\n` + mine.map((r) => {
+                        const freq = r.frequency === null
+                            ? '事件触发'
+                            : r.frequency.mode === 'interval'
+                                ? `每隔 ${r.frequency.intervalHours} 小时`
+                                : `${r.frequency.kind} ${r.frequency.time}${r.frequency.weekdays.length > 0 ? ` 周[${r.frequency.weekdays.join(',')}]` : ''}`
+                        return `- id=${r.id}｜${r.name}｜${freq}｜${r.enabled ? '启用' : '暂停'}｜已跑 ${r.runCount} 次${r.lastError === null ? '' : `｜上次失败：${r.lastError}`}`
+                    }).join('\n')
+                }
+
+                if (args.action === 'remove' || args.action === 'toggle') {
+                    const existing = await routines.get(args.id!)
+                    if (existing === undefined) return toolError(`找不到 id=${args.id} 的职责，先用 list 查。`)
+                    if (existing.employeeId !== emp.id) return toolError('这条职责不属于你，只能管理自己的常驻职责。')
+                    if (args.action === 'toggle') {
+                        await routines.update(args.id!, { enabled: args.enabled })
+                        return `已将你的职责「${existing.name}」${args.enabled ? '启用' : '暂停'}。`
+                    }
+                    await routines.remove(args.id!)
+                    auditLog({ actorKind: 'employee', employeeId: emp.id, userId, action: 'routine/remove-tool', target: existing.name, detailJson: JSON.stringify({ routineId: args.id }) })
+                    return `已删除你的职责「${existing.name}」。已发出的唤醒消息留在会话里，不可撤回。`
+                }
+
+                // upsert：归属强制 emp.id；同名 = 更新，避免每轮重复建。
+                const rawFrequency = args.frequency!
+                const frequency: Frequency = {
+                    mode: rawFrequency.mode === 'interval' ? 'interval' : 'cycle',
+                    kind: (['once', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'] as const).find((k) => k === rawFrequency.kind) ?? 'daily',
+                    time: typeof rawFrequency.time === 'string' ? rawFrequency.time : '09:00',
+                    weekdays: Array.isArray(rawFrequency.weekdays)
+                        ? rawFrequency.weekdays.map(Number).filter((w): w is 0 | 1 | 2 | 3 | 4 | 5 | 6 => Number.isInteger(w) && w >= 0 && w <= 6)
+                        : [],
+                    monthlyDay: typeof rawFrequency.monthlyDay === 'string' && rawFrequency.monthlyDay !== '' ? rawFrequency.monthlyDay : '1',
+                    month: typeof rawFrequency.month === 'string' && rawFrequency.month !== '' ? rawFrequency.month : '1',
+                    day: typeof rawFrequency.day === 'string' && rawFrequency.day !== '' ? rawFrequency.day : '1',
+                    onceAt: typeof rawFrequency.onceAt === 'string' ? rawFrequency.onceAt : '',
+                    intervalHours: typeof rawFrequency.intervalHours === 'string' ? rawFrequency.intervalHours : '1',
+                }
+                const errors = validateFrequency(frequency)
+                if (errors.length > 0) return toolError(`执行频率不合法：${errors.join('；')}`)
+                const validity: Validity = {
+                    longTerm: args.validity?.longTerm !== false,
+                    start: typeof args.validity?.start === 'string' ? args.validity.start : '',
+                    end: typeof args.validity?.end === 'string' ? args.validity.end : '',
+                }
+                const mine = await routines.list({ employeeId: emp.id })
+                const sameName = mine.find((r) => r.name === args.name)
+                if (sameName === undefined && mine.length >= EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE) {
+                    return toolError(`你已经建了 ${mine.length} 条常驻职责（上限 ${EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE}）。请先 remove 不再需要的，或用同名 upsert 更新现有职责。`)
+                }
+                if (sameName !== undefined) {
+                    const updated = await routines.update(sameName.id, {
+                        prompt: args.prompt!,
+                        frequency,
+                        validity,
+                        triggerType: 'schedule',
+                        eventKind: null,
+                    })
+                    auditLog({ actorKind: 'employee', employeeId: emp.id, userId, action: 'routine/update-tool', target: args.name!, detailJson: JSON.stringify({ routineId: updated.id }) })
+                    return `已更新你的常驻职责「${args.name}」（id=${updated.id}）。到点会自动叫醒你执行，下次触发由调度器按新频率计算。`
+                }
+                const created = await routines.create({
+                    employeeId: emp.id,
+                    name: args.name!,
+                    prompt: args.prompt!,
+                    triggerType: 'schedule',
+                    frequency,
+                    validity,
+                    enabled: true,
+                })
+                auditLog({ actorKind: 'employee', employeeId: emp.id, userId, action: 'routine/create-tool', target: args.name!, detailJson: JSON.stringify({ routineId: created.id }) })
+                return `已为你新建常驻职责「${args.name}」（id=${created.id}）。到点系统会自动叫醒你执行，不用等人派单；数据缺口写进职责要求即可。`
             },
         },
     ]

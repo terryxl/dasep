@@ -267,6 +267,10 @@ export default function ModelSettings() {
           };
     setPicks(next);
     void setDefaultModels(next);
+    // 2026-11-27 修：下拉改动即时同步到 DSH agent-default-model。
+    // 数字员工「模型=默认（跟随设置）」跟随的是 DSH 那份，不是 config.yml；
+    // 只在页面初始化 dirty=false 时同步过一次，改完下拉不重启就还是旧模型。
+    if (cap === "llm") void syncDefaultModelSelection(next.llm?.id);
   };
 
   // 添加：同一服务商多选 → 逐条新增（saveModel）；编辑：这条路由的清单整体替换（saveRoute）。

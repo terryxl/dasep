@@ -20,7 +20,7 @@ export interface CollabCapabilityOption {
     group: 'collab' | 'lead'
 }
 
-/** 普通员工协作面（8 项）：回报 / 求助 / 查任务 / 群聊 / 转派。 */
+/** 普通员工协作面（9 项）：回报 / 求助 / 查任务 / 群聊 / 转派 / 自管常驻职责。 */
 export const COLLAB_CAPABILITIES: readonly CollabCapabilityOption[] = [
     { value: 'task_report', label: 'task_report · 汇报任务进度', group: 'collab' },
     { value: 'task_complete', label: 'task_complete · 交付并完成任务', group: 'collab' },
@@ -30,6 +30,7 @@ export const COLLAB_CAPABILITIES: readonly CollabCapabilityOption[] = [
     { value: 'task_delegate', label: 'task_delegate · 转派/协办我的任务', group: 'collab' },
     { value: 'team_chat_say', label: 'team_chat_say · 在团队群发言', group: 'collab' },
     { value: 'team_chat_read', label: 'team_chat_read · 读团队群消息', group: 'collab' },
+    { value: 'routine_manage', label: 'routine_manage · 设置我的周期职责', group: 'collab' },
 ]
 
 /** 团队协调者（Lead）专属（10 项）：派活 / 看板 / 改单 / 叫停 / 组群 / 审批。 */
@@ -52,7 +53,7 @@ export const ALL_COLLAB_CAPABILITIES: readonly CollabCapabilityOption[] = [
     ...LEAD_CAPABILITIES,
 ]
 
-/** 新建普通员工时默认勾选的协作能力（任务回报/求助/查单/群聊/转派，不含 Lead 专属）。 */
+/** 新建普通员工时默认勾选的协作能力（回报/求助/查单/群聊/转派/自管周期职责，不含 Lead 专属）。 */
 export const DEFAULT_COLLAB_CAPABILITIES: readonly string[] = COLLAB_CAPABILITIES.map((c) => c.value)
 
 /** 新建内置管家（Lead）时默认勾选的全部协作 + 派活能力。 */

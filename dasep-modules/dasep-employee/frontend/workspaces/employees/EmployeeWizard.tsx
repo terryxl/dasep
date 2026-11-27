@@ -100,8 +100,10 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
  * 编辑既有员工时按库里原值预填，不被这条默认改写；空名单 = 一个本地工具都不给
  * （fail-closed，见项目 MEMORY「员工权限只来自员工配置」）。
  *
- * 真源在后端 `@domain/capabilities#DEFAULT_EMPLOYEE_CAPABILITIES` —— 装配降级兜底与
- * 向导默认勾选共用同一份常量，不再靠「两边逐字一致」的人工同步（漂移 = 降级时越权/失能）。
+ * 真源在后端 `@domain/capabilities#DEFAULT_EMPLOYEE_CAPABILITIES`（基础项 + 从
+ * `@domain/collab-capabilities#DEFAULT_COLLAB_CAPABILITIES` 派生的协作项）—— 装配降级兜底、
+ * 向导默认勾选、**技能建团队补齐**（withDefaultEmployeeCapabilities）共用同一份常量，
+ * 不再靠「两边逐字一致」的人工同步（漂移 = 降级时越权/失能，或技能建的员工少工具）。
  *
  * ⚠️ 2026-11-26 去重：`DEFAULT_EMPLOYEE_CAPABILITIES` 当天已把 8 项协作面并进去，
  * 这里再拼 `DEFAULT_COLLAB_CAPABILITIES` 会让新建页出现 **17 + 8 = 25 个 chip、其中 8 个重复**；

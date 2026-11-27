@@ -37,10 +37,11 @@ test('keepCollabTools：从 deny 结果里保住协作工具，其余保留', ()
     }
 })
 
-test('keepCollabTools：无协作工具时原样返回；常量集合覆盖 8 工具', () => {
+test('keepCollabTools：无协作工具时原样返回；常量集合覆盖 9 工具', () => {
     assert.deepEqual(keepCollabTools(['a', 'b']), ['a', 'b'])
-    // 7 → 8：2026-11-22 加了员工转派/协办 task_delegate。
-    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.size, 8)
+    // 7 → 8：2026-11-22 加了 task_delegate；8 → 9：2026-11-27 加 routine_manage。
+    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.size, 9)
+    assert.equal(EMPLOYEE_COLLAB_TOOL_SET.has('routine_manage'), true)
 })
 
 test('checkTaskReportArgs：taskId/note 必填；stage/error 可选；空参给可行动提示', () => {

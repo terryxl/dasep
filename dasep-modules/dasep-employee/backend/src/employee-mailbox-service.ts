@@ -279,9 +279,12 @@ export function createEmployeeMailboxService(deps: {
             const [from, to] = [await requireActiveEmployee(fromId), await requireActiveEmployee(toId)]
             // 被 @ 的人拿到的第一条消息就是这条派发文案 —— 附上群最近讨论，它才知道前文。
             const digest = await chatDigest(task.teamId)
+            // 周期活提示（2026-11-27）：派工消息是员工最容易想起「这是不是每周都要干」的时机。
+            // 只提醒、不代建 —— 职责归属必须是员工本人，管家不替别人设。
+            const routineHint = '\n\n（若这是固定周期重复的例行工作，用 routine_manage 的 upsert 自己设成你的常驻职责；缺数据就在职责要求里写明需要谁提供什么。）'
             const body = digest === ''
-                ? `[任务派发·${from.name}] ${task.title}`
-                : `[任务派发·${from.name}] ${task.title}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
+                ? `[任务派发·${from.name}] ${task.title}${routineHint}`
+                : `[任务派发·${from.name}] ${task.title}${routineHint}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
             // 落盘（不丢）：kind='task'，payload 携带任务信息（恢复投递时可用于重组消息）。
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,

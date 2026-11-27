@@ -849,6 +849,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     mailbox: mailboxService,
     audit: auditStore,
     approvals: approvalService,
+    // routine_manage：员工自管常驻职责（归属强制 = 调用者本人）。
+    routines: routineStore,
     // `task_cancel` 要真的打断负责人的活跃轮（只置任务状态 = 只到状态层）。
     sessions: sessionService,
     // 一句话建团队（Lead 专属两个工具的执行体）。

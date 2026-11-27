@@ -182,7 +182,7 @@ test('filterAssemblyTools: 协作工具（含 Lead 派活）在 light 档恒保�
   // 修复后协作工具恒豁免，不依赖任何 ctx 判定；身份把关在 assembly / execute 两层。
   const collab = [
     'task_report', 'task_complete', 'task_ask', 'task_list_mine', 'teammate_message',
-    'team_chat_say', 'task_delegate', 'team_chat_read',
+    'team_chat_say', 'task_delegate', 'team_chat_read', 'routine_manage',
     'team_form', 'task_assign', 'task_update', 'task_answer', 'team_task_status',
     'task_cancel', 'team_pending_approvals', 'approval_decide',
     'team_provision_preview', 'team_provision_commit',

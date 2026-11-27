@@ -8,6 +8,9 @@
  * 缺失列表由本函数纯计算，DAO/RPC 层据其抛错。
  */
 import type { EmployeeStatus } from './types.ts'
+// 2026-11-27 解耦：协作面默认值不再在本文件硬编码第二份，统一从 collab-capabilities
+// 的标签表派生（下拉展示 / 向导默认勾选 / 技能建团队补齐 共用同一个真源）。
+import { DEFAULT_COLLAB_CAPABILITIES } from './collab-capabilities.ts'
 
 /** 员工能力白名单 ∩ 可见工具集（有序、去重，保留 allowlist 顺序）。 */
 export function intersectCapabilities(
@@ -101,11 +104,11 @@ export const DEFAULT_EMPLOYEE_CAPABILITIES: readonly string[] = [
     // 2026-11-11：员工中途向用户提问（权限矩阵 interactive 组，三档 allow）。
     // 白名单制下不列进来 ⇒ employeeDenyTools 会把工具摘掉，员工问不出来。
     'ask_user_question',
-    // 2026-11-26 用户口径：普通员工默认勾上 8 项全员协作面（汇报/求助/查单/群聊/转派）。
-    // 取消装配层无条件豁免后，协作工具也走白名单 —— 不在这里默认勾，新建员工就没法回报进度。
+    // 2026-11-27 解耦：全员协作面不再在这里硬编码第二份，统一从 collab-capabilities
+    // 的标签表派生。下拉展示 / 向导默认勾选 / 技能建团队补齐共用同一真源，
+    // 新增协作工具时不会出现「页面勾得到但技能建的员工没有」的漂移。
     // Lead 专属 10 项不在此列（只有管家默认勾，见 BUILTIN_LEAD_DEFAULT_CAPABILITIES）。
-    'task_report', 'task_complete', 'task_ask', 'task_list_mine',
-    'teammate_message', 'task_delegate', 'team_chat_say', 'team_chat_read',
+    ...DEFAULT_COLLAB_CAPABILITIES,
 ]
 
 /**

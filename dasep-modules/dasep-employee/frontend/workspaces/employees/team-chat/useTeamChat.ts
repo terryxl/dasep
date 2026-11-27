@@ -409,17 +409,32 @@ export function useTeamChat(
         loadRef.current = load
     }, [load])
 
+    /**
+     * 上一次「已初始化过」的群聊 id（区分「换群聊」与「首次挂载 / 切页面回来重新挂载」）。
+     *
+     * 2026-11-27 根治（用户实报：群聊输入框写了草稿，切到别的页面再回来就被清空；单聊正常）：
+     * 下面这个 effect 依赖 `[teamId]`，而 **React 首次挂载同样会执行一次** —— 切页面回来 =
+     * TeamChat 重新挂载 = 跑一次 effect = 把 composerDraft 桶里的 `team:<teamId>` 写成 ''，
+     * 草稿、引用、附件（同桶同键）就一起没了。单聊页没有这种「挂载即重置」的 effect，所以没事。
+     */
+    const initedTeamRef = useRef<string | null>(null)
     /** 切换群聊 → 重置并重载（只认 teamId，不允许因 transport/load 身份变化而重跑）。 */
     useEffect(() => {
-        // 立即清快照（不等 messages state 落地）——否则切群聊瞬间的心跳可能拿旧群聊的
-        // 最后一条 id 当游标去查新群聊（查不到不会出错，但语义含糊）。
-        messagesRef.current = []
-        setMessages([])
-        setHasMore(false)
-        prependRef.current = false
-        setDraft('')
-        setError(null)
-        setRunning([])
+        const switched = initedTeamRef.current !== null && initedTeamRef.current !== teamId
+        initedTeamRef.current = teamId
+        // 首次挂载 / 同群重新挂载：草稿桶必须原样保留，只补一次首屏加载。
+        if (switched) {
+            // 立即清快照（不等 messages state 落地）——否则切群聊瞬间的心跳可能拿旧群聊的
+            // 最后一条 id 当游标去查新群聊（查不到不会出错，但语义含糊）。
+            messagesRef.current = []
+            setMessages([])
+            setHasMore(false)
+            prependRef.current = false
+            // 注意：**不再 setDraft('')** —— 草稿桶按 `team:<teamId>` 分键，换群聊时旧草稿
+            // 留在旧群自己的桶里（切回去还在），写空反而会把**新群已有草稿**清掉。
+            setError(null)
+            setRunning([])
+        }
         void loadRef.current()
     }, [teamId])
 

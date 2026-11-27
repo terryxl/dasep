@@ -890,9 +890,15 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
             {loadingMore ? '加载中…' : '加载更早'}
           </button>
         )}
-        {/* {messages.length === 0 && status === 'ready' && (
-          <div className={styles.empty}>暂无消息</div>
-        )} */}
+        {/* 空态（2026-11-27 用户实报「点进去一片空白」）：此前这段被注释掉了 —— 首次打开一条
+            刚建出来的空会话时，页面既没有消息也没有任何说明，用户分不清「这是新会话」还是
+            「加载失败 / 内容丢了」。这里给一句引导，说明可以直接开口。 */}
+        {!showSkel && status === 'ready' && visible.length === 0 && terminal === null && (
+          <div className={styles.empty} style={{ marginTop: 24 }}>
+            <div className={styles.emptyTitle}>这里还没有对话</div>
+            <div className={styles.emptyBody}>直接说需求就行，或 @ 它派个活 —— 这会是这条会话的第一轮上下文。</div>
+          </div>
+        )}
         {/* 消息流 + 行内压缩 checkpoint 分隔线：compactions 按 seq 与可见消息交错，
             渲染在「seq 之后第一条消息」之前；落在末尾则追加到最后。不显示释放 token 数。 */}
         {(() => {

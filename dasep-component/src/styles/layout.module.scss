@@ -37,7 +37,7 @@
   align-items: center;
   // gap: 12px;
   // padding: calc(12px + var(--safe-top)) 16px 12px;
-  padding: 6px 12px;
+  // padding: 6px 12px;
   // border-bottom: 1px solid var(--line-soft);
   background: var(--bg);
   backdrop-filter: blur(14px);
@@ -167,10 +167,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 3px 6px;
+  margin: 3px;
   border-radius: 10px;
   font-size: 12.5px;
-  font-weight: 600;
   color: var(--nav-text);
   white-space: nowrap;
   cursor: pointer;
@@ -190,14 +190,14 @@
 .tb-tab:hover svg {
   color: var(--nav-text);
 }
-.tb-tab.on {
-  color: var(--text-strong);
-  background: var(--brand-16);
-  box-shadow: inset 0 0 0 1px var(--brand-45);
-}
-.tb-tab.on svg {
-  color: var(--brand-light);
-}
+// .tb-tab.on {
+//   color: var(--text-strong);
+//   background: var(--brand-16);
+//   box-shadow: inset 0 0 0 1px var(--brand-45);
+// }
+// .tb-tab.on svg {
+//   color: var(--brand-light);
+// }
 .tb-sep {
   width: 1px;
   height: 14px;
@@ -305,9 +305,9 @@
 // 顶部图标按钮（带角标）。
 .icon-btn {
   position: relative;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
   display: flex;
   align-items: center;
   justify-content: center;
