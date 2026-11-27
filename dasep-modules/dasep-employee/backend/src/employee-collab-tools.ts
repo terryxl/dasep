@@ -47,6 +47,8 @@ import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { announceSubmitted, notifyLeadCollect, unblockDependents, type TaskSettleDeps } from './employee-task-settle.ts'
 import { answerAsk, askForHelp, type TaskAskDeps } from './employee-task-ask.ts'
+// 汇总容器标记（2026-11-26）：一次派 ≥2 条时建父任务，任务板据此渲染「一个任务 + N 子任务」。
+import { TASK_CONTAINER_STAGE } from './domain/task-container.ts'
 
 /** 团队行（`ITeamStore.list()` 元素；Lead 工具复用）。 */
 type TeamRow = Awaited<ReturnType<ITeamStore['list']>>[number]
@@ -1138,6 +1140,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         },
                     },
                     teamName: { type: 'string', description: '可选：团队名（你担任 Lead 的团队只有一个时可省）' },
+                    // 2026-11-26 用户口径：一次派 ≥2 条时，任务板里是一条父任务 + N 个子任务。
+                    // goal 就是那条父任务的标题（真人那句话要达成什么），不填则回落「首条标题 等 N 项」。
+                    goal: { type: 'string', description: '可选（派 2 条以上建议填）：本批任务合起来要达成的目标，会成为任务板上的父任务标题' },
                 },
                 required: ['tasks'],
                 additionalProperties: false,
@@ -1167,6 +1172,44 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 // 派发确认闸（2026-11-01，2026-11-09 默认改关）：整批统一口径 —— 播报与返回文案都要据此改口，
                 // 否则 Lead 会以为「已派发」而员工根本没收到（最容易出的一类假象）。
                 const reviewGate = getEmployeeModuleSettings().assign.assignReviewEnabled
+                // 汇总容器（2026-11-26 用户口径）：一次派 ≥2 条 → 先建一条父任务，子任务挂 parentTaskId。
+                // 任务板据此把「一句话派 5 件事」渲染成**一个任务 + 展开看 5 个子任务**，
+                // 而不是 5 条互不相干的平级行（那个样子像「真人提了 5 个需求」）。
+                // 单条派发不建：它自己就是一个任务，再套一层壳只是多一层噪音。
+                // 建失败不连累派活：容器只是展示分组，退化成旧行为（平级）也比派不出去强。
+                let containerTask: TeamTask | undefined
+                if (parsed.value.tasks.length >= 2) {
+                    const firstItem = parsed.value.tasks[0]!
+                    const containerTitle =
+                        parsed.value.goal ?? `${firstItem.title} 等 ${parsed.value.tasks.length} 项`
+                    try {
+                        const created = await deps.taskBoard.create({
+                            teamId: team.id,
+                            title: containerTitle,
+                            description: `本次一共派发 ${parsed.value.tasks.length} 项任务，本行是它们的汇总。子任务全部结束后自动收口，不用手工关。`,
+                            ownerId: emp.id,
+                            ...(origin ?? {}),
+                        })
+                        // 立刻认领成 in_progress：容器本身不开工，但留在 pending 会被「待开工老化」
+                        // 当成「派下去了没人接」→ 重新认领并投喂给 Lead，凭空多一条假派工。
+                        const claimedContainer = await deps.taskBoard.claim(created.id, created.revision, emp.id)
+                        // stage='container' 是容器的唯一标识：SLA 巡检据此跳过 ——
+                        // 容器没有可交付物，催它只会给 Lead 刷无意义噪音。
+                        containerTask = await deps.taskBoard.progress(claimedContainer.id, claimedContainer.revision, {
+                            checkpoint: {
+                                note: `汇总任务：子任务全部结束后自动收口（共 ${parsed.value.tasks.length} 项）`,
+                                stage: TASK_CONTAINER_STAGE,
+                                at: Date.now(),
+                            },
+                        })
+                    } catch (err) {
+                        containerTask = undefined
+                        log().warn('task_assign 汇总容器创建失败（降级为平级任务，不影响派活）', {
+                            where: `${WHERE.file}#tool:task_assign()`,
+                            fields: { teamId: team.id, taskCount: parsed.value.tasks.length, error: err instanceof Error ? err.message : String(err) },
+                        })
+                    }
+                }
                 for (const item of parsed.value.tasks) {
                     const assignee = await resolveTeammate(item.assignee)
                     if (assignee === undefined) {
@@ -1214,6 +1257,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             ownerId: assignee.id,
                             ...(blockedBy === undefined ? {} : { blockedBy }),
                             ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
+                            // 挂到汇总容器下（2026-11-26）：任务板按 parentTaskId 分组、父行可展开。
+                            ...(containerTask === undefined ? {} : { parentTaskId: containerTask.id }),
                             ...(origin ?? {}),
                         })
                         // 串行依赖（after → blockedBy）任务：暂不认领/投喂，等前置完成由「完成钩子」自动解锁并投喂，
@@ -1292,10 +1337,34 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         })
                     }
                 }
+                // 一条子任务都没建成功 → 容器变孤儿行（展开后空列表）。直接叫停，别在任务板留空壳。
+                if (containerTask !== undefined && done.length === 0) {
+                    const containerId = containerTask.id
+                    try {
+                        await deps.taskBoard.cancel(containerTask.id, containerTask.revision, '本次派发全部失败，汇总任务没有子任务')
+                        containerTask = undefined
+                    } catch (err) {
+                        // 叫停失败也只是留一条空壳（可人工删），不阻断返回文案。
+                        log().warn('task_assign 空汇总容器叫停失败（留空壳，可人工清理）', {
+                            where: `${WHERE.file}#tool:task_assign()`,
+                            fields: { taskId: containerId, error: err instanceof Error ? err.message : String(err) },
+                        })
+                    }
+                }
+                // 父任务的 id 必须回给 Lead：任务板里它是一条独立行，Lead 之后要引用/叫停它时得有 id。
+                const containerNote =
+                    containerTask === undefined
+                        ? ''
+                        : `\n（任务板会把这一批汇总成一条父任务「${containerTask.title}」（taskId ${containerTask.id}），上面 ${done.length} 条是它的子任务；子任务全部结束后父任务自动收口，不用你手工关。）`
                 const head = done.length > 0
                     ? `${reviewGate ? `已在团队「${team.name}」提出 ${done.length} 个任务，等真人确认派发` : `已在团队「${team.name}」派发 ${done.length} 个任务`}：\n${done
                         .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified === true ? '' : t.notified === 'deferred' ? '，⏳ 串行依赖，前置完成后自动启动' : t.notified === 'awaiting-approval' ? '，⏳ 待真人确认派发（确认后自动开工，不用你重派）' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
-                        .join('\n')}${pulled.length > 0 ? `\n已拉进团队：${pulled.join('、')}` : ''}${chatNote}`
+                        .join('\n')}${pulled.length > 0 ? `\n已拉进团队：${pulled.join('、')}` : ''}${chatNote}${containerNote}${
+                            done.length >= 2
+                                ? // 串并行口径要让 Lead 一眼看到：任务板不会替你推断顺序，它只按 blockedBy 执行。
+                                  `\n（这 ${done.length} 项**并行**执行：每项各自一条独立任务会话、各自独立工作目录，互不干扰。有严格先后顺序的，删掉相关的重派时必须带 after 指明前置任务 —— 系统不会自己推断顺序。）`
+                                : ''
+                        }`
                     : `没有任务被派发（团队「${team.name}」）。`
                 const failText = failures.length > 0
                     ? `\n未派成功 ${failures.length} 条：${failures.map((f) => `${f.assignee}/${f.title}（${f.reason}）`).join('；')}`

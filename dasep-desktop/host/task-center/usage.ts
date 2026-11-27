@@ -84,6 +84,22 @@ function localDateOf(at: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
+/**
+ * 一个会话当日的用量。
+ *
+ * 2026-11-26 从裸数字升级成对象：原来 `bySession` 只记 total，于是「按会话拆输入/输出」
+ * 根本无解（唯一的补丁是「某日只有一条会话时才把日级 input/output 归给它」，多会话的日子
+ * 就只能显示 0 —— 用户实报「审计里输入输出 token 都是 0」就是这个）。
+ */
+interface DaySessionUsage {
+  total: number
+  input: number
+  output: number
+}
+
+/** 老账本里 `bySession` 的值是裸数字（只有 total）—— 读侧必须继续认它。 */
+type BySessionValue = number | DaySessionUsage
+
 /** 一天的用量聚合。 */
 interface DayUsage {
   /** 未缓存输入 token 合计（供应商口径的 inputTokens）。 */
@@ -91,8 +107,8 @@ interface DayUsage {
   output: number
   /** 合计（供应商给 totalTokens 时用它的和；缺失时回落 input + output）。 */
   total: number
-  /** sessionId → 当日 total（面板按会话分解用）。 */
-  bySession: Record<string, number>
+  /** sessionId → 当日用量（新版本是对象，老账本是裸 total 数字）。 */
+  bySession: Record<string, BySessionValue>
   /** 已计入的幂等键（`<sessionId>#<seq>`）。 */
   seen: string[]
 }
@@ -115,8 +131,8 @@ export interface UsageStatusView {
   input: number
   output: number
   total: number
-  /** 按会话分解（total 降序）。 */
-  bySession: readonly { sessionId: string; total: number }[]
+  /** 按会话分解（total 降序）。input/output 为 0 表示「老账本没记分项」，不是真的没用量。 */
+  bySession: readonly { sessionId: string; total: number; input: number; output: number }[]
   /** 日阈值（token 数）；0 = 未设。 */
   threshold: number
   /** `total >= threshold` 且阈值已设。**仅提示**，不影响任何任务。 */
@@ -283,7 +299,17 @@ export class UsageMeter {
     day.input += usage.input
     day.output += usage.output
     day.total += usage.total
-    day.bySession[sessionId] = (day.bySession[sessionId] ?? 0) + usage.total
+    // 会话维度同时记分项（2026-11-26）：审计页要按任务/会话展示输入/输出，只记 total 是不够的。
+    // 老账本里这一格是裸数字（只有 total），升级时按「分项未知」读成 0，后续累加自然补齐。
+    const prev = day.bySession[sessionId]
+    const prevTotal = typeof prev === 'number' ? prev : typeof prev === 'object' && prev !== null ? prev.total : 0
+    const prevInput = typeof prev === 'object' && prev !== null ? prev.input : 0
+    const prevOutput = typeof prev === 'object' && prev !== null ? prev.output : 0
+    day.bySession[sessionId] = {
+      total: prevTotal + usage.total,
+      input: prevInput + usage.input,
+      output: prevOutput + usage.output,
+    }
     day.seen.push(key)
     this.prune()
     this.schedulePersist()
@@ -349,7 +375,11 @@ export class UsageMeter {
     const date = localDateOf(now)
     const day = this.file.days[date]
     const bySession = Object.entries(day?.bySession ?? {})
-      .map(([sessionId, total]) => ({ sessionId, total }))
+      .map(([sessionId, v]) => {
+        // 兼容老账本（裸 total）：分项读不到就给 0，不伪造。
+        if (typeof v === 'number') return { sessionId, total: v, input: 0, output: 0 }
+        return { sessionId, total: v.total, input: v.input, output: v.output }
+      })
       .sort((a, b) => b.total - a.total)
     const total = day?.total ?? 0
     return {

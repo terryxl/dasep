@@ -6,8 +6,8 @@
  * 免得事务里第 3 个员工抛错、前 2 个白建。
  */
 import { loadPermissionMatrix } from '@dasep-ai/common'
-import { normalizeCapabilityAllowlist, unknownCapabilities } from '../capabilities.ts'
-import { EMPLOYEE_COLLAB_TOOL_SET } from '../../collab-contract.ts'
+import { normalizeCapabilityAllowlist, unknownCapabilities, withDefaultEmployeeCapabilities } from '../capabilities.ts'
+import { EMPLOYEE_COLLAB_TOOL_ALL } from '../../collab-contract.ts'
 import { lintTeamPrompt } from '../team-prompt.ts'
 import {
   TEAM_DRAFT_MAX_BUSINESS_CHARS,
@@ -58,7 +58,7 @@ export function normalizeDraftCapabilities(list: readonly string[]): {
   const normalized = normalizeCapabilityAllowlist([...list], matrix.toolGroups)
   const inCatalog = new Set<string>()
   for (const names of Object.values(matrix.toolGroups)) for (const n of names) inCatalog.add(n)
-  return { normalized, unknown: unknownCapabilities(normalized, inCatalog, EMPLOYEE_COLLAB_TOOL_SET) }
+  return { normalized, unknown: unknownCapabilities(normalized, inCatalog, EMPLOYEE_COLLAB_TOOL_ALL) }
 }
 
 /** 严格校验并清洗草案。返回 ok=false 时 errors 可直接回给用户 / 模型。 */
@@ -132,7 +132,10 @@ export function validateTeamDraft(raw: unknown): TeamDraftValidation {
     let normalizedCaps: string[] = []
     try {
       const r = normalizeDraftCapabilities(capabilities)
-      normalizedCaps = r.normalized
+      // 2026-11-26：技能草案的模型只从权限矩阵挑工具，既挑不全协作面、也常漏掉
+      // read/grep/glob/write/edit 等基础工具 —— 以向导默认勾选的同一份真源整体补齐，
+      // 去重保序。校验是 preview 与 commit 的唯一公共入口，补完确认卡显示的就是最终落库清单。
+      normalizedCaps = withDefaultEmployeeCapabilities(r.normalized)
       if (r.unknown.length > 0) errors.push(`${at}能力白名单含未在册的工具：${r.unknown.join('、')}`)
     } catch (err) {
       errors.push(`${at}能力白名单校验失败：${err instanceof Error ? err.message : String(err)}`)

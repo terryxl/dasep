@@ -41,6 +41,25 @@ export function createTeamDraftJobSpec(preview: DraftPreviewFn): DmJobSpec {
                 message: '当前没有可用模型，无法生成团队方案。请先在「设置 · 模型」里配置并启用一个模型，然后重新发送这段业务描述。',
             },
             {
+                // 2026-11-26：模型通道直接失败（finish=error，正文 0 字）过去被当成「草案不合格」，
+                // 文案让用户以为是自己描述得不好。这里必须明确 Tell 用户：是模型这次没返回结果，
+                // 与业务描述无关，并把 DSH 透出的失败原因带出来供定位。放在所有「草案不合格」规则之前。
+                code: 'model-call-failed',
+                test: /模型生成失败（终止原因|终止原因：error|失败详情：|LLM 服务尚未就绪|模型没有返回内容|REQUEST_HEADERS|UNSUPPORTED_REASONING_EFFORT|CONTEXT_WINDOW_EXCEEDED|PI_AI_ERROR/i,
+                message: (raw: string) => {
+                    // 只取 DSH 透出的「失败详情：CODE message」，不把 stack / 模型黑话糊给用户。
+                    const detail = /失败详情：([^）]+)/.exec(raw)?.[1]?.trim()
+                    const reason = detail === undefined || detail === ''
+                        ? ''
+                        : `\n具体原因：${detail}`
+                    return [
+                        '这次团队方案没有生成，原因是当前模型调用失败、没有返回内容——不是你的业务描述写得不好，描述不用改。',
+                        '请到「设置 · 模型」确认当前模型可用，或换一个响应稳定的模型后，把同一段业务重新发一次即可。',
+                        `${reason}`,
+                    ].filter((s) => s !== '').join('\n')
+                },
+            },
+            {
                 code: 'model-aborted',
                 test: /终止原因：aborted|aborted|超时|timeout|提前结束|没有生成正文|响应被中断/i,
                 message: '模型这次没有给出结果（响应超时或中途结束）。请重新发送一次业务描述；若反复出现，请到「设置 · 模型」换一个响应更稳定的模型。',

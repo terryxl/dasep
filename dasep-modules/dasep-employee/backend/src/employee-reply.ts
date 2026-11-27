@@ -33,7 +33,7 @@ import type { EmployeeDetail, EmployeeSession, IEmployeeStore, ITeamStore, IChat
 import type { ILeadIntentStore } from './db/index.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { encodeAgentStatus, type AgentStatusMarker, type MessageModelRequest } from '@dasep-ai/common'
-import { RUNNING_TURN_TTL_MS } from './employee-running-turns.ts'
+import { RUNNING_TURN_TTL_MS, getEmployeeRunningTurns } from './employee-running-turns.ts'
 
 /** 运行时日志（输出回写）：落 .dasep，便于排查「员工回了但群里没看到」。 */
 const log = () => getDefaultLogger('dasep-employee.reply')
@@ -107,6 +107,28 @@ export interface ReplySinkDeps {
     callerUserId?: string
     /** P1-1 参数化：聊天室单条消息入库上限（现读配置；缺省回落 REPLY_MAX_CHARS=2000）。 */
     contentMaxChars?: () => number
+    /**
+     * 任务会话一轮结束的旁路钩子（2026-11-26）。
+     *
+     * 调用点：任务会话（`chatKind='task'`，`sessionKey=taskId`）的
+     *  ① 正文成功回写群 → `markerKind=null`（本轮跑通）；
+     *  ② 终态标记（失败/停止/截断）落库成功 → 带上对应的 `markerKind` 与可读文案。
+     * 装配层（index.ts）据此收口执行历史、写 last_error、决定「自动重试 or 退回待认领」。
+     * 约定：钩子内部自己吞异常；这里的调用也包了 try/catch，绝不能把已落库的回复/状态搞没。
+     */
+    onTaskTurnEnd?: (event: TaskTurnEndEvent) => void | Promise<void>
+}
+
+/** 任务会话一轮结束的载荷（见 {@link ReplySinkDeps.onTaskTurnEnd}）。 */
+export interface TaskTurnEndEvent {
+    /** 任务 id（= 任务会话的 sessionKey） */
+    taskId: string
+    employeeId: string
+    sessionId: string
+    /** null = 本轮跑通（正文已回写）；其余为终态标记种类 */
+    markerKind: 'reply-error' | 'reply-stopped' | 'reply-truncated' | null
+    /** 终态可读文案（失败原因原样透传，供 last_error / 执行历史展示） */
+    message?: string
 }
 
 /** 员工所属团队（员工型成员行命中）。 */
@@ -434,6 +456,23 @@ export async function flushEmployeeReplyToChat(
             }
           }
         }
+        // 2026-11-26：正文已进群 = 这一轮跑完了，「运行中」登记到此摘掉。
+        // 以前只在 TTL 到期时自然失效 —— 于是成功回复后群里还挂着「处理中 1m45s」，
+        // 真人再发一条还会被当成「正在执行」（见 flushTeamAgentStatus 同段注释）。
+        try {
+          getEmployeeRunningTurns().clear(emp.id, sessionId)
+        } catch (clearErr) {
+          logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat.clearRunning' }, clearErr, { sessionId })
+        }
+        // 2026-11-26 任务执行闭环：任务会话这一轮跑通 → 收口本轮执行历史（outcome=ok）。
+        // 旁路：钩子/写历史失败绝不能把已经进群的正文搞没。
+        if (sess.chatKind === 'task' && sess.sessionKey !== '' && deps.onTaskTurnEnd !== undefined) {
+          try {
+            await deps.onTaskTurnEnd({ taskId: sess.sessionKey, employeeId: emp.id, sessionId, markerKind: null })
+          } catch (hookErr) {
+            logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat.onTaskTurnEnd' }, hookErr, { sessionId, taskId: sess.sessionKey })
+          }
+        }
         return { written: true }
     } catch (err) {
         // 回写失败绝不阻断会话：记 error 日志后按「未写入」返回（调用方无需再处理）。
@@ -527,6 +566,25 @@ export async function flushTeamAgentStatus(
             },
             { allowInactiveSender: true },
         )
+        /**
+         * 2026-11-26（16:38 实录修）：本轮既然已经终态落库（失败 / 停止 / 截断），
+         * 「运行中」登记必须同时摘掉。否则群里会同时出现「回复失败 429」和
+         * 「已接手·处理中 2m23s」一路往下涨（只能等 10 分钟 TTL），
+         * 且真人下一条需求会被 teamChatSend 误判成「还在执行」→ 走 steer 并回一句
+         * 「已打断…这条需求立即处理」的假回执。
+         * compacted 不清：压缩是轮次中途事件，跑完还有后续。
+         */
+        if (marker.kind === 'reply-error' || marker.kind === 'reply-stopped' || marker.kind === 'reply-truncated') {
+            try {
+                getEmployeeRunningTurns().clear(emp.id, sessionId)
+            } catch (clearErr) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushTeamAgentStatus.clearRunning' }, clearErr, {
+                    sessionId,
+                    employeeId: emp.id,
+                    markerKind: marker.kind,
+                })
+            }
+        }
         await deps.audit.record({
             actorKind: 'employee',
             employeeId: emp.id,
@@ -547,6 +605,31 @@ export async function flushTeamAgentStatus(
                 messageId: msg.id,
             },
         })
+        // 2026-11-26 任务执行闭环：任务会话的终态标记（失败/停止/截断）是「这一轮结束了」
+        // 的唯一可靠信号 —— 装配层据此收口执行历史 + 写 last_error + 决定自动重试/退回待认领。
+        // compacted 不算终态（压缩是中途事件，跑完还有后续），不触发。
+        if (
+            found.sess.chatKind === 'task' &&
+            found.sess.sessionKey !== '' &&
+            (marker.kind === 'reply-error' || marker.kind === 'reply-stopped' || marker.kind === 'reply-truncated') &&
+            deps.onTaskTurnEnd !== undefined
+        ) {
+            try {
+                await deps.onTaskTurnEnd({
+                    taskId: found.sess.sessionKey,
+                    employeeId: emp.id,
+                    sessionId,
+                    markerKind: marker.kind,
+                    message: marker.message,
+                })
+            } catch (hookErr) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushTeamAgentStatus.onTaskTurnEnd' }, hookErr, {
+                    sessionId,
+                    taskId: found.sess.sessionKey,
+                    markerKind: marker.kind,
+                })
+            }
+        }
         return true
     } catch (err) {
         // 状态标记写失败绝不阻断（只是少一条终态可见性，回复主链路不受影响）。

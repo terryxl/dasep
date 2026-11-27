@@ -399,6 +399,14 @@ export interface TaskAssignItem {
 export interface TaskAssignArgs {
     teamName?: string
     tasks: TaskAssignItem[]
+    /**
+     * 可选：本批任务合起来要达成什么（真人那句话的目标）。
+     *
+     * 2026-11-26 用户口径：任务板里「一句话派 5 件事」应该是**一个任务 + 5 个子任务**。
+     * 一次派 ≥2 条时，这里填的内容就是那条父任务的标题；不填则回落
+     * 「<首条标题> 等 N 项」。单条派发不用填 —— 它自己就是一个任务，不必套一层壳。
+     */
+    goal?: string
 }
 
 /** 单次最多派几个任务（防一次调用把任务板刷满，也防 Lead 幻觉展开成几十条）。 */
@@ -416,6 +424,8 @@ export const TASK_ASSIGN_MAX_ITEMS = 8
  */
 export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: number = TASK_ASSIGN_MAX_ITEMS): CollabCheck<TaskAssignArgs> {
     const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
+    // 父任务标题（2026-11-26）：可选，缺省由调用方按「首条标题 等 N 项」兜底。
+    const goal = typeof args.goal === 'string' && args.goal.trim() !== '' ? args.goal.trim() : undefined
     const raw = args.tasks
     if (!Array.isArray(raw) || raw.length === 0) {
         return {
@@ -439,7 +449,7 @@ export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: num
         const after = typeof rec.after === 'string' && rec.after.trim() !== '' ? rec.after.trim() : undefined
         tasks.push({ assignee: assignee.value, title: title.value, description, after })
     }
-    return { ok: true, value: { teamName, tasks } }
+    return { ok: true, value: { teamName, tasks, goal } }
 }
 
 /** team_task_status 入参：teamName 可选；includeCompleted 可选；limit 可选（1..80，默认 40）。 */

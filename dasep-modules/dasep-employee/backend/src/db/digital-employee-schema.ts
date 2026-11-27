@@ -345,6 +345,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_dasep_task_source ON dasep_task (team_id, s
 `
 
 /**
+ * 任务执行历史（2026-11-26，用户口径「认领后应该有每次的执行历史」）。
+ *
+ * 为什么单独一张表：`checkpoint` / `last_error` 是**单值字段**，新一轮一写就把上一轮痕迹盖掉；
+ * 想回答「这任务跑过几次、每次谁跑的、哪条会话、为什么失败、最后一次是不是重试」，
+ * 只能靠 append-only 的历史行。任务本身仍以 `retry_count` 记累计失败次数（状态机口径不变）。
+ *
+ * 一行 = 一次执行（从认领/重试开工到这一轮结束）；`ended_at IS NULL` = 还在跑。
+ * 不建外键：任务被删后历史留下仍有排查价值（前端按 task_id 查，自然查不到就不再展示）。
+ */
+export const TASK_ATTEMPT_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task_attempt (
+    id           TEXT    NOT NULL,                              -- UUID 主键
+    task_id      TEXT    NOT NULL,                              -- 任务 UUID
+    employee_id  TEXT,                                          -- 当次执行负责人（NULL=人工/系统）
+    session_id   TEXT,                                          -- 当次执行的 DSH 会话（点进「模型调用过程」用）
+    attempt_no   INTEGER NOT NULL,                              -- 同任务内第几次执行（1 起）
+    started_at   INTEGER NOT NULL,                              -- 开工时刻（ms epoch）
+    ended_at     INTEGER,                                       -- 结束时刻（NULL=还在跑）
+    outcome      TEXT,                                          -- NULL=running / ok / error / stopped / truncated
+    error        TEXT,                                          -- 失败原因（原样给前端展示）
+    source       TEXT    NOT NULL DEFAULT 'claim',               -- claim=认领开工 / retry=自动重试 / redispatch=重派
+    PRIMARY KEY (id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dasep_task_attempt_task ON dasep_task_attempt (task_id, started_at);
+`
+
+/**
  * V3 迁移（2026-11-07，历史库专用）：一次重建同时完成两件事 ——
  *   ① `status` 的 CHECK 放宽到 5 值，把「叫停 / 死信」从 `completed` 里分出来；
  *   ② 补 `activity_at` / `state_changed_at` 两个心跳列。
@@ -753,6 +780,8 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
         await db.exec(ROSTER_NAME_SCHEMA_SQL)
         await db.exec(MAILBOX_SCHEMA_SQL)
         await db.exec(TASK_SCHEMA_SQL)
+        // 任务执行历史（2026-11-26）：首建即建（否则第二趟 ensure 才补建，幂等断言会失败）。
+        await db.exec(TASK_ATTEMPT_SCHEMA_SQL)
         await db.exec(CHAT_MESSAGE_SCHEMA_SQL)
         await db.exec(SESSION_MESSAGE_SCHEMA_SQL)
         // 2026-11-12：单聊零模型本地应答记录表（首建即建，老库走函数末尾的同款补建）。
@@ -1111,6 +1140,14 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             await db.exec(`ALTER TABLE dasep_lead_intent ADD COLUMN intent_kind TEXT NOT NULL DEFAULT 'task'`)
             changed = true
         }
+    }
+    // 任务执行历史（2026-11-26）：独立幂等 —— 与 dasep_task 是否新建无关，老库一律补建。
+    const taskAttemptTables = await db.query<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='dasep_task_attempt'",
+    )
+    if (taskAttemptTables.length === 0) {
+        await db.exec(TASK_ATTEMPT_SCHEMA_SQL)
+        changed = true
     }
     // P3/M6：历史库升级补建个人任务轻表（独立幂等，与 dasep_employee 升级同款三步）。
     const personalTaskTables = await db.query<{ name: string }>(

@@ -515,6 +515,35 @@ export interface TeamTaskCheckpoint {
     at: number
 }
 
+/** 一次执行的结果：跑通 / 模型错误 / 被叫停 / 输出被截断（NULL=还在跑）。 */
+export type TaskAttemptOutcome = 'ok' | 'error' | 'stopped' | 'truncated'
+
+/**
+ * 任务的一次执行（`dasep_task_attempt` 行）。
+ *
+ * 用户口径（2026-11-26）：任务认领之后应该有**每一次执行的历史**——谁跑的、哪条会话、
+ * 什么时候跑到什么时候、结果如何、失败原因是什么。`checkpoint`/`last_error` 是单值字段，
+ * 新一轮一写就盖掉上一轮，所以历史必须单独 append-only 存。
+ */
+export interface TaskAttempt {
+    id: string
+    taskId: string
+    /** 当次执行负责人（NULL=人工/系统触发） */
+    employeeId: string | null
+    /** 当次执行的 DSH 会话 id（审计页据此展开「模型调用过程」） */
+    sessionId: string | null
+    /** 同任务内第几次执行（1 起） */
+    attemptNo: number
+    startedAt: number
+    /** NULL = 还在跑 */
+    endedAt: number | null
+    /** NULL = 还在跑 */
+    outcome: TaskAttemptOutcome | null
+    error: string | null
+    /** claim=认领开工 / retry=自动重试 / redispatch=重派 */
+    source: string
+}
+
 /** dasep_task 行（任务=完整版本化快照；owner 不自动释放，显式 release） */
 export interface TeamTask {
     id: string                      // UUID 主键（系统生成）
@@ -1106,6 +1135,16 @@ export interface ITaskBoardStore {
      * 只对 `in_progress` 生效：终态任务不该被一次迟到回写「续命」。返回是否命中。
      */
     touchActivity(id: string): Promise<boolean>
+    /**
+     * 任务执行历史（2026-11-26）。
+     *
+     * `start`：开一次执行（认领开工 / 自动重试 / 重派），attempt_no 自动递增；
+     * `finish`：关掉该任务最近一条还没结束的执行（本轮跑通 / 失败 / 被叫停 / 被截断）；
+     * `listAttempts`：按开始时间升序返回全部执行，供「任务详情/审计」展示每一次的详情。
+     */
+    startAttempt(input: { taskId: string; employeeId: string | null; sessionId?: string | null; source?: string }): Promise<TaskAttempt>
+    finishAttempt(input: { taskId: string; outcome: TaskAttemptOutcome; error?: string | null; sessionId?: string | null }): Promise<boolean>
+    listAttempts(taskId: string): Promise<TaskAttempt[]>
 }
 
 // ---------------------------------------------------------------------------

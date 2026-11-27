@@ -131,7 +131,8 @@ test('cancel：pending 与 in_progress 都能叫停，且落 cancelledAt + 原�
     // ① pending 任务直接叫停
     const pending = await board.create({ teamId: team.id, title: '待认领任务', ownerId: worker.id })
     const cancelledPending = await board.cancel(pending.id, pending.revision, '需求取消')
-    assert.equal(cancelledPending.status, 'completed')
+    // 2026-11-07 终态分离：叫停落 'cancelled'，不再伪装成 completed
+    assert.equal(cancelledPending.status, 'cancelled')
     assert.equal(typeof cancelledPending.cancelledAt, 'number')
     assert.equal(cancelledPending.checkpoint?.note, '需求取消')
     assert.equal(cancelledPending.checkpoint?.stage, 'cancelled')
@@ -141,7 +142,7 @@ test('cancel：pending 与 in_progress 都能叫停，且落 cancelledAt + 原�
     const claimed = await board.claim(running.id, running.revision, worker.id)
     assert.equal(claimed.status, 'in_progress')
     const cancelledRunning = await board.cancel(claimed.id, claimed.revision, undefined)
-    assert.equal(cancelledRunning.status, 'completed')
+    assert.equal(cancelledRunning.status, 'cancelled')
     assert.equal(cancelledRunning.cancelledAt !== null, true)
     assert.equal(cancelledRunning.ownerId, worker.id, 'owner 保留（叫停不抹执行痕迹）')
 

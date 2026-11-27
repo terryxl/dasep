@@ -13,7 +13,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { TEAM_TASK_STALE_REVISION, quotaViolations } from '../domain/index.ts'
-import { type ITaskBoardStore, type TeamTask, type TeamTaskPatch, type TeamTaskProgressPatch, type TeamTaskCheckpoint, type TeamQuota } from '../domain/index.ts'
+import { type ITaskBoardStore, type TaskAttempt, type TaskAttemptOutcome, type TeamTask, type TeamTaskPatch, type TeamTaskProgressPatch, type TeamTaskCheckpoint, type TeamQuota } from '../domain/index.ts'
 import { getDefaultLogger, logCatch, type IAppDb, type WatchLevel } from '@dasep-ai/common'
 
 const log = () => getDefaultLogger('dasep-employee.store')
@@ -151,6 +151,42 @@ export interface TaskBoardStoreOptions {
      * 缺省/返回 0 = 不冷却（向后兼容：老调用点行为不变）。
      */
     reclaimCooldownMs?: () => number
+}
+
+/**
+ * 开一条「执行历史」（2026-11-26）。
+ *
+ * 独立函数而不是对象方法：`claim()` 内部也要用它（开工即记一次执行），
+ * 而工厂返回的是对象字面量，方法之间互相调用没有 `this` 可用。
+ */
+async function insertAttempt(
+    db: IAppDb,
+    input: { taskId: string; employeeId: string | null; sessionId?: string | null; source?: string },
+): Promise<TaskAttempt> {
+    const rows = await db.query<{ n: number | null }>(
+        'SELECT MAX(attempt_no) AS n FROM dasep_task_attempt WHERE task_id = ?',
+        [input.taskId],
+    )
+    const attemptNo = Number(rows[0]?.n ?? 0) + 1
+    const id = randomUUID()
+    const startedAt = Date.now()
+    const source = input.source ?? 'claim'
+    await db.exec(
+        'INSERT INTO dasep_task_attempt (id, task_id, employee_id, session_id, attempt_no, started_at, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [id, input.taskId, input.employeeId, input.sessionId ?? null, attemptNo, startedAt, source],
+    )
+    return {
+        id,
+        taskId: input.taskId,
+        employeeId: input.employeeId,
+        sessionId: input.sessionId ?? null,
+        attemptNo,
+        startedAt,
+        endedAt: null,
+        outcome: null,
+        error: null,
+        source,
+    }
 }
 
 export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): ITaskBoardStore {
@@ -466,8 +502,21 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 状态机：仅 pending 可 claim；CAS 在 UPDATE 条件里一起判。
             // `dispatch_state` 条件与上面那道显式检查重复 —— 故意的：上面给的是能看懂的错，
             // 这里挡的是「检查通过后、UPDATE 之前」被驳回/重提的并发窗口。
-            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending' AND (dispatch_state IS NULL OR dispatch_state = 'approved')"
-            return casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending 且已确认派发）')
+            // 2026-11-26：认领 = 新一轮开始 → 失败计数与最近错误清零（历史留在 dasep_task_attempt）。
+            // 否则「退回待认领 → 再次认领」会带着上一次的 retry_count，第一次失败就直接被判耗尽。
+            const sql = "UPDATE dasep_task SET status = 'in_progress', owner_id = ?, claimed_at = strftime('%s','now') * 1000, retry_count = 0, last_error = NULL, revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 WHERE id = ? AND revision = ? AND status = 'pending' AND (dispatch_state IS NULL OR dispatch_state = 'approved')"
+            const claimed = await casUpdate(id, expectedRevision, sql, [employeeId, id, expectedRevision], '不允许认领（须 pending 且已确认派发）')
+            // 2026-11-26 用户口径：认领之后要有「每一次执行」的历史 —— 开工即落一条 attempt，
+            // 结束（跑通/失败/叫停/截断）时由 finishAttempt 收口。历史写失败不阻断开工。
+            try {
+                await insertAttempt(db, { taskId: id, employeeId, source: 'claim' })
+            } catch (err) {
+                log().warn('记录任务执行历史失败（不影响开工）', {
+                    where: `${WHERE.file}#claim().insertAttempt`,
+                    fields: { taskId: id, employeeId, error: err instanceof Error ? err.message : String(err) },
+                })
+            }
+            return claimed
         },
 
         async release(id, expectedRevision) {
@@ -746,6 +795,68 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             const sql = `UPDATE dasep_task SET ${sets.join(', ')} WHERE id = ? AND revision = ? AND status IN ('pending','in_progress')`
             params.push(id, expectedRevision)
             return casUpdate(id, expectedRevision, sql, params, '任务已结算（completed/已删），不能再记录进度')
+        },
+
+        // ---------- 任务执行历史（2026-11-26） ----------
+        /**
+         * 开一次执行。认领/重试/重派都该先调它（`claim` 内部已自动记 claim 那一次）。
+         * `source='retry'` 用于「上一轮失败、系统自动再来一次」——与真人重新认领区分开。
+         */
+        async startAttempt(input) {
+            assertValidTaskId(input.taskId)
+            return insertAttempt(db, input)
+        },
+
+        /**
+         * 收口「该任务最近一条还没结束的执行」。
+         *
+         * 幂等：没有未结束的执行就返回 false（一轮里多次终态事件不会重复关同一条）。
+         */
+        async finishAttempt(input) {
+            assertValidTaskId(input.taskId)
+            const rows = await db.query<{ id: string }>(
+                'SELECT id FROM dasep_task_attempt WHERE task_id = ? AND ended_at IS NULL ORDER BY started_at DESC, attempt_no DESC LIMIT 1',
+                [input.taskId],
+            )
+            const row = rows[0]
+            if (row === undefined) return false
+            await db.exec(
+                'UPDATE dasep_task_attempt SET ended_at = ?, outcome = ?, error = ?, session_id = COALESCE(?, session_id) WHERE id = ?',
+                [Date.now(), input.outcome, input.error ?? null, input.sessionId ?? null, row.id],
+            )
+            return true
+        },
+
+        /** 全部执行历史（开始时间升序、同刻按 attempt_no 升序）。 */
+        async listAttempts(taskId) {
+            assertValidTaskId(taskId)
+            const rows = await db.query<{
+                id: string
+                task_id: string
+                employee_id: string | null
+                session_id: string | null
+                attempt_no: number
+                started_at: number
+                ended_at: number | null
+                outcome: string | null
+                error: string | null
+                source: string
+            }>(
+                'SELECT id, task_id, employee_id, session_id, attempt_no, started_at, ended_at, outcome, error, source FROM dasep_task_attempt WHERE task_id = ? ORDER BY started_at ASC, attempt_no ASC',
+                [taskId],
+            )
+            return rows.map((r) => ({
+                id: String(r.id),
+                taskId: String(r.task_id),
+                employeeId: r.employee_id === null ? null : String(r.employee_id),
+                sessionId: r.session_id === null ? null : String(r.session_id),
+                attemptNo: Number(r.attempt_no),
+                startedAt: Number(r.started_at),
+                endedAt: r.ended_at === null ? null : Number(r.ended_at),
+                outcome: r.outcome === null ? null : (String(r.outcome) as TaskAttemptOutcome),
+                error: r.error === null ? null : String(r.error),
+                source: String(r.source),
+            }))
         },
 
         async remove(id) {

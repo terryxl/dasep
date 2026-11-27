@@ -139,6 +139,11 @@ export const EMPLOYEE_METHODS = {
   // 2026-11-25：群设定 ↔ 实际权限漂移审计（只读；P4-a）
   teamPromptAudit: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamPromptAudit`,
   skillListInstalled: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillListInstalled`,
+  /**
+   * 2026-11-26：技能包声明的工具名清单（只读）。
+   * 能力白名单下拉/已选 chip 用它过滤 —— 技能工具由技能在装配时动态带入，不进库、不可手勾。
+   */
+  skillOwnedTools: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/skillOwnedTools`,
   // 2026-11-09：一句话建团队（预览草案 / 确认后提交）
   teamDraft: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamDraft`,
   teamProvision: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/teamProvision`,
@@ -228,6 +233,8 @@ export const EMPLOYEE_METHODS = {
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
   /** 任务 token 用量（审计报告「token消耗」列）：taskId → 各会话累计 */
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
+  /** 任务执行历史（2026-11-26）：每一次执行（第几次/谁/会话/起止/结果/失败原因） */
+  taskAttempts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAttempts`,
   // S16 任务执行检查点（进度/失败，CAS 保护）
   taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
   // S18 群聊聊天室（协作消息落 SQLite）
@@ -557,6 +564,29 @@ export interface TaskUsageWire {
   /** 该任务名下的 DSH 会话 id（最近活跃在前；查看页据此拉模型调用过程）。 */
   sessions: string[]
   available: boolean
+  /**
+   * 输入/输出分项是否是真数（2026-11-26）。
+   * 老账本按会话只存了 total → false，此时 input/output 恒为 0，UI 要显示「—」而不是 0。
+   */
+  inputAvailable: boolean
+}
+
+/** 任务一次执行的 wire 形态（「任务详情 · 执行历史」区块，2026-11-26）。 */
+export interface TaskAttemptWire {
+  /** 同任务内第几次执行（1 起） */
+  attemptNo: number
+  employeeId: string | null
+  /** 负责人姓名（员工已删则 null） */
+  employeeName: string | null
+  /** 当次执行的 DSH 会话（可跳「模型调用过程」） */
+  sessionId: string | null
+  startedAt: number
+  /** null = 还在跑 */
+  endedAt: number | null
+  outcome: 'ok' | 'error' | 'stopped' | 'truncated' | null
+  error: string | null
+  /** claim=认领开工 / retry=自动重试 / redispatch=重派 */
+  source: string
 }
 
 /** 群聊聊天室消息 wire（对齐 backend ChatMessage / @dasep-ai/common，S18）。 */
@@ -846,6 +876,8 @@ export function useEmployeeRpc() {
       teamPromptAudit: (id: string) =>
         rpc.call<{ issues: import('@domain/index').TeamPromptPolicyIssue[] }>(EMPLOYEE_METHODS.teamPromptAudit, { args: { id } }),
       skillListInstalled: () => rpc.call<InstalledSkillWire[]>(EMPLOYEE_METHODS.skillListInstalled, { args: {} }),
+      /** 技能包声明的工具名（能力白名单下拉过滤用；取不到 → 空数组 = 不过滤）。 */
+      skillOwnedTools: () => rpc.call<string[]>(EMPLOYEE_METHODS.skillOwnedTools, { args: {} }),
       // S6 员工会话
       chatOpen: (employeeId: string) => rpc.call<EmployeeChatOpenResult>(EMPLOYEE_METHODS.chatOpen, { args: { employeeId } }),
       chatGet: (employeeId: string) => rpc.call<EmployeeChatOpenResult | null>(EMPLOYEE_METHODS.chatGet, { args: { employeeId } }),
@@ -1086,6 +1118,9 @@ export function useEmployeeRpc() {
           EMPLOYEE_METHODS.taskTokenUsage,
           { args: taskIds === undefined ? {} : { taskIds: [...taskIds] } },
         ),
+      /** 任务执行历史（2026-11-26）：每一次执行的留痕，任务详情页「执行历史」区块用。 */
+      taskAttempts: (taskId: string) =>
+        rpc.call<TaskAttemptWire[]>(EMPLOYEE_METHODS.taskAttempts, { args: { taskId } }),
       // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),

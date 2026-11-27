@@ -101,7 +101,58 @@ export const DEFAULT_EMPLOYEE_CAPABILITIES: readonly string[] = [
     // 2026-11-11：员工中途向用户提问（权限矩阵 interactive 组，三档 allow）。
     // 白名单制下不列进来 ⇒ employeeDenyTools 会把工具摘掉，员工问不出来。
     'ask_user_question',
+    // 2026-11-26 用户口径：普通员工默认勾上 8 项全员协作面（汇报/求助/查单/群聊/转派）。
+    // 取消装配层无条件豁免后，协作工具也走白名单 —— 不在这里默认勾，新建员工就没法回报进度。
+    // Lead 专属 10 项不在此列（只有管家默认勾，见 BUILTIN_LEAD_DEFAULT_CAPABILITIES）。
+    'task_report', 'task_complete', 'task_ask', 'task_list_mine',
+    'teammate_message', 'task_delegate', 'team_chat_say', 'team_chat_read',
 ]
+
+/**
+ * 创建期把**完整默认集**（基础工具 + 协作面）并入白名单（2026-11-26 修复）。
+ *
+ * 只给「新建」链路用（技能建团队草案校验 + 落库兜底）：模型只从权限矩阵挑工具，
+ * 既挑不全协作面、也常漏掉基础读写工具 —— 2026-11-26 用户实报「技能建的普通员工
+ * 基础工具全没了」，根因是此前只补了 8 项协作（`withDefaultCollabCapabilities`），
+ * 基础项 read/grep/glob/write/edit 一个没补。本函数以 DEFAULT_EMPLOYEE_CAPABILITIES
+ * 为底（它就是向导默认勾选的那份真源），再把调用方显式给的工具并进来，去重保序。
+ *
+ * ⚠️ 存量员工编辑**绝不调用**：用户手工取消的勾选必须保持取消（「没选严禁自动加」）。
+ */
+export function withDefaultEmployeeCapabilities(list: readonly string[]): string[] {
+  const out = [...DEFAULT_EMPLOYEE_CAPABILITIES]
+  for (const raw of list) {
+    const name = typeof raw === 'string' ? raw.trim() : ''
+    if (name !== '' && !out.includes(name)) out.push(name)
+  }
+  return out
+}
+
+/**
+ * 2026-11-26 用户口径：**技能声明的工具不进能力白名单**（不落库、不进下拉）。
+ *
+ * 为什么：技能工具的唯一来源应当是「员工选了哪个技能」—— 装配时按 skills 动态并入
+ * （{@link effectiveEmployeeTools}），落库会把它变成第二套真源：
+ *   - 取消技能后工具仍留在 `dasep_employee_capability`，员工照旧能用；
+ *   - 技能包（skill-pack.json）与权限矩阵各写一份，改一处漏一处。
+ *
+ * 口径来源：`ownedTools` = 技能包里**所有**技能声明的工具并集（host 从 skill-pack.json 算，
+ * 与 `skillToolNames` 同一份数据）。不按员工当前技能过滤 —— 判断的是「这个工具名是否由技能
+ * 提供」，与员工绑没绑无关；绑没绑只影响装配时给不给。
+ *
+ * 纯函数、零依赖：写库链路（employee upsert / market adopt / team provision）与前端下拉
+ * 过滤共用同一规则，避免各写一份。
+ */
+export function stripSkillOwnedTools(list: readonly string[], ownedTools: ReadonlySet<string>): string[] {
+  if (ownedTools.size === 0) return [...list]
+  const out: string[] = []
+  for (const name of list) {
+    if (ownedTools.has(name)) continue
+    if (out.includes(name)) continue
+    out.push(name)
+  }
+  return out
+}
 
 /**
  * 白名单里「不在册」的条目（拼写错误 / 已下线 / 越权）。

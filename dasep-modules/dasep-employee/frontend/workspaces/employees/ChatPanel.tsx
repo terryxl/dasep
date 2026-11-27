@@ -31,7 +31,7 @@
  * 挂载即 chatOpen（父级以 employeeId 为 key 渲染，切换员工 = 重挂载 = 重新开会话）；
  * 附件暂存桶走全局 draftAttachments store（按员工 id 分桶）。
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   // 附件通路（与壳 Chat 页同源）：拖拽容器 + 待发送横条 + 暂存/上传动作
   ChatDropZone,
@@ -69,7 +69,7 @@ import { parseEmployeeModuleSettings, classifyIntent, GREETING_REPLY } from '@do
 import type { EmployeeDetail, TeamDraft, TeamProvisionResult } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
 import { TeamDraftCard } from './TeamDraftCard'
-import { useDmJobTurns } from './useDmJobTurns'
+import { useDmJobTurns, type DmTurn } from './useDmJobTurns'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { useEmployeeComposerDraft } from './composerDraft'
 import { ChatComposer } from './ChatComposer'
@@ -112,6 +112,50 @@ function normalizeProvisionError(raw: string): string {
     if (rule.test.test(raw)) return `创建团队失败：${rule.message}`
   }
   return PROVISION_GENERIC_ERROR
+}
+
+/**
+ * 同一段业务描述上一次「真正建成」的团队名（2026-11-26）。
+ *
+ * 只认 done/consumed 且能拿到团队名的轮次：done 的结果 JSON 里有 draft.teamName；
+ * consumed 会把 resultJson 清掉，但收尾回执里写着「团队「X」已创建」。
+ * 拿不到名字就不拦 —— 宁可少判一次重复，也不能挡住正常创建。
+ */
+function createdTeamNameForText(turns: readonly DmTurn[], userText: string): string | null {
+  const prior = [...turns].reverse().find((t) =>
+    t.userText === userText && (t.jobStatus === 'done' || t.jobStatus === 'consumed'))
+  if (prior === undefined) return null
+  if (prior.resultJson !== null && prior.resultJson !== '') {
+    try {
+      const draft = JSON.parse(prior.resultJson) as Record<string, unknown>
+      if (typeof draft.teamName === 'string' && draft.teamName.trim() !== '') return draft.teamName.trim()
+    } catch {
+      // 脏 JSON 不阻断：继续从收尾回执里找团队名
+    }
+  }
+  const match = /团队「([^」]+)」已创建/.exec(prior.replyText)
+  return match?.[1] ?? null
+}
+
+/** 重复团队确认卡：沿用草案卡的配色，明暗主题都可读。 */
+const duplicateCardStyle: CSSProperties = {
+  border: '1px solid rgba(128,128,128,.35)',
+  background: 'rgba(128,128,128,.07)',
+  borderRadius: 10,
+  padding: '12px 14px',
+  margin: '0 0 10px',
+  fontSize: 13,
+  lineHeight: 1.6,
+  color: 'inherit',
+}
+const duplicateButtonStyle: CSSProperties = {
+  border: '1px solid rgba(128,128,128,.4)',
+  background: 'transparent',
+  color: 'inherit',
+  borderRadius: 6,
+  padding: '5px 14px',
+  cursor: 'pointer',
+  fontSize: 13,
 }
 
 /**
@@ -531,6 +575,12 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   const teamDraft = dm.restoredDraft === null ? null : (dm.restoredDraft.draft as TeamDraft)
   const teamDraftOrigin = dm.restoredDraft?.userText ?? ''
   const teamDraftJobId = dm.restoredDraft?.jobId ?? null
+  /**
+   * 2026-11-26：同一段业务重复发送时，先看「上次建成的团队还在不在」。
+   * 已删 → 直接重跑草案；还在 → 弹确认卡，由真人选继续创建 / 取消创建。
+   * 判据是库里现存团队，不再只看「文本相同」——否则删掉的团队永远建不回来。
+   */
+  const [duplicateTeam, setDuplicateTeam] = useState<{ name: string; userText: string } | null>(null)
 
   /** 给每条消息附加 mockUi：仅命中 mock 注册表的 AI 消息建新对象，其余保持引用稳定（MessageRow memo 不失效）。 */
   const messageList = useMemo(() => {
@@ -735,18 +785,38 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
      */
     if (classifyIntent(text.trim()).intent === 'createTeam') {
       const business = text.trim()
-      // 2026-11-14 防重复提交（用户实报：同一业务描述连发两条 → 两个重复任务/两条一样的回复）：
-      // 与已有某轮「同原话且任务仍在执行或已成功」完全一致 → 直接跳过并给一句 toast。
-      // 失败/已处理（consumed）的轮次不算重复 —— 报错后重发同一条是正常操作。
-      // 后端 dmJobStart 还有同参去重兜底（防「前端轮次还没读回」的竞态）。
-      const duplicated = dm.turns.some((t) =>
-        t.userText === business && (t.jobStatus === 'pending' || t.jobStatus === 'done'))
-      if (duplicated) {
+      // 执行中 / 草案还没确认：沿用原有拦截，避免同参起两个后台任务。
+      const active = dm.turns.find((t) => t.userText === business && t.jobStatus === 'pending')
+      if (active !== undefined || dm.hasPending) {
         setDraft('')
-        toast('这条内容与上一条相同，已跳过重复提交', { kind: 'info' })
+        toast(active === undefined ? '上一条还在处理中，请等它结束' : '这条内容正在处理中，已跳过重复提交', { kind: 'info' })
         return
       }
-      if (dm.hasPending) return
+      const waitingConfirm = dm.turns.find((t) => t.userText === business && t.jobStatus === 'done')
+      if (waitingConfirm !== undefined) {
+        setDraft('')
+        toast('上一条团队草案还在等你确认，先在确认卡里处理它', { kind: 'info' })
+        return
+      }
+      // 2026-11-26 重复创建改判：以「上次建成的团队是否还在库里」为准。
+      // 已删除 → 正常重跑；仍存在 → 弹确认卡，由真人决定继续还是取消。
+      const priorTeamName = createdTeamNameForText(dm.turns, business)
+      if (priorTeamName !== null) {
+        try {
+          const teams = await rpc.teamList()
+          if (teams.some((t) => t.name === priorTeamName)) {
+            setDraft('')
+            setDuplicateTeam({ name: priorTeamName, userText: business })
+            return
+          }
+        } catch (err) {
+          // 查询失败不卡住创建：后端 teamProvision 还有同名加后缀兜底，顶多多建一个。
+          logCatch(log(), {
+            file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx',
+            fn: 'sendMessage.duplicateCheck',
+          }, err)
+        }
+      }
       setDraft('')
       await dm.startJob({ jobKind: 'team-draft', userText: business })
       return
@@ -1002,6 +1072,40 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               onSelectionChange={setMultiSelect}
             />
           </Suspense>
+        </div>
+      )}
+      {duplicateTeam !== null && (
+        <div style={duplicateCardStyle} data-testid="team-duplicate-confirm">
+          <div style={{ fontWeight: 500, marginBottom: 6 }}>这个团队还在</div>
+          <div style={{ opacity: .75, marginBottom: 10, wordBreak: 'break-all' }}>
+            之前按这段业务创建的「{duplicateTeam.name}」目前还没有删除。要再创建一份吗？
+          </div>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              style={duplicateButtonStyle}
+              onClick={() => {
+                const original = duplicateTeam.userText
+                setDuplicateTeam(null)
+                setDraft(original)
+                toast('已取消创建，原话已放回输入框', { kind: 'info' })
+              }}
+            >
+              取消创建
+            </button>
+            <button
+              type="button"
+              style={{ ...duplicateButtonStyle, borderColor: 'rgba(128,128,128,.7)' }}
+              onClick={() => {
+                const original = duplicateTeam.userText
+                setDuplicateTeam(null)
+                setDraft('')
+                void dm.startJob({ jobKind: 'team-draft', userText: original })
+              }}
+            >
+              继续创建
+            </button>
+          </div>
         </div>
       )}
       {teamDraft !== null && (

@@ -53,6 +53,11 @@
 import { getDefaultLogger, getSandboxMode, getSessionChatMode, getSessionFormRef, getSessionSkillRefs, addSessionSkillRef, isBusinessTableTool, loadPermissionMatrix, decideToolCall, type SandboxMode, CHAT_MODE_DENY_REASON } from '@dasep-ai/common'
 // 方案 B：员工协作工具名集不再静态 import 模块后端，改由模块 apply() 注册到 ctx
 // （ctx.dasepEmployeeCollabToolIds），host 从 ctx 取、undefined 降级（详见本文件后段）。
+// 2026-11-26 兜底真源：契约文件零 import，跨包直读（同 dasep-component toolNotFound.ts 先例）。
+// ctx 是 Proxy，读未 inject 的属性直接 throw —— 员工模块挂属性的 ctx 与本插件 apply 的 scoped ctx
+// 不是同一个，读不到时若降级成空集，light 档会把 task_assign/team_task_status 等派活工具全摘，
+// 管家提示词要求「先看板再派活」却无工具可用 → 空转 300s 超时。这里用静态全集兜底。
+import { EMPLOYEE_COLLAB_TOOL_ALL } from '../../dasep-modules/dasep-employee/backend/src/collab-contract.ts'
 import {
   agentOfAssembleContext,
   NO_FORM_REF_DENY_REASON,
@@ -79,6 +84,22 @@ const log = () => getDefaultLogger('dasep-auto-tool-profile')
  * 客户端不装员工模块 → 这两个属性始终 undefined → 降级（协作豁免空集 + 员工判定 false）。
  */
 let dasepEmployeeHostCtx: unknown = undefined
+/**
+ * 协作工具静态兜底集（2026-11-26）：契约零 import 真源，恒非空。
+ * ctx 读不到（Proxy 未 inject / 员工模块晚到 / 不同 ctx）时用这份，保证 light 档永不摘派活工具。
+ *
+ * ⚠️ 这里「不摘」≠「自动给」：本文件是**任务档轴**（light/strong），只决定 light 档别把协作工具
+ * 当非核心工具裁掉。真正的可见性是**能力轴** employee-assembly.ts 的 `employeeDenyTools` 按员工
+ * capabilityAllowlist 决定 —— 设置页没勾的工具，档位轴豁免了也会在能力轴被摘掉（2026-11-26 起
+ * 取消装配层无条件豁免）。两层职责不同，不要因为「没选不该自动加」就删这里的档位轴豁免。
+ */
+const COLLAB_FALLBACK_KEEP: ReadonlySet<string> = new Set(EMPLOYEE_COLLAB_TOOL_ALL)
+
+/**
+ * 安全读 ctx 上的员工桥属性（2026-11-26）：ctx 是 Proxy，未 inject 的属性**读即 throw**，
+ * `c?.x ?? []` 挡不住 throw（可选链只防 undefined，不防抛）。任一属性读取失败都退回静态兜底，
+ * 绝不让「host 与模块 ctx 不一致」变成「协作工具被摘光」。
+ */
 function employeeExt(): {
   collabToolIds: readonly string[]
   sessionResolver?: (sid: string) => Promise<boolean>
@@ -92,11 +113,20 @@ function employeeExt(): {
         dasepEmployeeAllowToolsResolver?: (sid: string) => Promise<readonly string[]>
       }
     | undefined
-  return {
-    collabToolIds: c?.dasepEmployeeCollabToolIds ?? [],
-    sessionResolver: c?.dasepEmployeeSessionResolver,
-    allowToolResolver: c?.dasepEmployeeAllowToolsResolver,
+  let collabToolIds: readonly string[] = COLLAB_FALLBACK_KEEP as readonly string[]
+  let sessionResolver: ((sid: string) => Promise<boolean>) | undefined
+  let allowToolResolver: ((sid: string) => Promise<readonly string[]>) | undefined
+  if (c !== undefined && c !== null) {
+    try {
+      const ids = c.dasepEmployeeCollabToolIds
+      if (Array.isArray(ids) && ids.length > 0) collabToolIds = ids
+    } catch {
+      /* Proxy 未 inject → 保留静态兜底 */
+    }
+    try { sessionResolver = c.dasepEmployeeSessionResolver } catch { /* ignore */ }
+    try { allowToolResolver = c.dasepEmployeeAllowToolsResolver } catch { /* ignore */ }
   }
+  return { collabToolIds, sessionResolver, allowToolResolver }
 }
 
 // 哨兵 / banner 文案 / 阈值：host 与前端唯一真源在 src/lib/toolNotFound.ts。
@@ -319,7 +349,9 @@ export function filterAssemblyTools(
   extraKeep: ReadonlySet<string> = new Set(),
 ): unknown[] {
   const names = tools.map(toolNameOf).filter((n): n is string => n !== undefined)
-  const hidden = new Set(toolsToHide(names, profileId, extraKeep))
+  // 协作工具恒豁免（2026-11-26）：档位轴只裁任务复杂度，不裁员工协作必需面；
+  // 谁能用由 employee-assembly（按 kind）+ execute（按 sessionId 身份）两层把关。
+  const hidden = new Set(toolsToHide(names, profileId, new Set([...extraKeep, ...COLLAB_FALLBACK_KEEP])))
   hidden.delete(RUN_CODE_NAME)
   if (hidden.size === 0) return [...tools]
   return tools.filter((t) => {
@@ -393,6 +425,22 @@ export function skillToolNames(skillIds: readonly string[]): ReadonlySet<string>
   for (const id of skillIds) {
     for (const name of pack.map.get(id) ?? []) out.add(name)
   }
+  return out
+}
+
+/**
+ * 技能包里**所有**技能声明的工具并集（与具体员工绑了哪些技能无关）。
+ *
+ * 2026-11-26 用户口径：这些工具由「技能」提供，**不得写进员工能力白名单**
+ * （不落库、不进工具下拉）；员工绑了技能时由装配层动态并入即可。
+ * 后端用它做写入剔除：`registerSkillOwnedTools`（见 host/dasep-employee-assembly.ts
+ * 写入 ctx，employee 模块 index.ts 读取）。pack 读不到 → 空集（= 不剔除，历史行为）。
+ */
+export function allSkillOwnedTools(): ReadonlySet<string> {
+  const out = new Set<string>()
+  const pack = skillPack()
+  if (pack === undefined) return out
+  for (const tools of pack.map.values()) for (const name of tools) out.add(name)
   return out
 }
 
@@ -485,13 +533,16 @@ async function isActiveEmployeeSession(sessionId: string): Promise<boolean> {
  * 员工白名单是第三条：**员工能用的工具只由员工配置决定**（三轴里「权限档轴」不该越权覆盖它）。
  */
 function employeeKeepForSync(sessionId: string): ReadonlySet<string> {
+  // 2026-11-26：协作工具在**任务档轴**无条件不摘（不依赖员工会话判定命中，resolver 可能 Proxy throw）。
+  // ⚠️ 这不是「自动把工具给员工」：能力轴（employee-assembly 的 employeeDenyTools）已按员工
+  // capabilityAllowlist 决定可见性 —— 没勾的工具，档位轴豁免了也会被能力轴摘掉。档位轴多豁免
+  // 只保证「勾了的工具不被 light 档误裁」，不越权（execute 层还有 kind='lead' 身份校验）。
+  const out = new Set<string>(employeeExt().collabToolIds)
   const cached = employeeSessionCache.get(sessionId)
   // 与 isActiveEmployeeSession 同一条新鲜度口径（否定答案只活 500ms）：否则 pre-step
   // 预热拿到「是」之后，这里仍可能读到刚才那个「否」的旧条目，豁免继续为空。
   const hit = cacheFresh(cached, Date.now()) && cached !== undefined && cached.v
-  if (!hit) return NO_EXTRA_KEEP
-  const out = new Set<string>(employeeExt().collabToolIds)
-  for (const n of cached.allow) out.add(n)
+  if (hit) for (const n of cached.allow) out.add(n)
   return out
 }
 
@@ -752,7 +803,10 @@ function assertWireConsistency(
  */
 export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void {
   const c = ctx as MinimalCtx
-  dasepEmployeeHostCtx = ctx // 缓存 ctx 引用（方案 B）：模块 apply 后注册的 dasepEmployee* 立即可见
+  // 2026-11-26：员工模块把 dasepEmployee* 桥挂在**插件层 ctx**（模块 apply 的 ctx），
+  // 而这里原先缓存 tools 服务的 scoped ctx —— 两者不同，读桥属性必 throw。
+  // 优先插件层 ctx；没有则退回 scoped（老路径兼容）。配合 employeeExt 的静态兜底双保险。
+  dasepEmployeeHostCtx = pluginCtx ?? ctx
   if (typeof c.on !== 'function') {
     log().warn('ctx 不支持事件订阅，auto 工具档不可用（退化成 DSH 默认全工具）', {
       where: 'dasep-auto-tool-profile/install',
@@ -813,7 +867,8 @@ export function installAutoToolProfile(ctx: unknown, pluginCtx?: unknown): void 
     const tools = c.tools
     if (tools === undefined || typeof tools.schemas !== 'function') return []
     const names = tools.schemas(agent).map((s) => s.name)
-    const hidden = toolsToHide(names, profileId, extraKeep)
+    // 协作工具恒豁免（见 COLLAB_FALLBACK_KEEP）；身份把关在 assembly / execute 两层。
+    const hidden = toolsToHide(names, profileId, new Set([...extraKeep, ...COLLAB_FALLBACK_KEEP]))
     const pack = skillPack()
     if (pack === undefined) return hidden
     return hidden.filter((n) => !pack.all.has(n))

@@ -17,6 +17,10 @@
 6. `capabilities` 与 `skills` 只能从本次给你的 `## 当前可用能力清单`、`## 当前可用技能清单`
    两段里挑；这两段是服务端按当前机器真源现读注入的，每次可能不同。清单外的名字一律不要写。
    不确定就少写或留空数组，服务端还会再过滤一次并补默认能力。
+   注意：汇报进度（`task_report`）、交付（`task_complete`）、求助（`task_ask`）、查我名下任务
+   （`task_list_mine`）、给同事发消息（`teammate_message`）、转派协办（`task_delegate`）、
+   群聊发言（`team_chat_say`）与读群消息（`team_chat_read`）这 8 项协作能力由服务端
+   **自动加入每个新员工的白名单**（与员工创建向导默认勾选同源），不要写进 `capabilities`。
 7. `sandboxMode`：需要产出文件/物料的岗位给 `workspace-write`，纯检索/问答/审核类给 `read-only`。
    永远不要用 `danger-full-access`。
 8. `tags` 是 2–4 个用于选人匹配的语义标签，取自用户描述里的业务词。

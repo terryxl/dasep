@@ -46,6 +46,13 @@ export interface TaskUsage {
    * UI 据此显示「—」，避免把未知说成零消耗。
    */
   available: boolean
+  /**
+   * 输入/输出分项是否可信（2026-11-26）：
+   * 老账本只记了会话 total，分项根本不存在 → false，此时 `input`/`output` 恒为 0，
+   * UI 必须显示「—」而不是 0（用户就是被这个 0 误导成「没消耗 token」）。
+   * 账本升级后新记账的会话会置 true。
+   */
+  inputAvailable: boolean
 }
 
 /** 账本单条 session 的累计。 */
@@ -53,6 +60,8 @@ interface SessionUsage {
   input: number
   output: number
   total: number
+  /** 这条会话的 input/output 是不是真数（老账本裸 total → false）。 */
+  inputKnown: boolean
 }
 
 /**
@@ -86,9 +95,12 @@ interface LedgerFile {
  * 读账本 → `sessionId → 累计用量`。文件缺失 / 结构不符 / 读失败**一律返回空 Map**
  * （fail-open：审计页少一列数字，不该让整个页面报错）。
  *
- * 分项口径：账本 `days[*].bySession` 只存会话的 total；`days[*].input/output` 是**日级**合计。
- * 只有当某日恰好只有一条会话时，日级分项才能无损归给它 —— 那种情况才累加 input/output，
- * 其余只累计 total（UI 展示以求和 total 为准，不展示不可靠的分项）。
+ * 分项口径（2026-11-26 修正）：账本新版本把 `bySession[sessionId]` 记成
+ * `{ total, input, output }`，直接可用；老账本那里是裸 total 数字，分项确实拿不到 ——
+ * 这时仍退回旧启发式（**只有当某日恰好只有一条会话**时，日级 input/output 才能无损归给它）。
+ *
+ * 此前一律用启发式，导致「日里有 2 条以上会话」的日子所有会话的输入/输出都显示 0，
+ * 而合计却有值 —— 用户实报的「审计里输入输出 token 都是 0」就是这个，不是没用量。
  */
 export async function readSessionUsage(): Promise<Map<string, SessionUsage>> {
   const ledger = new Map<string, SessionUsage>()
@@ -112,16 +124,38 @@ export async function readSessionUsage(): Promise<Map<string, SessionUsage>> {
         const d = day as { input?: unknown; output?: unknown; bySession?: unknown }
         const bySession = d.bySession
         if (bySession === null || typeof bySession !== 'object') continue
+        /** 每条会话：要么是裸 total（老账本），要么是 {total,input,output}（新账本）。 */
+        const cell = (v: unknown): { total: number; input: number | null; output: number | null } | null => {
+          if (typeof v === 'number' && Number.isFinite(v)) return { total: v, input: null, output: null }
+          if (v !== null && typeof v === 'object') {
+            const o = v as { total?: unknown; input?: unknown; output?: unknown }
+            if (typeof o.total !== 'number' || !Number.isFinite(o.total)) return null
+            return {
+              total: o.total,
+              input: typeof o.input === 'number' && Number.isFinite(o.input) ? o.input : null,
+              output: typeof o.output === 'number' && Number.isFinite(o.output) ? o.output : null,
+            }
+          }
+          return null
+        }
         const entries = Object.entries(bySession as Record<string, unknown>)
-          .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
+          .map((e) => [e[0], cell(e[1])] as const)
+          .filter((e): e is readonly [string, { total: number; input: number | null; output: number | null }] => e[1] !== null)
         if (entries.length === 0) continue
-        const single = entries.length === 1 ? entries[0] : undefined
-        for (const [sessionId, total] of entries) {
-          const acc = ledger.get(sessionId) ?? { input: 0, output: 0, total: 0 }
-          acc.total += total
-          if (single !== undefined) {
+        // 老账本补丁：只有一条会话的日子，日级分项才能无损归给它。
+        const single = entries.length === 1 ? entries[0][0] : undefined
+        for (const [sessionId, v] of entries) {
+          const acc = ledger.get(sessionId) ?? { input: 0, output: 0, total: 0, inputKnown: false }
+          acc.total += v.total
+          if (v.input !== null) {
+            acc.input += v.input
+            acc.inputKnown = true
+          }
+          if (v.output !== null) acc.output += v.output
+          if (sessionId === single && v.input === null) {
             if (typeof d.input === 'number' && Number.isFinite(d.input)) acc.input += d.input
             if (typeof d.output === 'number' && Number.isFinite(d.output)) acc.output += d.output
+            acc.inputKnown = true
           }
           ledger.set(sessionId, acc)
         }
@@ -151,7 +185,7 @@ export function aggregateTaskUsage(
   const out: Record<string, TaskUsage> = {}
   for (const b of bindings) {
     if (allow !== null && !allow.has(b.taskId)) continue
-    const acc = out[b.taskId] ?? { input: 0, output: 0, total: 0, sessions: [], available: false }
+    const acc = out[b.taskId] ?? { input: 0, output: 0, total: 0, sessions: [], available: false, inputAvailable: false }
     // 会话清单保留全部（查看页要知道有哪些会话），用量只累加账本里有的。
     acc.sessions.push(b.sessionId)
     const usage = ledger.get(b.sessionId)
@@ -160,6 +194,8 @@ export function aggregateTaskUsage(
       acc.output += usage.output
       acc.total += usage.total
       acc.available = true
+      // 只要有一条会话的分项是真数，就把「输入/输出」当可信；全是老账本裸 total 就仍是不可信。
+      if (usage.inputKnown) acc.inputAvailable = true
     }
     out[b.taskId] = acc
   }

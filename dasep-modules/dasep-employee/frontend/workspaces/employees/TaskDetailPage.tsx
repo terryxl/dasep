@@ -14,7 +14,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import { groupTasks } from './TaskBoard'
 import { TASK_PHASE_LABEL, taskPhase } from './task-status'
-import type { EmployeeApprovalWire, TeamTaskWire, TaskTimelineResultWire } from './services/employee.rpc'
+import type { EmployeeApprovalWire, TeamTaskWire, TaskTimelineResultWire, TaskAttemptWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
 
@@ -89,6 +89,8 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   const [employees, setEmployees] = useState<EmployeeDetail[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [lanes, setLanes] = useState<TaskTimelineResultWire[] | null>(null)
+  /** 执行历史（2026-11-26）：认领后每一次执行的留痕（第几次/谁/会话/起止/结果/失败原因）。 */
+  const [attempts, setAttempts] = useState<TaskAttemptWire[]>([])
   const [asks, setAsks] = useState<EmployeeApprovalWire[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -159,6 +161,17 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
     }
   }, [rpc, taskId, subTasks, teams, task])
 
+  const loadAttempts = useCallback(async () => {
+    try {
+      // 子任务各自的执行历史也要看（父任务=汇总容器时，真正跑的是子任务）。
+      const ids = [taskId, ...subTasks.map((t) => t.id)]
+      const all = await Promise.all(ids.map((id) => rpc.taskAttempts(id).catch(() => [] as TaskAttemptWire[])))
+      setAttempts(all.flat().sort((a, b) => a.startedAt - b.startedAt))
+    } catch {
+      /* 执行历史是增强信息：拉不到就不显示，不影响任务详情其余内容 */
+    }
+  }, [rpc, taskId, subTasks])
+
   useEffect(() => {
     void loadTaskBundle()
   }, [loadTaskBundle])
@@ -166,11 +179,12 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
     if (task === null) return
     void loadLanes()
     void loadAsks()
+    void loadAttempts()
     const timer = setInterval(() => {
       void loadAsks()
     }, 5000)
     return () => clearInterval(timer)
-  }, [task, loadLanes, loadAsks])
+  }, [task, loadLanes, loadAsks, loadAttempts])
 
   const team = teams.find((t) => t.id === task?.teamId)
   const employeeName = (id: string): string => employees.find((e) => e.id === id)?.name ?? id
@@ -483,6 +497,44 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                 <span className={styles.detailKey}>子任务</span>
                 <span>{subTasks.length === 0 ? '无' : `${subTasks.length} 个（串行推进）`}</span>
               </div>
+              {/* ── 执行历史（2026-11-26）：认领后的每一次执行都留痕 ──
+                  回答「这个任务到底跑过几次、每次谁跑的、为什么没成」——以前失败只有群聊
+                  里一条「回复失败」，任务本身只剩 last_error 一个字段（会被下一次盖掉）。 */}
+              <div className={styles.detailTitleRow}>
+                <span className={styles.detailTitle}>执行历史</span>
+                <span className={styles.detailKey}>
+                  {attempts.length === 0 ? '暂无执行记录' : `共 ${attempts.length} 次${subTasks.length > 0 ? '（含子任务）' : ''}`}
+                </span>
+              </div>
+              {attempts.length > 0 && (
+                <div className={styles.detailGrid}>
+                  {attempts.flatMap((a) => {
+                    const kind =
+                      a.outcome === null
+                        ? '执行中'
+                        : a.outcome === 'ok'
+                          ? '完成'
+                          : a.outcome === 'stopped'
+                            ? '已叫停'
+                            : a.outcome === 'truncated'
+                              ? '输出被截断'
+                              : '失败'
+                    const src = a.source === 'retry' ? '自动重试' : a.source === 'redispatch' ? '重派' : '认领开工'
+                    const dur =
+                      a.endedAt === null
+                        ? '进行中'
+                        : `${Math.max(1, Math.round((a.endedAt - a.startedAt) / 60_000))} 分钟`
+                    return [
+                      <span key={`k-${a.attemptNo}-${a.startedAt}`} className={styles.detailKey}>第 {a.attemptNo} 次</span>,
+                      <span key={`v-${a.attemptNo}-${a.startedAt}`}>
+                        {src} · {a.employeeName ?? a.employeeId ?? '—'} · {fmtDateTime(a.startedAt)} →{' '}
+                        {a.endedAt === null ? '—' : fmtDateTime(a.endedAt)}（{dur}）· {kind}
+                        {a.error !== null && a.error.trim() !== '' ? `：${a.error}` : ''}
+                      </span>,
+                    ]
+                  })}
+                </div>
+              )}
               {notice !== null && <div className={styles.chatHint}>{notice}</div>}
               {error !== null && <div className={styles.chatError}>{error}</div>}
 

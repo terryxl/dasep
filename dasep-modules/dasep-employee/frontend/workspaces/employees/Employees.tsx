@@ -887,7 +887,11 @@ export default function Employees() {
       {/* S23 群聊构建器：员工创建/编辑向导（右侧独立页；保存后 reload，试聊则立即开单聊） */}
       {page === 'newEmployee' && (
         <Suspense fallback={null}>
+          {/* 2026-11-26 修复：编辑页点「添加员工」时 page 仍是 newEmployee，组件不卸载，
+              EmployeeWizard 内部 useState(editEmp) 不会重置 → 停留旧员工。用 key 强制按目标重建：
+              新建=固定 'new'，编辑=员工 id（编辑后保存 setWizardEdit(emp) id 不变，不重建，符合预期）。 */}
           <EmployeeWizard
+            key={wizardEdit?.id ?? '__new_employee__'}
             editEmp={wizardEdit}
             rpc={rpc}
             employees={employees ?? []}

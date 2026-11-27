@@ -14,6 +14,8 @@ import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 // 系统回执零 UUID（与 employee-rpc 同一份取值）：chatStore 对 employee 通道强制
 // UUID + 在职员工，伪身份 'system' 两关都过不了，系统播报必须走 human 通道。
 import { SYSTEM_USER_ID } from './employee-identity.ts'
+// 汇总容器收口（2026-11-26）：子任务全部终态时，父容器自动完成。
+import { isContainerTask } from './domain/task-container.ts'
 
 /** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
 const log = () => getDefaultLogger('dasep-employee.task')
@@ -23,7 +25,8 @@ const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/employee-task-se
 export interface TaskSettleDeps {
     taskBoard: Pick<
         ITaskBoardStore,
-        'listByTeam' | 'get' | 'claim' | 'approveDispatch' | 'rejectDispatch' | 'cancel'
+        // 'complete' 为汇总容器收口用（2026-11-26）：子任务全部终态 → 父容器自动完成。
+        'listByTeam' | 'get' | 'claim' | 'approveDispatch' | 'rejectDispatch' | 'cancel' | 'complete'
     >
     chat: Pick<IChatMessageStore, 'send'>
     teams: Pick<ITeamStore, 'get'>
@@ -266,6 +269,8 @@ export async function unblockDependents(
                 fields: { completedTaskId: completed.id, ...stats },
             })
         }
+        // 汇总容器收口（2026-11-26）：这条任务挂在父容器下时，看看兄弟是不是都到终态了。
+        await settleContainerIfDone(deps, completed, all)
     } catch (err) {
         // 列表失败不阻断收尾（最佳努力）。
         log().warn('后继任务列表失败（不阻断收尾）', {
@@ -275,8 +280,49 @@ export async function unblockDependents(
     }
 }
 
-/** 任务是否「待验收」（`status` 仍是 in_progress，靠 reviewState 区分）。 */
-export function isAwaitingReview(task: Pick<TeamTask, 'reviewState'>): boolean {
+/**
+ * 汇总容器收口（2026-11-26 用户口径：「一句话派 5 件事」在任务板里是一个任务 + 5 个子任务）。
+ *
+ * 容器本身不会被谁去 `task_complete`（它不开工、没有负责人去交付），所以「什么时候算完」
+ * 必须由代码判定：**挂在自己名下的子任务全部到终态**（completed / cancelled / dead_letter）。
+ *
+ * 三个克制的点：
+ * ① 只认 `checkpoint.stage='container'` 的父任务 —— `parentTaskId` 在旧语义里还表示
+ *    「协办子任务指向原任务」，那种父任务是真正在跑的活，绝不能替它收口；
+ * ② 父任务已不在 in_progress 就跳过（并发下两条子任务同时收尾，各自都会判「都完成了」，
+ *    靠这条幂等，而不是靠事务）；
+ * ③ 一条子任务都没挂上就跳过 —— 空容器是脏数据，交给人工处理，不在这里猜。
+ */
+async function settleContainerIfDone(deps: TaskSettleDeps, completed: TeamTask, all: TeamTask[]): Promise<void> {
+    const parentId = completed.parentTaskId
+    if (parentId === null) return
+    try {
+        const parent = all.find((t) => t.id === parentId) ?? (await deps.taskBoard.get(parentId))
+        if (parent === undefined || !isContainerTask(parent)) return
+        if (parent.status !== 'in_progress') return
+        const siblings = all.filter((t) => t.parentTaskId === parentId)
+        if (siblings.length === 0) return
+        const open = siblings.filter((t) => {
+            // 刚结算的这条：listByTeam 的快照可能还是它完成前的状态，直接按已完成算。
+            if (t.id === completed.id) return false
+            return !(t.status === 'completed' || t.status === 'cancelled' || t.status === 'dead_letter' || t.cancelledAt !== null)
+        })
+        if (open.length > 0) return
+        await deps.taskBoard.complete(parent.id, parent.revision)
+        log().info('汇总容器已收口（全部子任务到终态）', {
+            where: `${WHERE.file}#settleContainerIfDone()`,
+            fields: { parentTaskId: parent.id, parentTitle: parent.title, children: siblings.length },
+        })
+    } catch (err) {
+        // 收口失败不阻断子任务的收尾（父任务会留在进行中，任务板上一眼能看出来）。
+        log().warn('汇总容器收口失败（父任务留在进行中，不阻断子任务收尾）', {
+            where: `${WHERE.file}#settleContainerIfDone()`,
+            fields: { parentTaskId: parentId, completedTaskId: completed.id, error: String(err) },
+        })
+    }
+}
+
+/** 任务是否「待验收」（`status` 仍是 in_progress，靠 reviewState 区分）。 */export function isAwaitingReview(task: Pick<TeamTask, 'reviewState'>): boolean {
     return task.reviewState === 'submitted'
 }
 

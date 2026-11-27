@@ -21,11 +21,14 @@ import {
   type TeamProvisionResult,
 } from '../domain/team-provision/contract.ts'
 import { normalizeTeamPrompt } from '../domain/team-prompt.ts'
+import { withDefaultEmployeeCapabilities, stripSkillOwnedTools } from '../domain/capabilities.ts'
 import { assignEmployeeAvatars } from '../domain/employee-avatar.ts'
 import { defaultTeamWorkspace, ensureDir } from '../workspace-defaults.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-provision')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/team-provision-store.ts', fn: 'provisionTeam' }
+/** 空技能工具集（未注入 resolver 时的缺省：不剔除）。 */
+const EMPTY_TOOLS: ReadonlySet<string> = new Set<string>()
 
 /** 当前库里已安装且启用的技能名；表不存在 / 查询失败按空集处理（技能全被过滤，不阻断建团队）。 */
 async function installedSkillNames(db: IAppDb): Promise<Set<string>> {
@@ -83,7 +86,15 @@ export interface ProvisionTeamDeps {
 }
 
 /** 建团队 + 建员工 + 绑定技能/能力 + 拉进群，单个事务。 */
-export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamProvisionResult> {
+export async function provisionTeam(
+  db: IAppDb,
+  draft: TeamDraft,
+  /**
+   * 技能工具并集（2026-11-26 用户口径）：技能声明的工具**不写进能力白名单**，
+   * 装配时按员工已选技能动态并入即可。缺省（未装配壳侧技能包）→ 不剔除，历史行为。
+   */
+  skillOwnedTools?: () => ReadonlySet<string>,
+): Promise<TeamProvisionResult> {
   const started = Date.now()
   const where = `${WHERE.file}#provisionTeam`
   /** 事务前后、成功失败都带这份现场，配合 errorContext 的 stack 可直接定位。 */
@@ -140,7 +151,16 @@ export async function provisionTeam(db: IAppDb, draft: TeamDraft): Promise<TeamP
     id: randomUUID(),
     name: uniqueName(e.name, taken),
     skills: e.skills.filter((s) => skills.has(s)),
-    capabilities: [...e.capabilities],
+    // 落库兜底：即使调用方绕过 preview 直接 commit，也保证完整默认集（基础工具 + 协作面）在册，
+    // 与向导默认勾选用同一份真源 —— 少一项基础工具都会让新建员工读写文件失能。
+    //
+    // 2026-11-26 用户口径：技能声明的工具**不落库** —— 模型从矩阵挑工具时会把 office 组
+    //（word_*/pdf_*/ppt_slides/…）一起挑进来，而它们的唯一真源是员工选的技能（装配时动态并入）。
+    // 存进白名单会让「取消技能 → 工具仍在」，所以这里统一剔除。
+    capabilities: stripSkillOwnedTools(
+      withDefaultEmployeeCapabilities(e.capabilities),
+      skillOwnedTools === undefined ? EMPTY_TOOLS : skillOwnedTools(),
+    ),
   }))
 
   /** 被「未安装 / 已禁用」过滤掉的技能引用数：技能配了却没绑时靠这条定位。 */

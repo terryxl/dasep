@@ -4,10 +4,12 @@
  * ## 目录结构（统一在 `~/.dasep/workspaces/` 下，与 DSH profile/storage 同根）
  * ```
  * ~/.dasep/workspaces/
- *   team-<团队名slug>/            ← 团队根（dasep_team.workspace_path 的默认值）
+ *   team-<团队名slug>/            ← 团队根 = **群工作区**（dasep_team.workspace_path 的默认值）
  *     tasks/<taskId8>-<标题slug>/ ← 任务会话 cwd（**每任务一个目录**：产物天然隔离，
  *                                   产物页直接扫这里，无需 mtime 过滤）
- *     shared/                     ← 团队群聊（chatKind='team'）会话 cwd（协作共享区）
+ *     shared/                     ← 协作共享区（可选子目录）。2026-11-26 起群聊会话 cwd
+ *                                   直接用**团队根**，不再只挂 shared：否则模型往团队根
+ *                                   写文件会被沙箱判成「工作区之外」，白弹一次授权。
  *   employee-<员工UUID>/          ← 数字员工单聊 cwd（**用 UUID 不用中文名**，用户口径
  *                                   2026-10-30：目录名保持 ASCII 稳定，改名不挪目录）
  * ```

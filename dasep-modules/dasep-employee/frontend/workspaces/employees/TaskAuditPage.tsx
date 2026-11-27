@@ -159,15 +159,18 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
     let input = 0
     let output = 0
     let available = false
+    /** 输入/输出分项是否可信（老账本只记 total，分项是 0 而不是「真的 0」）。 */
+    let inputAvailable = false
     for (const t of laneTasks) {
       const u = usage[t.id]
       if (u?.available !== true) continue
       total += u.total
       input += u.input
       output += u.output
+      if (u.inputAvailable === true) inputAvailable = true
       available = true
     }
-    return { total, input, output, available }
+    return { total, input, output, available, inputAvailable }
   }, [laneTasks, usage])
 
   /** 审批历史（所有 lane 的 approval/respond 事件，时间倒序）。 */
@@ -321,11 +324,11 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                       {isMain ? t.title : `↳ ${t.title}`}
                     </span>
                     <span className={styles.auditTokenMeta}>{u === undefined ? (usageLoaded ? '0' : '…') : u.sessions.length}</span>
-                    <span className={styles.auditTokenNum} title={u?.available === true ? `${u.input.toLocaleString()} tok` : undefined}>
-                      {u?.available === true ? fmtTok(u.input) : '—'}
+                    <span className={styles.auditTokenNum} title={u?.inputAvailable === true ? `${u.input.toLocaleString()} tok` : '老账本按会话只记了合计，输入分项缺失'}>
+                      {u?.inputAvailable === true ? fmtTok(u.input) : '—'}
                     </span>
-                    <span className={styles.auditTokenNum} title={u?.available === true ? `${u.output.toLocaleString()} tok` : undefined}>
-                      {u?.available === true ? fmtTok(u.output) : '—'}
+                    <span className={styles.auditTokenNum} title={u?.inputAvailable === true ? `${u.output.toLocaleString()} tok` : '老账本按会话只记了合计，输出分项缺失'}>
+                      {u?.inputAvailable === true ? fmtTok(u.output) : '—'}
                     </span>
                     <span className={styles.auditTokenNum} title={u?.available === true ? `${u.total.toLocaleString()} tok` : undefined}>
                       {u?.available === true ? fmtTok(u.total) : '—'}
@@ -338,11 +341,11 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                 <span className={styles.auditTokenMeta}>
                   {laneTasks.reduce((n, t) => n + (usage[t.id]?.sessions.length ?? 0), 0)}
                 </span>
-                <span className={styles.auditTokenNum} title={totals.available ? `${totals.input.toLocaleString()} tok` : undefined}>
-                  {totals.available ? fmtTok(totals.input) : '—'}
+                <span className={styles.auditTokenNum} title={totals.inputAvailable ? `${totals.input.toLocaleString()} tok` : '老账本按会话只记了合计，输入分项缺失'}>
+                  {totals.inputAvailable ? fmtTok(totals.input) : '—'}
                 </span>
-                <span className={styles.auditTokenNum} title={totals.available ? `${totals.output.toLocaleString()} tok` : undefined}>
-                  {totals.available ? fmtTok(totals.output) : '—'}
+                <span className={styles.auditTokenNum} title={totals.inputAvailable ? `${totals.output.toLocaleString()} tok` : '老账本按会话只记了合计，输出分项缺失'}>
+                  {totals.inputAvailable ? fmtTok(totals.output) : '—'}
                 </span>
                 <span className={styles.auditTokenNum} title={totals.available ? `${totals.total.toLocaleString()} tok` : undefined}>
                   {totals.available ? fmtTok(totals.total) : '—'}

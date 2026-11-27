@@ -68,6 +68,26 @@ export interface EmployeeRunningTurnRegistry {
 /** 运行中判定的存活时长：超过即视为空闲（queue 投喂语义保证即使误判也不丢消息）。 */
 export const RUNNING_TURN_TTL_MS = 10 * 60 * 1000
 
+/**
+ * 进程内唯一登记表（globalThis + Symbol.for 共享）。
+ *
+ * 为什么不是「谁创建谁持有」：登记在 index.ts（RPC 侧）创建、投喂（mailbox）侧写入，
+ * 而**清账**发生在另一个插件实例（employee-assembly 的 session/event 终态监听）。
+ * 装配走源码、RPC 走产物 → 模块级单例会分裂成两份，一边清、一边还在查，等于没清。
+ * 与 `registerDistillLlm` 同一套跨实例做法。
+ */
+const SINGLETON_KEY = Symbol.for('dasep-employee.runningTurns')
+
+/** 取进程内的运行中轮次登记表（首次调用即创建）。 */
+export function getEmployeeRunningTurns(): EmployeeRunningTurnRegistry {
+    const g = globalThis as Record<symbol, unknown>
+    const cur = g[SINGLETON_KEY]
+    if (cur !== undefined) return cur as EmployeeRunningTurnRegistry
+    const created = createEmployeeRunningTurnRegistry()
+    g[SINGLETON_KEY] = created
+    return created
+}
+
 export function createEmployeeRunningTurnRegistry(): EmployeeRunningTurnRegistry {
     // 员工 → 最近一次运行中的轮次。一个员工可能同时有主线 + 多条任务会话，
     // 但「正在执行的那个」以最近一次 mailbox 投喂为准（后投的把先投的覆盖掉）。

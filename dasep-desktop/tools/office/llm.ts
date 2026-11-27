@@ -104,8 +104,13 @@ export async function generateText(opts: GenerateOptions): Promise<string> {
   }
   const call = cfg.call
 
-  /** 收一次流，返回正文、finish 原因与思考输出规模（诊断用）。 */
-  const collect = async (tokens: number): Promise<{ text: string; reasonKind?: string; reasoningChars: number }> => {
+  /** 收一次流，返回正文、finish 原因、失败详情与思考输出规模（诊断用）。 */
+  const collect = async (tokens: number): Promise<{
+    text: string
+    reasonKind?: string
+    reasonFailure?: { message?: string; code?: string }
+    reasoningChars: number
+  }> => {
     const stream = call.stream({
       provider,
       model,
@@ -117,16 +122,28 @@ export async function generateText(opts: GenerateOptions): Promise<string> {
     let out = ''
     let reasoningChars = 0
     let reasonKind: string | undefined
+    let reasonFailure: { message?: string; code?: string } | undefined
     for await (const raw of stream) {
-      const chunk = raw as { type?: string; text?: unknown; reason?: { kind?: string } }
+      // 2026-11-26：DSH 的 finish.reason 带 failure { message, code }（见
+      // llm-pi-ai/src/stream.ts）。过去只取 kind，日志里只剩「终止原因：error」，
+      // 真正的 provider 错误（如 context overflow / 空响应 / 参数错误）全被吞掉，
+      // 排障只能靠猜。这里把 failure 一并带出并写进报错。
+      const chunk = raw as {
+        type?: string
+        text?: unknown
+        reason?: { kind?: string; failure?: { message?: string; code?: string } }
+      }
       if (chunk.type === 'text-delta' && typeof chunk.text === 'string') out += chunk.text
       // 2026-11-13：思考增量（reasoning-delta）只计数不拼正文 —— 推理模型（豆包·快速等）
       // 复杂提示词会先思考很久才吐正文，超时被掐时「正文 0 字」无法区分「在思考」和「真挂死」，
       // 把思考字符数带进报错，下次日志一眼定位。
       else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoningChars += chunk.text.length
-      else if (chunk.type === 'finish') reasonKind = chunk.reason?.kind
+      else if (chunk.type === 'finish') {
+        reasonKind = chunk.reason?.kind
+        reasonFailure = chunk.reason?.failure
+      }
     }
-    return { text: out.trim(), reasonKind, reasoningChars }
+    return { text: out.trim(), reasonKind, reasonFailure, reasoningChars }
   }
 
   let result = await collect(maxTokens)
@@ -139,14 +156,18 @@ export async function generateText(opts: GenerateOptions): Promise<string> {
     result = await collect(Math.max(1024, maxTokens * 8))
   }
 
-  const { text, reasonKind, reasoningChars } = result
+  const { text, reasonKind, reasonFailure, reasoningChars } = result
   const truncated = reasonKind === 'max-tokens' && text !== ''
   /** 零正文时的思考诊断后缀：思考有产出 = 模型仍在推理中被超时掐断（调大超时/换快模型）；全 0 = 通道真挂死。 */
   const thinkDiag = reasoningChars > 0
     ? `；思考已输出 ${reasoningChars} 字符、正文 0 字符（模型推理未完成即被中止，可换响应更快的模型）`
     : ''
+  /** DSH 透出的失败详情（code + message），排障的关键现场，绝不能只剩一个 kind。 */
+  const failureDiag = reasonFailure === undefined
+    ? ''
+    : `；失败详情：${reasonFailure.code ?? 'UNKNOWN'} ${reasonFailure.message ?? ''}`
   if (reasonKind !== undefined && reasonKind !== 'stop' && !truncated) {
-    throw new Error(`模型生成失败（终止原因：${reasonKind}${thinkDiag}）`)
+    throw new Error(`模型生成失败（终止原因：${reasonKind}${failureDiag}${thinkDiag}）`)
   }
   if (text === '') throw new Error(`模型没有返回内容${thinkDiag}`)
   return text

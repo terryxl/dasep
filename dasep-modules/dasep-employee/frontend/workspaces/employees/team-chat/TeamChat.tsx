@@ -240,8 +240,12 @@ function leadStageText(run: TeamChatRunningWire, messages: readonly TeamChatMess
         .reverse()
         .find((m) => m.senderKind === 'human' && m.createdAt <= run.startedAt + 1000)
     const itemCount = ((human?.content ?? '').match(/[①②③④⑤⑥⑦⑧⑨⑩]/g) ?? []).length
-    if (elapsed < 3_000) return '已接手…'
     const scope = itemCount > 0 ? ` · 共 ${itemCount} 项` : ''
+    if (elapsed < 3_000) return '已接手…'
+    // 2026-11-26 兜底：后端 running 是 10 分钟 TTL 近似、失败路径不清账，若超时/失败标记
+    // 没能及时落库，状态行不能一直「处理中 4m20s」往下涨 —— 超过 TTL 就定格提示超时。
+    // 真实终态由 pendingRuns 的失败标记抵扣（见该处），这里是最后一道视觉兜底。
+    if (elapsed >= 10 * 60 * 1000) return `已接手${scope} · 处理超时，请重试`
     return `已接手${scope} · 处理中 ${fmtElapsed(elapsed)}`
 }
 
@@ -689,9 +693,16 @@ export function TeamChat(props: TeamChatProps) {
     const senderKey = useMemo(() => `${sender.kind}:${sender.id}`, [sender])
     const isMine = (m: { senderKind: string; senderId: string }) => `${m.senderKind}:${m.senderId}` === senderKey
 
-    /** 「@ 名字」进输入框（头行名字/头像点击；与员工单聊 mention 同款追加）。 */
+    /**
+     * 「@ 名字」进输入框（头行名字/头像点击；与员工单聊 mention 同款追加）。
+     * 2026-11-26：追加后把光标送到输入框末尾并聚焦 —— 点名字的人期待「立刻能接着打字」，
+     * 只写进 value 不聚焦时看起来像没反应（占位行、已落库消息两条路径都走这里）。
+     * token 每次 +1 触发 ChatComposer 的 `caretToEndToken`。
+     */
+    const [caretToEndToken, setCaretToEndToken] = useState(0)
     const mention = (name: string) => {
         chat.setDraft((d) => `${d}${d.length > 0 && !/\s$/.test(d) ? ' ' : ''}@${name} `)
+        setCaretToEndToken((n) => n + 1)
     }
 
     /**
@@ -858,7 +869,17 @@ export function TeamChat(props: TeamChatProps) {
         if (lastHumanAt < 0) return []
         const replied = new Set(
             chat.messages
-                .filter((m) => m.senderKind === 'employee' && m.createdAt >= lastHumanAt)
+                .filter((m) => {
+                    if (m.senderKind !== 'employee' || m.createdAt < lastHumanAt) return false
+                    // 2026-11-26：轮次终态（回复失败 / 中断 / 截断）也算「已收口」——
+                    // 否则后端 running 只有 10 分钟 TTL、失败路径不清账，占位行会一直
+                    // 「处理中 4m20s」往下涨，真人以为还在跑。错误卡片由 AgentStatusRow 展示。
+                    const status = parseAgentStatus(m.content)
+                    // 普通回复 = 收口；状态标记里只有**终态**三种算收口。
+                    // compacted 不算 —— 压缩是轮次中途事件，压缩后这一轮还要继续跑。
+                    if (status === null) return true
+                    return status.kind === 'reply-error' || status.kind === 'reply-stopped' || status.kind === 'reply-truncated'
+                })
                 .map((m) => m.senderId),
         )
         return chat.running.filter((r) => !replied.has(r.employeeId))
@@ -1358,6 +1379,7 @@ export function TeamChat(props: TeamChatProps) {
                                         <span
                                             className={msg.aiName}
                                             title={selMode ? undefined : '点击 @TA'}
+                                            style={selMode ? undefined : { cursor: 'pointer' }}
                                             onClick={() => { if (!selMode) mention(name) }}
                                         >
                                             {nick !== null ? nick.trim() : name}
@@ -1365,9 +1387,15 @@ export function TeamChat(props: TeamChatProps) {
                                     ) : (
                                         <span className={styles.tmPlainName}>{name}</span>
                                     )}
-                                    {/* 名字后「（名字）」：员工设置了昵称（且与名字不同）才渲染 */}
+                                    {/* 名字后「（名字）」：员工设置了昵称（且与名字不同）才渲染。
+                                        2026-11-26：括号里的名字同样可点 @（与主名同一动作）。 */}
                                     {nick !== null && nick.trim() !== '' && nick.trim() !== name && (
-                                        <span className={msg.aiNick}>（{name}）</span>
+                                        <span
+                                            className={msg.aiNick}
+                                            title={selMode ? undefined : '点击 @TA'}
+                                            style={selMode ? undefined : { cursor: 'pointer' }}
+                                            onClick={() => { if (!selMode) mention(name) }}
+                                        >（{name}）</span>
                                     )}
                                     <span className={msg.aiTime}>{timeLabel(m.createdAt)}</span>
                                     {isEmp && !selMode && (
@@ -1520,11 +1548,39 @@ export function TeamChat(props: TeamChatProps) {
                     const avId = mem?.avatar ?? null
                     return (
                         <div key={`pending-${r.employeeId}`} className={msg.pendingRow}>
-                            <span className={msg.aiAvatar}><SenderAvatar avatarId={avId} name={name} /></span>
+                            {/* 占位行的头像 / 名字与已落库消息同一口径（2026-11-26）：
+                                有成员记录才可点 —— 点了把「@名字」追加进输入框。
+                                此前这里只有 hover 的 @ 前缀提示（.aiName::before），
+                                却没绑 onClick，点了没反应。 */}
+                            {mem !== undefined ? (
+                                <span
+                                    className={msg.aiAvatar}
+                                    role="button"
+                                    tabIndex={0}
+                                    title="点击 @TA"
+                                    onClick={() => mention(name)}
+                                    onKeyDown={(e) => e.key === 'Enter' && mention(name)}
+                                >
+                                    <SenderAvatar avatarId={avId} name={name} />
+                                </span>
+                            ) : (
+                                <span className={msg.aiAvatar}><SenderAvatar avatarId={avId} name={name} /></span>
+                            )}
                             <div className={msg.aiMain}>
                                 <div className={msg.aiHead}>
                                     {/* 同一口径：昵称（名字） */}
-                                    <span className={msg.aiName}>{nick != null && nick.trim() !== '' ? nick.trim() : name}</span>
+                                    {mem !== undefined ? (
+                                        <span
+                                            className={msg.aiName}
+                                            title="点击 @TA"
+                                            style={{ cursor: 'pointer' }}
+                                            onClick={() => mention(name)}
+                                        >
+                                            {nick != null && nick.trim() !== '' ? nick.trim() : name}
+                                        </span>
+                                    ) : (
+                                        <span className={msg.aiName}>{nick != null && nick.trim() !== '' ? nick.trim() : name}</span>
+                                    )}
                                     {nick != null && nick.trim() !== '' && nick.trim() !== name && (
                                         <span className={msg.aiNick}>（{name}）</span>
                                     )}
@@ -1606,6 +1662,7 @@ export function TeamChat(props: TeamChatProps) {
             <ChatComposer
                 value={chat.draft}
                 onChange={chat.setDraft}
+                caretToEndToken={caretToEndToken}
                 onSend={(composed) => sendNow(composed)}
                 placeholder="输入消息…（可点右侧回形针添加附件）"
                 sendDisabled={chat.sending || (chat.draft.trim() === '' && attachments.items.length === 0 && foldCount === 0)}

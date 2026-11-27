@@ -18,10 +18,10 @@ import type { ModuleRpcMethods } from '@dasep-ai/core'
 import { readdir, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join as pathJoin, relative as pathRelative, sep } from 'node:path'
-import { projectRoster, planGoalTasks, parseMentions, normalizeCapabilityAllowlist, unknownCapabilities, TEAM_PROMPT_MAX_CHARS, lintTeamPrompt, auditTeamPromptPolicy } from './domain/index.ts'
+import { projectRoster, planGoalTasks, parseMentions, normalizeCapabilityAllowlist, unknownCapabilities, stripSkillOwnedTools, TEAM_PROMPT_MAX_CHARS, lintTeamPrompt, auditTeamPromptPolicy } from './domain/index.ts'
 // 能力白名单「在册」校验真源（与服务端权限矩阵同一份：config/permission-matrix.json，mtime 缓存）
 import { loadPermissionMatrix } from '@dasep-ai/common'
-import { EMPLOYEE_COLLAB_TOOL_SET } from './collab-contract.ts'
+import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
 // 2026-11-09：无 @ 消息的分流决策与即时回执文案也是纯函数（口径可单测）。
 import { resolveL0, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, isAcknowledgement, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent } from './domain/index.ts'
@@ -74,6 +74,9 @@ import { defaultResourceRoot, employeeStateRoot, employeeWorkspacesRoot, invalid
 /** 数字员工 RPC channel（与 plugin.manifest.yml 的 backend.rpc.channel 同源）。 */
 /** 运行时日志（module backend 无 ctx logger；进程默认 logger 落 .dasep）。 */
 const log = () => getDefaultLogger('dasep-employee.rpc')
+
+/** 空技能工具集（`skillOwnedTools` 未注入时的缺省：不剔除技能工具）。 */
+const EMPTY_SKILL_TOOLS: ReadonlySet<string> = new Set<string>()
 
 export const EMPLOYEE_CHANNEL = 'dasep-employee' as const
 
@@ -181,6 +184,8 @@ export const EMPLOYEE_METHODS = {
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
   /** 任务 token 用量（审计报告页「token消耗」列）：taskId → 各会话累计（host 用量账本） */
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
+  /** 任务执行历史（2026-11-26）：每一次执行（第几次/谁跑的/哪条会话/起止/结果/失败原因） */
+  taskAttempts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAttempts`,
   // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
   /** 待验收任务（看板「待验收」区 / 侧栏角标）。 */
   taskPendingReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingReview`,
@@ -349,6 +354,25 @@ export interface PendingSummary {
    * 会被当成「新增待办」再弹一次（巡检的纪律是「只在增加时提醒」，抖一下就重复弹 = 逼人关提醒）。
    */
   degraded?: boolean
+}
+
+/** 任务一次执行的 wire 形态（前端「任务详情 · 执行历史」区块）。 */
+export interface TaskAttemptWire {
+  /** 同任务内第几次执行（1 起） */
+  attemptNo: number
+  employeeId: string | null
+  /** 负责人姓名（员工已删则 null；UI 回退显示 id 前缀） */
+  employeeName: string | null
+  /** 当次执行的 DSH 会话（可据此打开「模型调用过程」） */
+  sessionId: string | null
+  startedAt: number
+  /** null = 还在跑 */
+  endedAt: number | null
+  /** null = 还在跑 */
+  outcome: 'ok' | 'error' | 'stopped' | 'truncated' | null
+  error: string | null
+  /** claim=认领开工 / retry=自动重试 / redispatch=重派 */
+  source: string
 }
 
 /** 聊天窗口聚合项（左侧「任务」tab 数据源；kind=chat 单聊 / team 团队聊天室）。 */
@@ -538,6 +562,13 @@ export function employeeChannelMethods(
    * 会话 jsonl、投影缓存、workspace 目录都会留下孤儿。
    */
   purge?: import('./employee-purge.ts').EmployeePurge,
+  /**
+   * 2026-11-26 用户口径：技能包声明的工具并集（host 从 skill-pack.json 算）。
+   * 写库链路（员工 upsert / 市场模板采纳）用它把技能工具从能力白名单里剔除 ——
+   * 技能工具的唯一来源是「员工选了哪个技能」，装配时动态并入，不进库、不进下拉。
+   * 缺省（壳桩未装配）→ 不剔除（历史行为，不阻断保存）。
+   */
+  skillOwnedTools?: () => ReadonlySet<string>,
 ): ModuleRpcMethods {
   /** S22 审计落库：写操作成功后记一条员工动作审计（双记 employeeId + 发起人 userId）。
    *  审计失败不阻断业务（附带责任），仅 warn。detailJson 只记非敏感元信息。 */
@@ -703,7 +734,10 @@ export function employeeChannelMethods(
         role: template.role,
         persona: template.persona,
         model: template.model === '' ? undefined : template.model,
-        capabilityAllowlist: template.capabilityAllowlist,
+        capabilityAllowlist: stripSkillOwnedTools(
+          template.capabilityAllowlist,
+          skillOwnedTools === undefined ? EMPTY_SKILL_TOOLS : skillOwnedTools(),
+        ),
         // P4(S32)：模板语义标签复制到员工 —— 否则市场采纳的员工没有标签，选人只能靠关键词兜底。
         capabilityTags: template.capabilityTags ?? [],
         marketTemplateId: template.id,
@@ -1891,6 +1925,38 @@ export function employeeChannelMethods(
       }
       return { groups, note: null }
     },
+    // ---------- 任务执行历史（2026-11-26；用户口径「认领后应该有每次的执行历史」） ----------
+    /**
+     * 某个任务的全部执行历史（按开始时间升序）。
+     *
+     * 一行 = 一次执行：第几次、谁跑的、哪条会话、起止时间、结果（跑通/失败/叫停/截断）、
+     * 失败原因、来源（认领开工/自动重试/重派）。前端「任务详情 · 执行历史」区块直接渲染，
+     * 点会话可跳「模型调用过程」。
+     */
+    'employee/taskAttempts': async (args): Promise<TaskAttemptWire[]> => {
+      const taskId = requireString(args.taskId, 'taskId')
+      const rows = await taskBoardStore.listAttempts(taskId)
+      const out: TaskAttemptWire[] = []
+      for (const a of rows) {
+        let employeeName: string | null = null
+        if (a.employeeId !== null) {
+          const emp = await employeeStore.get(a.employeeId).catch(() => undefined)
+          employeeName = emp?.name ?? null
+        }
+        out.push({
+          attemptNo: a.attemptNo,
+          employeeId: a.employeeId,
+          employeeName,
+          sessionId: a.sessionId,
+          startedAt: a.startedAt,
+          endedAt: a.endedAt,
+          outcome: a.outcome,
+          error: a.error,
+          source: a.source,
+        })
+      }
+      return out
+    },
     // ---------- 审计报告（2026-10-30）：任务 token 用量 ----------
     /**
      * 任务 token 用量：任务 → 该任务的 DSH 会话（`dasep_employee_session.chat_kind='task'`）
@@ -2489,13 +2555,13 @@ export function employeeChannelMethods(
                 }
               }
               if (queued) {
-                if (opts.viaQuote) {
-                  await say(steering
-                    ? `已打断「${emp.name}」当前正在执行的那一轮，这条补充立即处理。`
-                    : `已并入「${emp.name}」当前正在执行的那一轮。`)
-                } else if (steering) {
-                  await say(`已打断「${emp.name}」正在执行的工作，这条需求立即处理。`)
-                } else {
+                // 2026-11-26 用户口径（16:40 实录）：steer（打断）路径**不再发助理回执**。
+                // 三条理由：① 「已打断…这条需求立即处理」是假话——投喂受理 ≠ 真取消了某一轮
+                //   （promptSteer 只返回是否受理），上一轮若已 429 失败，这句话完全无中生有；
+                // ② 与「助理接手后不再回执」的总口径冲突，群里两份声音只是噪音；
+                // ③ 反馈已由 Lead 自己的「已接手 · 处理中」状态行承担。
+                // queue（排队）仍回「第 N 位」：那是真人确实需要知道的信息。
+                if (!steering) {
                   let pos = 1
                   try {
                     if (inboxQueue !== undefined) {
@@ -3243,9 +3309,28 @@ export function employeeChannelMethods(
       if (input.capabilityAllowlist !== undefined) {
         const matrix = loadPermissionMatrix()
         const normalizedCaps = normalizeCapabilityAllowlist(input.capabilityAllowlist, matrix.toolGroups)
+        // 2026-11-26 用户口径：技能声明的工具**不进库**。
+        // 唯一真源是员工选的技能（装配时 effectiveEmployeeTools 动态并入）；存进白名单会让
+        // 「取消技能 → 工具仍在」，也让 skill-pack 与矩阵变成两套真源。这里只剔除、不报错。
+        // 顺序讲究：必须先剔除再校验「在册」—— 技能工具里有一部分（`ppt_outline` / `summarize_documents`
+        // 等）根本不在矩阵 toolGroups 里，若先校验会把它当成「拼错的名字」直接拒绝保存，用户只是选了技能
+        // 却被报错，体验与口径都错。
+        const owned = skillOwnedTools === undefined ? EMPTY_SKILL_TOOLS : skillOwnedTools()
+        const kept = stripSkillOwnedTools(normalizedCaps, owned)
+        if (kept.length !== normalizedCaps.length) {
+          log().info('能力白名单已剔除技能工具（技能工具不落库）', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#upsert',
+            fields: {
+              employeeId: id ?? null,
+              removed: normalizedCaps.length - kept.length,
+              tools: normalizedCaps.filter((n) => !kept.includes(n)),
+            },
+          })
+        }
         const inCatalog = new Set<string>()
         for (const names of Object.values(matrix.toolGroups)) for (const n of names) inCatalog.add(n)
-        const unknownCaps = unknownCapabilities(normalizedCaps, inCatalog, EMPLOYEE_COLLAB_TOOL_SET)
+        // 2026-11-26：在册口径含 Lead 专属派活工具（设置页已可勾选，保存不能反被拒）。
+        const unknownCaps = unknownCapabilities(kept, inCatalog, EMPLOYEE_COLLAB_TOOL_ALL)
         if (unknownCaps.length > 0) {
           log().warn('能力白名单含不在册工具，已拒绝保存', {
             where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#upsert',
@@ -3256,7 +3341,7 @@ export function employeeChannelMethods(
               '请在员工编辑页的工具目录里勾选（拼写错误 / 已下线的工具即使存进库也不会生效）。',
           )
         }
-        input.capabilityAllowlist = normalizedCaps
+        input.capabilityAllowlist = kept
       }
       // P1(S29)：管理 RPC 不透传 kind/isBuiltin —— 普通链路不可伪造内置员工（capabilityTags 预留 P4 配置面）。
       input.kind = undefined

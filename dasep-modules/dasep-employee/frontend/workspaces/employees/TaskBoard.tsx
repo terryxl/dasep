@@ -92,9 +92,11 @@ export function groupTasks(tasks: readonly TeamTaskWire[]): { task: TeamTaskWire
   for (const t of tasks) {
     const seen = new Set<string>([t.id])
     let cur = t
-    // 归属链：串行依赖 blockedBy 优先；协办子任务再沿 parentTaskId 追溯到根任务。
+    // 归属链：**parentTaskId 优先**（2026-11-26）—— 一次派多条的汇总容器用 parentTaskId 分组，
+    // 子任务之间若有串行（blockedBy）也仍归到同一条父任务下，否则串行的第 2 条会挂到第 1 条
+    // 名下，「展开父任务看全部子任务」就只看到一部分。没有父才沿 blockedBy 追溯（纯串行 DAG）。
     while (cur.blockedBy.length > 0 || cur.parentTaskId !== null) {
-      const depId = cur.blockedBy[0] ?? cur.parentTaskId
+      const depId = cur.parentTaskId ?? cur.blockedBy[0]
       const parent = depId === undefined ? undefined : byId.get(depId)
       if (parent === undefined || seen.has(parent.id)) break
       seen.add(parent.id)
@@ -489,11 +491,18 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     return { text: '—', tip: '未指派负责人，群聊也未设置 Lead' }
   }
 
-  /** 一行任务（主/子共用一套固定列宽类；子任务在名称列内部缩进，不动行级布局）。 */
-  const renderRow = (t: TeamTaskWire, isMain: boolean, childCount: number, isOpen: boolean) => {
+  /**
+   * 一行任务（主/子共用一套固定列宽类；子任务在名称列内部缩进，不动行级布局）。
+   *
+   * `doneCount`：汇总容器下的子任务里已完成的条数（父行折叠时显示「3/5 完成」）。
+   */
+  const renderRow = (t: TeamTaskWire, isMain: boolean, childCount: number, isOpen: boolean, doneCount = 0) => {
     const st = statusOf(t)
     const owner = ownerText(t)
-    const isMainOpenable = isMain && t.ownerId !== null && onOpenTaskChat !== undefined
+    // 汇总容器（2026-11-26）：一次派 ≥2 条时后端建的父任务（checkpoint.stage='container'）。
+    // 它不开工、没有独立任务会话，所以不显示「对话」——点了只会开出一个空会话。
+    const isContainer = t.checkpoint?.stage === 'container'
+    const isMainOpenable = isMain && t.ownerId !== null && onOpenTaskChat !== undefined && !isContainer
     return (
       <div key={t.id} className={`${styles.taskRow} ${isMain ? styles.taskRowMain : styles.taskRowSub}`}>
         {/* 任务名称（固定列宽）：主任务带折叠箭头；子任务缩进（状态在「状态」列） */}
@@ -522,8 +531,16 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           {t.delegateKind === 'forward' && (
             <span className={styles.taskDelegateBadge} title="由同事转派接手">转派</span>
           )}
+          {/* 汇总标记（2026-11-26）：一眼看出这条是「这组活的总账」，不是另一件活 */}
+          {isContainer && (
+            <span className={styles.taskDelegateBadge} title="汇总任务：展开可看它的全部子任务；子任务全部结束后自动完成">
+              汇总
+            </span>
+          )}
           {isMain && !isOpen && childCount > 0 && (
-            <span className={styles.taskSubCount}>{childCount}子</span>
+            <span className={styles.taskSubCount} title={isContainer ? `子任务已完成 ${doneCount}/${childCount}` : undefined}>
+              {isContainer ? `${doneCount}/${childCount}` : `${childCount}子`}
+            </span>
           )}
         </span>
         <span className={styles.taskCellOwner} title={owner.tip}>
@@ -745,7 +762,14 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             )}
             {pageRows.map(({ task, children }) => (
               <div key={task.id} className={styles.taskGroup}>
-                {renderRow(task, true, children.length, expanded.has(task.id))}
+                {/* doneCount：折叠态下面板直接显示「已完成 3/5」，不用人展开逐条数 */}
+                {renderRow(
+                  task,
+                  true,
+                  children.length,
+                  expanded.has(task.id),
+                  children.filter((c) => c.status === 'completed').length,
+                )}
                 {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
               </div>
             ))}

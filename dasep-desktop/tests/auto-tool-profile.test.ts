@@ -176,6 +176,21 @@ test('filterAssemblyTools: light 档裁掉核心集外工具，保留文件五�
   )
 })
 
+test('filterAssemblyTools: 协作工具（含 Lead 派活）在 light 档恒保留（2026-11-26 卡住回归）', () => {
+  // 事故：host 读不到 ctx.dasepEmployeeCollabToolIds（Proxy throw）→ 豁免空集 →
+  // task_assign / team_task_status / team_chat_say 被 light 档全摘 → 管家空转 300s 超时。
+  // 修复后协作工具恒豁免，不依赖任何 ctx 判定；身份把关在 assembly / execute 两层。
+  const collab = [
+    'task_report', 'task_complete', 'task_ask', 'task_list_mine', 'teammate_message',
+    'team_chat_say', 'task_delegate', 'team_chat_read',
+    'team_form', 'task_assign', 'task_update', 'task_answer', 'team_task_status',
+    'task_cancel', 'team_pending_approvals', 'approval_decide',
+    'team_provision_preview', 'team_provision_commit',
+  ]
+  const kept = filterAssemblyTools(collab.map(tool), 'light') as { name: string }[]
+  assert.deepEqual(kept.map((t) => t.name).sort(), [...collab].sort())
+})
+
 test('filterAssemblyTools: 绝不裁 run_code（ptc 模式下它是唯一工具，裁了=空工具集）', () => {
   const all = ['run_code', 'pwsh', 'workflow'].map(tool)
   const kept = filterAssemblyTools(all, 'light') as { name: string }[]

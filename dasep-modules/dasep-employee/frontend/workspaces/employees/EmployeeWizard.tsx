@@ -19,9 +19,10 @@
  * 「更多配置」长条（默认折叠隐藏），仅 名称 / 昵称 / 角色描述 / Persona 常显。
  * 头像默认不选 ⇒ 提交时随机取一个（前端兜底，见 saveWizard 的 finalAvatar）。
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { MultiSelectDropdown, toast, useSlashSkills } from '@dasep-ai/component'
 import { DEFAULT_EMPLOYEE_CAPABILITIES } from '@domain/capabilities'
+import { ALL_COLLAB_CAPABILITIES, DEFAULT_COLLAB_CAPABILITIES } from '@domain/collab-capabilities'
 import type { EmployeeDetail } from '@domain/index'
 import type { EmployeeRpc } from './shared'
 import { useGroupedModelOptions } from './shared'
@@ -80,6 +81,13 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
   { value: 'ask_user_question', label: 'ask_user_question · 问用户' },
   { value: 'todo_write', label: 'todo_write · 写待办' },
   { value: 'present', label: 'present · 展示' },
+  // 2026-11-26：协作/派活工具进入能力白名单下拉（此前靠代码无条件豁免 = 没勾却在用）。
+  // 名字/标签来自 @domain/collab-capabilities 单一真源；勾了才进白名单，执行权仍由
+  // execute 层按 kind='lead' 把关（普通员工勾了 task_assign 也派不了活，不越权）。
+  ...ALL_COLLAB_CAPABILITIES.map((c) => ({
+    value: c.value,
+    label: `${c.label}${c.group === 'lead' ? '（仅团队协调者可用）' : ''}`,
+  })),
 ] as const
 
 /**
@@ -87,14 +95,26 @@ const ALL_CAPABILITIES: { value: string; label: string }[] = [
  *   · 文件操作：read / read_image / grep / glob / write / edit / str_replace_editor
  *   · 网页：web_fetch（抓取网页）
  *   · 交互：ask_user_question（员工中途向用户提问）
+ *   · 协作（2026-11-26 用户口径）：task_report / task_complete 等 8 项全员协作面默认勾上，
+ *     Builder 建出来的员工开箱就能向 Lead 汇报、查自己的任务、在群里说话；Lead 专属 10 项不默认勾。
  * 编辑既有员工时按库里原值预填，不被这条默认改写；空名单 = 一个本地工具都不给
  * （fail-closed，见项目 MEMORY「员工权限只来自员工配置」）。
  *
  * 真源在后端 `@domain/capabilities#DEFAULT_EMPLOYEE_CAPABILITIES` —— 装配降级兜底与
  * 向导默认勾选共用同一份常量，不再靠「两边逐字一致」的人工同步（漂移 = 降级时越权/失能）。
+ *
+ * ⚠️ 2026-11-26 去重：`DEFAULT_EMPLOYEE_CAPABILITIES` 当天已把 8 项协作面并进去，
+ * 这里再拼 `DEFAULT_COLLAB_CAPABILITIES` 会让新建页出现 **17 + 8 = 25 个 chip、其中 8 个重复**；
+ * 用户据此误判「技能建出来的员工能力少（17 个）」，实际两者是同一份集合
+ * （技能建团队落库前同样走 `withDefaultEmployeeCapabilities`，以这个真源为底）。
+ * 保留拼接只为「协作面日后若从基础集拆回去」仍然成立，Set 保序去重兜住当下。
  */
-const DEFAULT_CAPABILITIES: string[] = [...DEFAULT_EMPLOYEE_CAPABILITIES]
+const DEFAULT_CAPABILITIES: string[] = [
+  ...new Set([...DEFAULT_EMPLOYEE_CAPABILITIES, ...DEFAULT_COLLAB_CAPABILITIES]),
+]
 
+/** 空技能工具集（`employee/skillOwnedTools` 未取到时的缺省：不过滤）。 */
+const NO_SKILL_TOOLS: ReadonlySet<string> = new Set<string>()
 /**
  * 旧数据兼容：历史 model 值可能不是 `<provider>:<modelId>` 格式（如只存了裸 provider
  * 「deepseek-official」——旧版 UI 遗留）。这类值预填后原样提交会被服务端格式校验永久
@@ -154,6 +174,31 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
   const [wPersona, setWPersona] = useState(editEmp?.persona ?? '')
   const [wSkills, setWSkills] = useState<string[]>(editEmp?.skills ?? [])
   const [wCaps, setWCaps] = useState<string[]>(editEmp === null ? DEFAULT_CAPABILITIES : normalizeCapForUi(editEmp?.capabilityAllowlist))
+  /**
+   * 2026-11-26 用户口径：技能声明的工具**不是员工能力**，只在装配时按员工已选技能动态并入。
+   * 这里拉一次技能工具清单（`employee/skillOwnedTools`），把下拉选项、已选 chip、提交值都过滤掉。
+   * 目的：库里的历史脏数据（如「活动策划员」把 word_create / pdf_split 这类办公工具钩进了
+   * 白名单）不再显示给用户，用户改动后保存也不会再写回去。取不到 → 空集 = 不过滤。
+   */
+  const [skillTools, setSkillTools] = useState<ReadonlySet<string>>(NO_SKILL_TOOLS)
+  useEffect(() => {
+    let alive = true
+    rpc.skillOwnedTools()
+      .then((list) => {
+        if (alive) setSkillTools(new Set(list))
+      })
+      .catch(() => {
+        // 只读辅助清单，失败退化为「不过滤」，不打断员工编辑
+      })
+    return () => { alive = false }
+  }, [rpc])
+  /** 下拉选项：再兜一层（硬编码清单本就不含 office 工具，这里防未来矩阵新增漂进来）。 */
+  const capOptions = useMemo(
+    () => ALL_CAPABILITIES.filter((c) => !skillTools.has(c.value)),
+    [skillTools],
+  )
+  /** 已选 chip：滤掉历史脏数据里的技能工具，用户看不到、也提交不回去。 */
+  const visibleCaps = useMemo(() => wCaps.filter((n) => !skillTools.has(n)), [wCaps, skillTools])
   const [wModel, setWModel] = useState(sanitizeModel(editEmp?.model))
   const [wCredential, setWCredential] = useState(editEmp?.credentialScope ?? '')
   // 沙箱权限档默认**可写 workspace-write**（2026-11-03 用户口径：新建数字员工默认可写）；
@@ -232,7 +277,7 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
         longTermMemory: wLongTerm,
         status: wStatus,
         skills: wSkills,
-        capabilityAllowlist: wCaps,
+        capabilityAllowlist: visibleCaps,
         avatar: finalAvatar,
       })
       // 通用提示层（窗口顶部居中浮层，5s 自动关闭）：保存即反馈，编辑态由父级留在当前页
@@ -350,8 +395,8 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
         <div className={styles.pubField}>
           <span className={styles.pubLabel}>能力白名单（工具名；装配时与权限矩阵二次交集，只收窄不放宽）</span>
           <MultiSelectDropdown
-            options={ALL_CAPABILITIES}
-            value={wCaps}
+            options={capOptions}
+            value={visibleCaps}
             onChange={setWCaps}
             placeholder="点选能力白名单（工具名 + 中文）…"
             searchPlaceholder="搜索工具名或中文说明…"

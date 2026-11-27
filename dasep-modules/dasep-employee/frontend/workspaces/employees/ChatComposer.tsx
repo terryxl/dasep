@@ -117,6 +117,12 @@ export interface ChatComposerProps {
   /** `@` 提及候选（传了才启用弹层；空数组 = 有 @ 也没人可选）。 */
   mentionItems?: ReadonlyArray<ComposerMentionItem>
   /**
+   * 把光标移到正文末尾并聚焦（2026-11-26）：每变一次触发一次。
+   * 用途 = 外层「点员工名字 @TA」把 `@名字 ` 追加进来后，光标要落在末尾，
+   * 否则用户会以为没反应、还得再点一次输入框。不传 = 保持历史行为。
+   */
+  caretToEndToken?: number
+  /**
    * 折叠粘贴 chip 数量变化回调（2026-11-05）：chip 状态在本组件内部，
    * 外层的 sendDisabled / 空文本判断需要把「只有 chip 没正文」也算作有内容时用它感知。
    */
@@ -147,6 +153,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
     busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, attachRailHeight, quote, followups, mentionItems,
+    caretToEndToken,
     onFoldedChange,
     overlay,
   } = props
@@ -278,6 +285,17 @@ export function ChatComposer(props: ChatComposerProps) {
     // 光标停在占位气泡里时藏掉竖线 caret（粘贴后光标正落在占位串末尾）
     syncPasteCaret(el, scanMarkers(el.value))
   }, [value])
+
+  // 外层要求「光标到末尾 + 聚焦」（2026-11-26，点员工名字 @TA 后）：值每变一次触发一次。
+  // 依赖只看 token，不看 value —— 否则用户每敲一个字都会被强行拽到末尾。
+  useEffect(() => {
+    if (caretToEndToken === undefined) return
+    const el = areaRef.current
+    if (el === null) return
+    el.focus()
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+  }, [caretToEndToken])
 
   const activeIndex = candidates.length === 0 ? 0 : Math.min(atIndex, candidates.length - 1)
   /** 有附件横条：给它让出实测高度，并把输入盒上两角改直角 → 与横条连成一块。 */

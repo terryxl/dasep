@@ -14,12 +14,16 @@ import { dirname, join } from 'node:path'
 import { mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { ensureDigitalEmployeeSchema, createEmployeeStore, createTeamStore, createEmployeeSessionStore, createMailboxStore, createTaskBoardStore, createChatStore, createMeetingStore, createAuditStore, createImBridgeStore, createLeadIntentStore, createEmployeeMarketStore, createRoutineStore, createTeamDigestStore, createSessionMessageStore, createInboxQueueStore, createDmReplyStore } from './db/index.ts'
 import { stripEmptyCodeFences } from './domain/chat-fence.ts'
+import { skillOwnedToolsSnapshot } from './domain/skill-owned-tools.ts'
 import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 // P1-0（方案 A 员工侧先行）：长会话统一存储实现（IMessageStore / ISessionMapStore）。
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
 import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
 import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
+import { DEFAULT_LEAD_COLLAB_CAPABILITIES, DEFAULT_COLLAB_CAPABILITIES } from './domain/collab-capabilities.ts'
+// 2026-11-26：汇总容器（一次派 ≥2 条时建的父任务）在巡检里要豁免 —— 它不开工、无交付物。
+import { isContainerTask } from './domain/task-container.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { buildTeamRoster } from './employee-roster.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
@@ -30,7 +34,10 @@ import { createDmChatService } from './dm-chat-service.ts'
 import { createEmployeeSessionService, createWorkspaceResolver, getSessionsService } from './employee-session-service.js'
 import { cleanWorkspacePath, defaultTeamWorkspace, ensureDir } from './workspace-defaults.js'
 import { createEmployeeMailboxService } from './employee-mailbox-service.js'
-import { createEmployeeRunningTurnRegistry } from './employee-running-turns.js'
+import { getEmployeeRunningTurns } from './employee-running-turns.js'
+// 2026-11-26 任务执行闭环：员工轮次结束后收口执行历史 / 失败自动重试 / 耗尽退回待认领。
+// 终态信号由 employee-assembly 产生（那边的 deps 里转发到本注册表）。
+import { setTaskTurnEndHook } from './employee-task-attempt-hook.ts'
 // P0-5：记忆面计费归集（复用既有 auditStore 通道落 memory/* 事件）。
 import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
 // 群聊 Router L1（2026-11-03）：极简模型判归属（走壳注入的 generateText，可指定便宜模型）。
@@ -80,6 +87,9 @@ const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/index.ts', fn: '
 
 /** 进程级默认 logger（惰性取用）。 */
 const log = () => getDefaultLogger('dasep-employee-store')
+
+/** 空工具集常量（技能工具剔除的缺省值，避免每轮 new）。 */
+const EMPTY_TOOL_SET: ReadonlySet<string> = new Set<string>()
 
 /**
  * 系统回执发件人（2026-10-31 修正）。
@@ -233,6 +243,9 @@ const BUILTIN_LEAD_DEFAULT_CAPABILITIES: readonly string[] = [
     'subagent', 'subagent_fork', 'send_message', 'interrupt_agent', 'list_agents',
     // 交互
     'ask_user_question', 'present',
+    // 2026-11-26 用户口径：协作工具不再靠代码无条件豁免 —— 管家首次安装就把 18 项协作/派活
+    // 工具全部勾进白名单（真源 DEFAULT_LEAD_COLLAB_CAPABILITIES = collab-contract 全集）。
+    ...DEFAULT_LEAD_COLLAB_CAPABILITIES,
 ]
 
 /**
@@ -305,6 +318,60 @@ async function upgradeBuiltinLeadDefaults(
         log().warn(`内置管家默认配置升级失败（不影响启动，下次重试）：${String(err)}`, {
             where: `${WHERE.file}#upgradeBuiltinLeadDefaults()`,
             fields: { employeeId: row.id },
+        })
+    }
+}
+
+/**
+ * 2026-11-26 一次性迁移：给存量员工补齐协作/派活工具白名单。
+ *
+ * 背景：协作工具此前不在设置页下拉里、由装配层无条件豁免注入 —— 于是存量员工的
+ * `dasep_employee_capability` 里**一项都没有**。取消豁免后若不迁移，所有存量员工瞬间失去
+ * 汇报/查单/群聊能力。本迁移按「缺什么补什么、绝不动用户已选的项」追加：
+ *  - Lead（kind='lead'）：补 18 项（8 协作 + 10 派活）；
+ *  - 普通员工：补 8 项协作面（不含 Lead 专属，执行层本来也会拒）。
+ *
+ * 只跑一次：marker 落在自建表 dasep_employee_collab_migration（INSERT OR IGNORE 幂等）。
+ * 之后用户手工取消某个勾选 → 下次启动**不会**被加回来（尊重「完全按当前设置来」）。
+ */
+async function migrateCollabCapabilities(
+    db: { query<T>(sql: string, params?: unknown[]): Promise<T[]>; exec(sql: string, params?: unknown[]): Promise<void> },
+    store: NonNullable<typeof employeeStore>,
+): Promise<void> {
+    const MARKER = 'collab-capabilities-v1-20261126'
+    try {
+        await db.exec('CREATE TABLE IF NOT EXISTS dasep_employee_collab_migration (marker TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
+        const done = await db.query<{ marker: string }>('SELECT marker FROM dasep_employee_collab_migration WHERE marker = ?', [MARKER])
+        if (done.length > 0) return
+
+        const rows = await db.query<{ id: string; kind: string | null }>('SELECT id, kind FROM dasep_employee')
+        let changed = 0
+        for (const row of rows) {
+            const wanted = row.kind === 'lead' ? DEFAULT_LEAD_COLLAB_CAPABILITIES : DEFAULT_COLLAB_CAPABILITIES
+            const detail = await store.get(row.id)
+            if (detail === undefined) continue
+            const have = new Set<string>(detail.capabilityAllowlist)
+            const add = wanted.filter((tool) => !have.has(tool))
+            if (add.length === 0) continue
+            try {
+                await store.upsert({ id: row.id, name: detail.name, capabilityAllowlist: [...have, ...add] })
+                changed += 1
+            } catch (err) {
+                log().warn(`员工协作白名单迁移：单个员工补齐失败，跳过（不影响启动）：${String(err)}`, {
+                    where: `${WHERE.file}#migrateCollabCapabilities()`,
+                    fields: { employeeId: row.id },
+                })
+            }
+        }
+        await db.exec('INSERT OR IGNORE INTO dasep_employee_collab_migration (marker, applied_at) VALUES (?, ?)', [MARKER, Date.now()])
+        log().info('员工协作/派活工具白名单迁移完成（一次性）', {
+            where: `${WHERE.file}#migrateCollabCapabilities()`,
+            fields: { employees: rows.length, changed },
+        })
+    } catch (err) {
+        // 迁移失败不阻断启动；marker 未写入 → 下次启动重试。
+        log().warn(`员工协作白名单迁移失败（下次启动重试）：${String(err)}`, {
+            where: `${WHERE.file}#migrateCollabCapabilities()`,
         })
     }
 }
@@ -573,7 +640,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // S12 员工间消息：mailbox 转发路由（enqueue 落盘 + 投递进员工会话 + 崩溃恢复）。
   // 运行中轮次登记（2026-10-30）：mailbox 投喂成功即记 `(teamId, 员工, 会话)`，
   // 群聊「执行中追加」（teamChatRunning/teamChatFollowup）读它定位正在执行的会话。
-  const runningTurns = createEmployeeRunningTurnRegistry()
+  // 进程内唯一实例：清账发生在另一个插件实例（employee-assembly 的终态监听），
+  // 必须共享同一份登记表，否则「清掉」只是清了本实例的副本。
+  const runningTurns = getEmployeeRunningTurns()
   const mailboxService = createEmployeeMailboxService({
     mailbox: mailboxStore,
     employees: employeeStore,
@@ -599,6 +668,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   })
   // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
   await ensureBuiltinLead(db, employeeStore)
+  // 2026-11-26：存量员工协作/派活工具白名单一次性补齐（取消装配层无条件豁免的配套迁移）。
+  await migrateCollabCapabilities(db, employeeStore)
   // 2026-11-09：内置「团队构建助手」技能：DB 种子 + 给管家补绑（含存量库）。
   // 必须排在 ensureBuiltinLead 之后，补绑才查得到管家行；内部 fail-open，不阻断启动。
   await ensureTeamBuilderSkill(skillStore, db)
@@ -678,6 +749,24 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       throw err
     }
   }
+  /**
+   * 2026-11-26 用户口径：**技能声明的工具不落库、不进工具下拉**。
+   *
+   * 唯一真源是壳侧技能包（`dasep-desktop/assets/skill-pack.json`）：host 在 apply 时用
+   * `registerSkillOwnedTools`（globalThis + Symbol.for，与蒸馏 LLM 句柄同一通道）注册
+   * 「所有技能声明的工具并集」解析函数。这里每次调用现取 ——
+   * 两个插件的装配顺序不保证，apply 时一次性取快照若落空就永远落空。
+   *
+   * 为什么不用 ctx：ctx 不可写，往它上面加属性会抛
+   * `cannot set property ... without provided setter`，把 host 的整个装配带崩
+   * （2026-11-26 事故：员工会话退化成普通会话 + 团队草案报「当前没有可用模型」）。
+   *
+   * 取不到（未装壳桩 / pack 读失败）→ 空集 = 不剔除，写库照旧（不因缺这份清单挡住业务）。
+   */
+  const skillOwnedTools = (): ReadonlySet<string> => {
+    const got = skillOwnedToolsSnapshot()
+    return got.size === 0 ? EMPTY_TOOL_SET : got
+  }
   const teamProvision = {
     preview: draftPreview,
     commit: async (draft: unknown) => {
@@ -701,7 +790,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         throw new Error(`团队草案不合法：${v.errors.join('；')}`)
       }
       try {
-        const result = await provisionTeam(db, v.draft)
+        const result = await provisionTeam(db, v.draft, skillOwnedTools)
         teamLog().info('团队创建落库成功', {
           where,
           ...context,
@@ -834,7 +923,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     ctx,
     EMPLOYEE_CHANNEL,
     {
-      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore, dmReplyStore, employeePurge),
+      ...employeeChannelMethods(employeeStore, teamStore, skillStore, sessionStore, sessionService, rosterLoader, mailboxService, taskBoardStore, chatStore, meetingStore, auditStore, imBridgeStore, leadIntentStore, employeeMarketStore, approvalService, runningTurns, routineStore, ticketService, teamDigestStore, teamChatRouter, inboxQueueStore, sessionMessageStore, dmReplyStore, employeePurge, skillOwnedTools),
       ...pluginChannelMethods(() => pluginManagerBox.current),
       /**
        * 2026-11-09：一句话建团队。
@@ -850,6 +939,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         return draftPreview(business, employeeId)
       },
       'employee/teamProvision': async (args: Record<string, unknown>) => teamProvision.commit(args.draft),
+      /**
+       * 2026-11-26：技能包声明的工具名清单（只读）。
+       *
+       * 前端「能力白名单」下拉与已选 chip 用它过滤 —— 技能工具由员工选的技能在装配时动态
+       * 带入（不落库、不可手勾），下拉里出现会让人以为那是员工自己的权限。
+       * 真源在壳侧 skill-pack.json；取不到 → 空数组（下拉退化为「不额外过滤」，历史行为）。
+       */
+      'employee/skillOwnedTools': async () => [...skillOwnedTools()].sort(),
       /**
        * 2026-11-13：本地后台任务的通用入口（与 employeeChannelMethods 分开挂，是为了闭包拿到
        * dmJobRunner）。start 同步落 pending 行后立刻返回，DSH 后台继续跑 handler；
@@ -1080,6 +1177,114 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   // S12 崩溃恢复：启动时把 queued 重投进员工会话（失败留 queued 下轮重试；不丢不重）。
   void mailboxService.recoverPending().then((n) => {
     if (n > 0) log().info(`mailbox 崩溃恢复：重投 ${n} 条待投递消息`, { where: `${WHERE.file}#apply()`, recovered: n })
+  })
+  // ---------------------------------------------------------------------------
+  // 任务执行闭环（2026-11-26 用户口径：要根治 —— 员工轮次失败后任务不能永久卡在进行中）
+  //
+  // 此前断点：员工轮次失败只写群聊一条「回复失败」，**任务本身毫无感知**（既不记 last_error、
+  // 不重试、也不退回），SLA 又只看 activity_at，于是六条任务在 429 之后整整 35 分钟没人管。
+  // 现在：任务会话一轮结束 → ①收口执行历史；②失败则写 last_error + retry_count++；
+  // ③还有重试额度 → 退避后自动重投喂；④额度耗尽 → release 退回「待认领」并群播报。
+  //
+  // 口径：**叫停不是失败** —— `reply-stopped` 只收口历史，不重试、不退池（叫停是人的即时动作，
+  // 与重启无关）。`reply-truncated`（输出撞上限）同样只收口不重试，避免死循环。
+  // ---------------------------------------------------------------------------
+  const TASK_FAIL_AUTO_RETRIES = 2 // 初次执行之外，自动重试 2 次（共 3 次尝试）
+  const TASK_RETRY_BACKOFF_MS = 30_000 // 第 n 次重试前等 n×30s（给上游限流一点恢复时间）
+  setTaskTurnEndHook(async (ev) => {
+    const board = taskBoardStore
+    if (board === undefined || board === null) return
+    const outcome =
+      ev.markerKind === null ? 'ok' : ev.markerKind === 'reply-stopped' ? 'stopped' : ev.markerKind === 'reply-truncated' ? 'truncated' : 'error'
+    const reason = ev.markerKind === null ? null : (ev.message ?? '本轮执行失败（未给出原因）')
+    // ① 收口这一轮执行历史（ok / stopped / truncated / error）。
+    try {
+      await board.finishAttempt({ taskId: ev.taskId, outcome, error: reason, sessionId: ev.sessionId })
+    } catch (err) {
+      log().warn('收口任务执行历史失败（继续失败闭环）', {
+        where: `${WHERE.file}#apply().taskAttempt`,
+        fields: { taskId: ev.taskId, outcome, error: String(err) },
+      })
+    }
+    if (outcome !== 'error') return
+    // ② 只有「仍是这条任务、仍是这个负责人、仍在进行中」才动它（可能已被验收/驳回/换人）。
+    const task = await board.get(ev.taskId).catch(() => undefined)
+    if (task === undefined || task.status !== 'in_progress' || task.ownerId !== ev.employeeId) return
+    let failed
+    try {
+      failed = await board.progress(task.id, task.revision, { failed: { reason: reason ?? '本轮执行失败' } })
+    } catch (err) {
+      // revision 变了（真人刚好在改任务）→ 这一轮不追，交给 SLA/看板。
+      log().warn('任务失败记账跳过（revision 冲突）', {
+        where: `${WHERE.file}#apply().taskAttempt.progress`,
+        fields: { taskId: ev.taskId, error: String(err) },
+      })
+      return
+    }
+    const used = failed.retryCount
+    const leadId = (await teamStore!.get(task.teamId).catch(() => undefined))?.leadEmployeeId ?? ev.employeeId
+    if (used <= TASK_FAIL_AUTO_RETRIES) {
+      // ③ 自动重试：先记一条 retry 执行历史，退避后重新投喂（投喂前再核一次归属）。
+      const delayMs = TASK_RETRY_BACKOFF_MS * used
+      try {
+        await board.startAttempt({ taskId: task.id, employeeId: ev.employeeId, source: 'retry' })
+      } catch (err) {
+        log().warn('登记重试执行历史失败（不影响重试）', {
+          where: `${WHERE.file}#apply().taskAttempt.retry`,
+          fields: { taskId: ev.taskId, error: String(err) },
+        })
+      }
+      await chatStore!.send({
+        teamId: task.teamId,
+        senderKind: 'human',
+        senderId: SYSTEM_SENDER_ID,
+        senderName: '任务看板',
+        content: `任务「${task.title}」本轮执行失败（${reason ?? '未知原因'}），已安排第 ${used} 次自动重试（${Math.round(delayMs / 1000)}s 后重新投喂）。`,
+      })
+      setTimeout(() => {
+        void (async () => {
+          try {
+            const cur = await board.get(task.id)
+            if (cur === undefined || cur.status !== 'in_progress' || cur.ownerId !== ev.employeeId) return
+            await mailboxService.dispatchTask(ev.employeeId, leadId, { id: cur.id, title: cur.title, teamId: cur.teamId })
+            log().info('任务失败后自动重试已投喂', {
+              where: `${WHERE.file}#apply().taskAttempt.retryFeed`,
+              fields: { taskId: cur.id, employeeId: ev.employeeId, attempt: used },
+            })
+          } catch (err) {
+            // 投喂失败 = 这条 retry 历史会悬着（ended_at 为空）→ 收口成 error，交 SLA 兜底。
+            await board.finishAttempt({ taskId: task.id, outcome: 'error', error: `自动重试投喂失败：${String(err)}` }).catch(() => undefined)
+            log().warn('任务失败后自动重试投喂失败（交 SLA 兜底）', {
+              where: `${WHERE.file}#apply().taskAttempt.retryFeed`,
+              fields: { taskId: task.id, error: String(err) },
+            })
+          }
+        })()
+      }, delayMs)
+      return
+    }
+    // ④ 重试耗尽：退回「待认领」（清 owner/claim 时间/验收与求助状态），并广播给群。
+    try {
+      await board.release(failed.id, failed.revision)
+    } catch (err) {
+      log().warn('任务重试耗尽后 release 失败（仍在负责人名下）', {
+        where: `${WHERE.file}#apply().taskAttempt.release`,
+        fields: { taskId: task.id, error: String(err) },
+      })
+      return
+    }
+    await board.finishAttempt({ taskId: task.id, outcome: 'error', error: `自动重试 ${TASK_FAIL_AUTO_RETRIES} 次均失败，已退回待认领` }).catch(() => undefined)
+    await chatStore!.send({
+      teamId: task.teamId,
+      senderKind: 'human',
+      senderId: SYSTEM_SENDER_ID,
+      senderName: '任务看板',
+      content: `任务「${task.title}」已连续失败 ${used} 次（最后原因：${reason ?? '未知原因'}），已退回「待认领」。请 Lead 重派/换人，或人工处理。`,
+    })
+    log().info('任务重试耗尽已退回待认领', {
+      where: `${WHERE.file}#apply().taskAttempt.release`,
+      fields: { taskId: task.id, employeeId: ev.employeeId, retryCount: used },
+    })
   })
   // S26b Lead 意图消费者（2s 轮询，与 outbox 同款模式）：host 捕获器收到 Lead 会话回复
   // （markReplied → pending）后，解析回复 @：命中 → 任务（taskPlan 拆真人原消息 → 子任务指派
@@ -1740,6 +1945,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             let redispatched = 0
             for (const stale of due) {
               try {
+                // 2026-11-26 汇总容器豁免：容器本身不开工（正常会被立即认领成 in_progress），
+                // 万一认领那一步失败而留在 pending，也不能按「派下去了没人接」重新投喂给 Lead。
+                if (isContainerTask(stale)) continue
                 if (stale.dispatchState === 'proposed') {
                   await chatStore!.send({
                     teamId: stale.teamId,
@@ -1815,10 +2023,31 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         checkScanSaturation('SLA 在飞', slaTasks.length)
         for (const task of slaTasks) {
           if (task.claimedAt == null) continue
+          // 2026-11-26 汇总容器豁免：父任务没有可交付的东西，进度由子任务决定。
+          // 让它进 SLA = 每隔一个阈值就往 Lead 单聊推一条「你负责的任务停滞」——
+          // 催的不是「他该干活」，而是「他本来就干不了的那件事」，纯噪音。
+          if (isContainerTask(task)) continue
           // 2026-11-07：催办只发给真任务。历史遗留的「@X 在不在」这类僵尸任务
           // 数据不动（用户口径：只防新增），但不再往群里发误导性的催办。
           // 放在任何 setSlaState / release 之前，保证全程不碰历史数据。
           let titleIntent = slaTitleIntent.get(task.id)
+          /**
+           * 结构化快通道（2026-11-26 实修）：
+           * `looksLikeTask` 的判据是**群聊消息**里的派活动词（帮我/整理/生成/派给…），
+           * 而任务标题天然是名词短语（「每日闭店前次日采购单（每日20:00前交付）」一个动词都不含）
+           * → 几乎每条真任务都会掉进「请模型确认」。模型一抖（429 / aborted / router.model 为空），
+           * 整批 SLA 直接停摆：任务永远 in_progress、没人催、没人回收。
+           * 今天 16:41 派下去的 6 条就是这么卡死的（日志里每 10 分钟一轮「标题判定模型不可用」）。
+           *
+           * 有系统派发来源（originKey / sourceKey）的任务，本身就是"从会话里派出来的活"，
+           * 不需要再问模型像不像任务；仅对人工手建、来源不明的老数据保留模型判定
+           * （用户口径：历史僵尸任务数据一字不动）。
+           */
+          const hasSystemOrigin = task.originKind !== null
+          if (titleIntent === undefined && hasSystemOrigin) {
+            titleIntent = 'task'
+            slaTitleIntent.set(task.id, titleIntent)
+          }
           if (titleIntent === undefined) {
             // 确定性快速筛：含明确派活动词的标题直接认定为任务 —— 不烧模型，也不给真任务
             // 引入「模型误判成闲聊就再也没人看护」的风险。只有「看起来不像活」的标题

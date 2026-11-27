@@ -163,14 +163,16 @@ test('resolve：chat 员工单聊 → employee-<员工UUID>/（默认个人空�
   })
 })
 
-test('resolve：team 维度（群聊）→ 团队根下 shared/ 共享区', async () => {
+test('resolve：team 维度（群聊）→ 团队根（群工作区）', async () => {
   await withDb(async ({ teams, dir }) => {
     const ws = join(dir, 'group-ws')
     const team = await teams.upsert({ name: '群聊空间队', workspacePath: ws })
     const resolve = createWorkspaceResolver({ teams, taskBoard: undefined })
     const cwd = await resolve('anyone', 'team', team.id)
-    assert.equal(cwd, join(ws, 'shared'))
-    assert.equal(existsSync(join(ws, 'shared')), true)
+    // 2026-11-26 用户口径：群工作区 = 团队根。此前是 <团队根>/shared，
+    // 导致模型往团队根写文件被沙箱判成「工作区之外」而白弹授权。
+    assert.equal(cwd, ws)
+    assert.equal(existsSync(ws), true)
   })
 })
 

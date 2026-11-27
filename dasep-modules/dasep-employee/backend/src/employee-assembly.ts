@@ -25,7 +25,8 @@
  * ## 语义约定（common 纯函数 employeeDenyTools 的调用方侧）
  * - **白名单制，缺省即无权限**：员工能用哪些本地工具只由 `capabilityAllowlist` 决定；
  *   名单为空 = 一个本地工具都不给（`employeeDenyTools` 返回全部已注册工具作 deny），
- *   协作工具（task_report / team_chat_say …）由 `keepCollabTools` 减法保住。
+ *   协作/派活工具（task_report / task_assign …）同样受白名单约束（2026-11-26 起），
+ *   已进设置页下拉，管家默认全勾、普通员工默认勾协作面 —— 没勾就没有。
  *   （2026-11-01 收紧：旧语义「空 = 不裁 = 继承全量工具」等于漏配就放开整个本地工具面。）
  * - 非空 = 白名单，只保留名单内已注册工具。
  * - 员工状态 active 才注入；disabled / 会话查不到员工 → 不注入（fail-open 全工具），
@@ -70,9 +71,12 @@ import { createEmployeeMessageStore } from './long-conversation-store.ts'
 import { toScenario } from './employee-session-service.js'
 import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@dasep-ai/common/long-conversation'
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
-import { EMPLOYEE_COLLAB_TOOL_SET, EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, keepCollabTools, keepLeadToolsFor, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
+import { EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, EMPLOYEE_COLLAB_TOOL_ALL, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）+ 方案 A 状态标记（turn/end / compact-checkpoint → 群聊终态行）。
-import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd } from './employee-reply.ts'
+import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd, type TaskTurnEndEvent } from './employee-reply.ts'
+// 2026-11-26 任务执行闭环：任务会话一轮结束的钩子（实现由 index.ts 的 apply 注册，
+// 这里只做转发 —— 终态信号在这里产生，重试/退池能力在模块 apply 侧）。
+import { getTaskTurnEndHook } from './employee-task-attempt-hook.ts'
 // P1 状态 md（会话全局状态的**摘要层**）。注意 md 目录按 **teamId** 组织，
 // 而 collabInfoFor 的 teams 是团队**名**，两者不能混用。
 import { buildEmployeeStateSections, safeId, type EmployeeStateSection } from './employee-state-store.ts'
@@ -130,6 +134,12 @@ const pickSideEffectVerdict: EmployeeAssemblyDeps['pickSideEffectVerdict'] = (in
  * 走 `ctx.get('skills')`（与 host 侧 dasep-skill-pack / dasep-module-skills 同款写法）。
  */
 let hostCtx: unknown
+
+/**
+ * 任务会话一轮结束 → 转发给 index.ts 注册的实现（`employee-task-attempt-hook`）。
+ * 未注册时静默跳过（历史只是增强信号，绝不能影响回复落库）。
+ */
+const taskTurnEndForward = (event: TaskTurnEndEvent): void | Promise<void> => getTaskTurnEndHook()?.(event)
 
 /** `ctx.skills` 的最小面（只用到 list；不 import DSH 类型，避免模块产物与 vendor 类型面耦合）。 */
 interface SkillsServiceLike {
@@ -408,7 +418,7 @@ async function ensureStores(): Promise<boolean> {
  * 协作工具名集合（P2/S30：wire 过滤共用，真源在模块 collab-contract.ts，避免每轮重建）。
  * P4/S33：含 Lead 专属工具 —— 非员工会话一律摘除（team_form 只对 Lead 员工会话可见）。
  */
-const COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>([...EMPLOYEE_COLLAB_TOOL_SET, ...EMPLOYEE_LEAD_TOOL_SET])
+const COLLAB_TOOL_SET: ReadonlySet<string> = new Set<string>(EMPLOYEE_COLLAB_TOOL_ALL)
 
 /**
  * P2/M10：员工的协作面 —— 所属团队 + 同队成员名单（persona 协作段数据源）。
@@ -796,13 +806,11 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     const tools = c.tools
     if (tools === undefined || typeof tools.schemas !== 'function') return []
     const names = tools.schemas(agent).map((s) => s.name)
-    // P2/S30：deny 结果上做减法保住协作工具（keepCollabTools，契约真源在 dasep-employee 模块）。
-    // 2026-11-11：再保住基础交互工具（ask_user_question / present，契约真源在 dasep-common）。
-    // 这两条是「跟人对话」的通道，与本地操作权限正交 —— 不豁免则存量员工（白名单里没勾）
-    // 在单聊 / 群聊 / 任务会话里拿不到提问工具，前端问询面板永远弹不出来。
-    // 2026-11-26：Lead 的协作工具（task_assign / team_task_status / task_cancel 等）常驻可见，
-    // 否则提示词让它「先看板再派活」而 wire 上无工具，模型只会输出过程独白后空转超时。
-    return keepLeadToolsFor(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))), cap.employee.kind === 'lead').filter((n) => n !== RUN_CODE_NAME)
+    // 2026-11-26 用户口径「没选严禁自动加，完全按员工设置」：协作/派活工具不再无条件豁免 ——
+    // 它们已进能力白名单下拉（@domain/collab-capabilities），管家默认全勾、普通员工默认勾协作面。
+    // 唯一常驻的是基础交互工具（ask_user_question / present）：那是「跟人对话」的通道，
+    // 与本地操作权限正交，不豁免则问询面板永远弹不出来（与派活工具性质不同）。
+    return keepBaseInteractionTools(employeeDenyTools(names, effectiveAllow(cap))).filter((n) => n !== RUN_CODE_NAME)
   }
 
   /**
@@ -873,8 +881,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       st.allowKey = ''
       st.hiddenByUs.clear()
     }
-    // 白名单为空 = 员工没配任何本地工具 → **摘掉全部本地工具**（协作工具由 denyFor 的
-    // keepCollabTools 减法保住）。2026-11-01 收紧：旧实现这里「恢复全工具」，
+    // 白名单为空 = 员工没配任何本地工具 → **摘掉全部本地工具**（协作/派活工具同样按白名单，
+    // 2026-11-26 起不再豁免）。2026-11-01 收紧：旧实现这里「恢复全工具」，
     // 等于没配权限的员工拿到整个本地工具面（含 write / shell / 网络）——与「权限只从员工配置来」相反。
     // 同白名单已生效 → 幂等跳过（避免每个 step 重复 restrict）。
     if (st.disposer !== null && st.allowKey === allowKey) return
@@ -1167,10 +1175,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 const names = (result.tools as { name?: unknown }[])
                   .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
                   .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
-                // P2/S30：deny 结果减法保协作工具（能力裁剪与协作必需面在调用侧合成）。
-                // 能力集 = 本地白名单 ∪ 已选技能的工具 ∪ `skill` 入口（技能按员工配置才给）。
-                // 2026-11-11：基础交互工具（问询 / 展示）同样常驻，见 denyFor 的说明。
-                const deny = new Set(keepLeadToolsFor(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, effectiveAllow(cap)))), cap.employee.kind === 'lead'))
+                // 2026-11-26：协作/派活工具已进白名单下拉、按员工配置裁剪（不再无条件豁免）。
+                // 能力集 = 本地白名单 ∪ 已选技能的工具 ∪ `skill` 入口；基础交互工具常驻。
+                const deny = new Set(keepBaseInteractionTools(employeeDenyTools(names, effectiveAllow(cap))))
                 // P4/S33：team_form 是 Lead 专属 —— 非 Lead 员工会话从 wire 摘除
                 // （execute 内还有一层身份校验兜底，两层都不依赖对方）。
                 if (cap.employee.kind !== 'lead') {
@@ -1188,7 +1195,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                 const names = (result.tools as { name?: unknown }[])
                   .map((t) => (typeof t === 'object' && t !== null ? t.name : undefined))
                   .filter((n): n is string => typeof n === 'string' && n !== '' && n !== RUN_CODE_NAME)
-                const deny = new Set(keepBaseInteractionTools(keepCollabTools(employeeDenyTools(names, DEFAULT_EMPLOYEE_CAPABILITIES))))
+                // 2026-11-26：降级也按默认白名单收窄（DEFAULT_EMPLOYEE_CAPABILITIES 已含 8 项协作面），
+                // 协作工具不再无条件豁免；Lead 专属一律摘掉。
+                const deny = new Set(keepBaseInteractionTools(employeeDenyTools(names, DEFAULT_EMPLOYEE_CAPABILITIES)))
                 for (const n of EMPLOYEE_LEAD_TOOL_IDS) deny.add(n)
                 if (deny.size > 0) {
                   result.tools = (result.tools as { name?: unknown }[]).filter(
@@ -1530,7 +1539,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     if (text === '') {
       // 2026-10-31 可观测性：此前静默 return，「回复为什么没进群」查无对证。
       // end 帧已到但聚合为空 = chunk 帧一个 text-delta 都没聚合到（帧形状/监听问题）。
-      log().error('员工回复捕获：end 已到但聚合文本为空（未回写）', {
+      // 2026-11-26 降级为 warn：模型中止 / 429 时这几乎是必然结果（思考有、正文 0），
+      // 同一轮紧接着已由 session/event 落「回复失败」状态标记进群 —— 这里再报 ERROR
+      // 只是把同一件事刷两遍，日志里一屏都是它，反而把真问题埋了。
+      log().warn('员工回复捕获：end 已到但聚合文本为空（未回写；终态以状态标记为准）', {
         where: 'dasep-employee/employee-assembly#flushReply',
         fields: { sessionId, key, reason: 'empty-aggregation' },
       })
@@ -1622,6 +1634,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               taskBoard: taskBoardStore,
               // P1-1：回复截断与聊天室入库上限同源（现读配置）。
               contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars,
+              // 2026-11-26：任务会话跑通/失败都要收口「这一轮执行」（全链路断点的修复点）。
+              onTaskTurnEnd: taskTurnEndForward,
             },
             sessionId,
             text,
@@ -1641,6 +1655,7 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                   {
                     sessionStore: sessionStore!, employees: employeeStore!, teams: teamStore!,
                     chat: chatStore!, audit: auditStore!, leadIntents: leadIntentStore!, taskBoard: taskBoardStore,
+                    onTaskTurnEnd: taskTurnEndForward,
                   },
                   sessionId,
                   { kind: 'reply-error', message: '回复失败：回复回写聊天室异常，请重试' },
@@ -1862,6 +1877,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       leadIntents: leadIntentStore!,
       taskBoard: taskBoardStore,
       contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars,
+      // 2026-11-26：终态标记（失败/停止/截断）落库后立刻收口这一轮执行 + 触发失败闭环。
+      onTaskTurnEnd: taskTurnEndForward,
     }
   }
   capOn.call(

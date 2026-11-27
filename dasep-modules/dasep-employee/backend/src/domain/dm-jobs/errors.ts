@@ -18,8 +18,12 @@ const log = () => getDefaultLogger('dasep-employee.dm-jobs')
 export interface KnownErrorRule {
     /** 匹配原始异常文本（大小写不敏感时自行在正则里加 i）。 */
     test: RegExp
-    /** 给真人看的明确描述：说明发生了什么 + 可执行的下一步。 */
-    message: string
+    /**
+     * 给真人看的明确描述：说明发生了什么 + 可执行的下一步。
+     * 2026-11-26：允许传函数，按原始异常现场拼文案（如把模型透出的失败原因带出来），
+     * 静态字符串照旧可用，完全向后兼容。
+     */
+    message: string | ((raw: string) => string)
     /** 留痕用的稳定错误码（写 error_detail / 日志，不展示）。 */
     code: string
 }
@@ -60,8 +64,11 @@ export function normalizeJobError(err: unknown, spec: JobErrorSpec): NormalizedJ
     try {
         for (const rule of spec.known) {
             if (rule.test.test(raw)) {
+                const replyText = typeof rule.message === 'function'
+                    ? rule.message(raw)
+                    : rule.message
                 return {
-                    replyText: rule.message,
+                    replyText,
                     detail: `[${spec.jobKind}/${rule.code}] ${raw}`,
                     code: rule.code,
                 }

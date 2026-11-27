@@ -18,7 +18,7 @@ import { isAbsolute } from 'node:path'
 import { type EmployeeChatKind, type EmployeeDetail, type EmployeeSession, type IEmployeeSessionStore, type ITaskBoardStore, type ITeamStore, type TeamTask, narrowestSandboxMode } from './domain/index.ts'
 import { type DshPromptContentPart, type DshPromptRequest, type SandboxMode, getDbRoot, getDefaultLogger, logCatch, markHeadlessSession, setSandboxMode } from '@dasep-ai/common'
 import type { IMessageStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
-import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder, teamSharedDir } from './workspace-defaults.ts'
+import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, taskDirUnder } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 // 2026-11-13：员工生效模型单一真源（员工显式模型 → 回落「设置·模型与智能」主模型）。
 import { resolveGlobalDefaultModel } from './domain/employee-model.ts'
@@ -444,7 +444,10 @@ export interface WorkspaceResolverDeps {
  * 口径（2026-10-30 起**不再有「没配空间」的回落**，目录结构见 workspace-defaults.ts）：
  * - `task`（sessionKey=taskId）：**每任务一个子目录** `<团队根>/tasks/<taskId8>-<标题slug>/`
  *   —— 产物天然按任务隔离，产物页直接扫这个目录（不用 mtime 过滤）。
- * - `team`（sessionKey=teamId）：团队群聊共享区 `<团队根>/shared/`。
+ * - `team`（sessionKey=teamId）：**团队根**（2026-11-26 改；此前是子目录 `<团队根>/shared/`，
+ *   导致模型按「群工作区 = 团队根」写根目录时被判越界而弹授权）。`shared/` 降级为可选子目录，
+ *   写它同样在边界内。新建群/新会话直接就是团队根，**不需要再重开会话**；
+ *   老群已开的会话记录里 cwd 仍是 shared，会由漂移检测提示重开一次。
  * - `chat`/`test`（员工单聊）：**员工自己的默认空间** `~/.dasep/workspaces/employee-<员工UUID>/`
  *   （用户口径：用 UUID 不用中文名，员工改名不挪目录）。
  * - 团队根 = `dasep_team.workspace_path`（手动配过以此为准），没配 → 默认 `team-<名slug>/`
@@ -473,8 +476,21 @@ export function createWorkspaceResolver(
                     log().warn('团队查询失败，工作空间按默认处理', { employeeId, chatKind, sessionKey, error: String(err) })
                     return undefined
                 })
+                /**
+                 * 2026-11-26 修正（用户实报 16:43）：
+                 * 群聊会话 cwd 必须是**团队根**，不能只是 `<团队根>/shared/`。
+                 *
+                 * 事故：Lead 把海报文案写到 `<团队根>/12月冬日暖食季_海报文案与朋友圈短文.md`（
+                 * 就是我们自己给它的「团队工作区」根目录），而会话 cwd 是 shared 子目录，于是
+                 * DSH 沙箱判定「写入工作区之外的文件」→ 弹 danger-full-access 授权卡，
+                 * 用户看到「群的工作空间就是这个目录，为什么还要授权」。
+                 *
+                 * 口径：群工作区 = 团队根（tasks/ 与 shared/ 都是它的子目录，用户与模型都这么认）。
+                 * 群会话拿到团队根后，写根目录 / shared/ 都在边界内，不再无谓弹窗；
+                 * 每个**任务会话**仍然各用 `<团队根>/tasks/<taskId8>-<标题>` 保持产物隔离（未动）。
+                 */
                 const base = cleanWorkspacePath(team?.workspacePath) ?? defaultTeamWorkspace(team?.name ?? sessionKey)
-                dir = teamSharedDir(base)
+                dir = base
             } else {
                 // 员工单聊 / test：一律员工自己的默认空间（不再依赖「恰好一个团队」的旧规则）。
                 dir = defaultEmployeeWorkspace(employeeId)

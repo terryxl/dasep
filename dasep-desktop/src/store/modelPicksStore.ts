@@ -136,11 +136,26 @@ export function selectionFromPickId(id: string): StoredModelSelection | null {
  * 而 DSH agent（含数字员工会话）运行时读的是 `settings/describe` 的
  * `agent-default-model`。只写前者会出现「界面显示 GLM、实际跑 doubao」的脱节。
  *
- * 空选择 = 跟随企业默认：把用户层 provider/model 回填成 namespace base，
- * 让 DSH 恢复企业下发的默认，而不是继续用上一次的个人选择。
+ * 空选择 = 跟随默认：**不写** DSH（保持当前值），绝不拿 namespace base 回落覆盖。
+ *
+ * 2026-11-26 修正：单机场景下 namespace base 是陈旧的 `doubao/9`（无函数调用能力，
+ * 跑不了 Agent）。原实现在设置页初始化时用 base 回落写 DSH，把管理员/手工锁定的
+ * `zhipu/GLM-4.7-Flash` 反复冲回 doubao —— 表现为「界面显示 GLM、员工会话实际 doubao」，
+ * 管家派出后 300s idle 超时。改为只认用户显式选定的 id；空/非法 id 一律不动 DSH，
+ * 让「跟随」真正跟随当前 DSH 默认，而不是把 base 当个人选择写回去。
  */
 export async function syncDefaultModelSelection(id: string | undefined): Promise<void> {
   try {
+    const selection = id === undefined ? null : selectionFromPickId(id);
+    if (selection === null) {
+      // 空选择 / id 无法还原：不动 DSH（不回落到 base，避免陈旧 base 覆盖）。
+      log.debug('主模型未显式选定，保留 DSH 当前默认（不回落 base）', {
+        op: 'sync',
+        where: `${WHERE}#syncDefaultModelSelection`,
+        fields: { id: id ?? null },
+      });
+      return;
+    }
     const describe = await client.describeSettings();
     const ns = describe.namespaces.find((n) => n.ns === SETTINGS_NS.defaultModel);
     if (ns === undefined) {
@@ -151,21 +166,7 @@ export async function syncDefaultModelSelection(id: string | undefined): Promise
       return;
     }
     const user = asRecord(ns.user);
-    const selection = id === undefined ? null : selectionFromPickId(id);
-    const base = asRecord(ns.base);
-    const baseProvider = typeof base.provider === 'string' ? base.provider : '';
-    const baseModel = typeof base.model === 'string' ? base.model : '';
-    const next = selection ?? (baseProvider !== '' && baseModel !== ''
-      ? { provider: baseProvider, model: baseModel }
-      : null);
-    if (next === null) {
-      log.warn('主模型 id 无法还原成 DSH provider/model，保留 DSH 当前默认', {
-        op: 'sync',
-        where: `${WHERE}#syncDefaultModelSelection`,
-        fields: { id: id ?? null },
-      });
-      return;
-    }
+    const next = selection;
     const target: Record<string, unknown> = { ...user, provider: next.provider, model: next.model };
     const ops = pathOps([], user, target);
     if (ops.length === 0) return;
