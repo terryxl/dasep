@@ -31,7 +31,7 @@
  *    从模型上下文与视图一并移除该轮的用户消息、模型回答与工具调用）；mock 历史无删除能力。
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
+import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, useAutoScrollbar, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
 import { splitQuotes, type QuoteRef, type MessageModelRequest } from '@dasep-ai/common'
 import { COPY_METADATA_TIP, writeClipboard } from './lib/messageMetadata'
 import { phaseLabelOf, type TurnPhase } from './turnPhase'
@@ -595,6 +595,12 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
   const mentionName = executorMentionName ?? executorName
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  /** 右侧窄滚动条：滚动时显形，停手淡出（与主程序 ChatHistory 同款）。 */
+  const sbRef = useAutoScrollbar<HTMLDivElement>()
+  const attachScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el
+    sbRef(el)
+  }, [sbRef])
   const nearBottomRef = useRef(true)
   /** 「回到底部」浮动钮显隐（滚离底部 > 24px 出现，与壳 ChatHistory 同口径）。 */
   const [showDown, setShowDown] = useState(false)
@@ -883,7 +889,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
 
   return (
     <div className={styles.wrap}>
-      <div className={styles.scroll} ref={scrollRef} onScroll={handleScroll} onWheel={armUserScroll} onTouchMove={armUserScroll} onPointerDown={armUserScroll}>
+      <div className={styles.scroll} ref={attachScrollRef} onScroll={handleScroll} onWheel={armUserScroll} onTouchMove={armUserScroll} onPointerDown={armUserScroll}>
         {showSkel && <HistorySkeletonBlock />}
         {hasMore && (
           <button type="button" className={styles.loadMore} disabled={loadingMore} onClick={onLoadMore}>

@@ -93,13 +93,13 @@
   height: 30px;
   border-radius: 50%;
   border: none;
-  background: var(--brand-grad);
+  background: var(--bg);
   color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 4px 12px var(--brand-35);
+  // box-shadow: 0 4px 12px var(--brand-35);
   transition: transform 0.15s, filter 0.15s;
 }
 
@@ -357,24 +357,25 @@
   margin-bottom: 2px;
 }
 
+/* 2026-11-27 用户口径：角标要小、贴着头像右下角，不再像一枚独立大圆钮。 */
 .ownerBoardBtn {
   position: absolute;
-  right: -3px;
-  bottom: 5px;
+  right: -2px;
+  bottom: 2px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  min-width: 24px;
-  height: 24px;
+  min-width: 16px;
+  height: 16px;
   padding: 0;
   /* 与侧栏底色同色的描边，让角标从头像上「切」出来（不加阴影也干净） */
-  border: 2px solid var(--work-bg);
+  border: 1.5px solid var(--work-bg);
   border-radius: 999px;
-  background: var(--brand-grad);
+  background: var(--bg);
   color: var(--on-accent);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 9px;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
@@ -392,16 +393,16 @@
 }
 
 .ownerBoardGlyph svg {
-  width: 13px;
-  height: 13px;
+  width: 10px;
+  height: 10px;
 }
 
-/* 有待验收：红底白字数字圆点 + 柔光晕 —— 验收是「人该动作」的态，必须跳出来。 */
+/* 有待验收：红底白字小数字角标 + 柔光晕 —— 验收是「人该动作」的态，必须看得见。 */
 .ownerBoardBtnAlert,
 .ownerBoardBtnAlert:hover {
   background: var(--red);
   color: var(--on-accent);
-  box-shadow: 0 0 0 3px var(--red-soft);
+  box-shadow: 0 0 0 2px var(--red-soft);
 }
 
 .ownerBoardBtnAlert:hover {
@@ -410,7 +411,7 @@
 }
 
 .ownerBoardCount {
-  padding: 0 4px;
+  padding: 0 2px;
   text-align: center;
 }
 
@@ -1383,7 +1384,7 @@
   --chat-pad: 8px;
   --composer-pt: 0px;
   // 内边距对齐消息区（.scroll 的 8px），输入盒与消息左右边缘严格对齐
-  padding: 0px 8px;
+  padding: 0px 18px;
   // 询问确认弹层（QuestionOverlay）的覆盖内边距：与输入盒等宽，不盖到 padding 外。
   --ask-overlay-x: 8px;
   --ask-overlay-y: 0px;
@@ -1392,9 +1393,10 @@
 .chatComposer {
   box-sizing: border-box;
   width: 100%;
-  // 与壳 .composer 同款盒型：底色 --bg，边框取同色只留 1px 占位（视觉上等于无描边）
+  // 2026-11-30 用户口径：输入框左右可见淡边框，与消息区 .scroll 的左右边框同宽同色。
+  // 原先 border 取 --bg（等于背景色，视觉上无描边）；现用 --line-soft 让盒型浮出来。
   background: var(--bg);
-  border: 1px solid var(--bg);
+  border: 1px solid var(--line-soft);
   border-radius: 18px;
   overflow: hidden;
   transition: 0.15s;

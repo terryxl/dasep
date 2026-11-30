@@ -160,15 +160,34 @@ export default function OwnerProfile({
 
       {/* 机器人头像 + 右下角任务板角标。
           角标一枚钮两种形态：无待验收 = 低调 layers 图标（hover 才亮）；
-          有待验收 = 红底白字数字圆点（带柔光）—— 不闪不抖，但一定看得见。 */}
+          有待验收 = 红底白字数字圆点（带柔光）—— 不闪不抖，但一定看得见。
+          2026-11-27：角标按钮必须放在 .ownerAvatarWrap **内部**，否则它的 absolute
+          定位相对整张 .ownerCard，会飘到档案卡右下角而不是头像右下角。 */}
       <div className={styles.ownerAvatarWrap}>
         <div className={styles.ownerAvatar} aria-hidden="true">
           <div className={styles.ownerAvatarInner}>
             <IconRobot />
           </div>
         </div>
+        {onOpenTaskBoard && (
+          <button
+            type="button"
+            className={
+              pending > 0 ? `${styles.ownerBoardBtn} ${styles.ownerBoardBtnAlert}` : styles.ownerBoardBtn
+            }
+            onClick={onOpenTaskBoard}
+            title={boardTitle}
+            aria-label={boardTitle}
+          >
+            {pending > 0 ? (
+              <span className={styles.ownerBoardCount}>{pending > 99 ? '99+' : pending}</span>
+            ) : (
+              <span className={styles.ownerBoardGlyph} aria-hidden="true">{ICONS['layers']}</span>
+            )}
+          </button>
+        )}
       </div>
-      
+
       {/* 昵称：居中，双击进入编辑；失焦 / 回车保存，Esc 取消 */}
       {editing ? (
         <input
@@ -193,24 +212,6 @@ export default function OwnerProfile({
           {nick}
         </div>
       )}
-
-      {onOpenTaskBoard && (
-          <button
-            type="button"
-            className={
-              pending > 0 ? `${styles.ownerBoardBtn} ${styles.ownerBoardBtnAlert}` : styles.ownerBoardBtn
-            }
-            onClick={onOpenTaskBoard}
-            title={boardTitle}
-            aria-label={boardTitle}
-          >
-            {pending > 0 ? (
-              <span className={styles.ownerBoardCount}>{pending > 99 ? '99+' : pending}</span>
-            ) : (
-              <span className={styles.ownerBoardGlyph} aria-hidden="true">{ICONS['layers']}</span>
-            )}
-          </button>
-        )}
     </div>
   )
 }

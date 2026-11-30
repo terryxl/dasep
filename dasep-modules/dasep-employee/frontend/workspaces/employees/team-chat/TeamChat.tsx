@@ -36,7 +36,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
@@ -629,6 +629,12 @@ export function TeamChat(props: TeamChatProps) {
     /** 加载更早前的滚动锚点：头部插入后按高度差补回 scrollTop，别把用户甩到底部。 */
     const prependAnchorRef = useRef<{ height: number; top: number } | null>(null)
     const scrollRef = useRef<HTMLDivElement | null>(null)
+    /** 右侧窄滚动条：滚动时显形，停手淡出（与主程序 ChatHistory 同款）。 */
+    const sbRef = useAutoScrollbar<HTMLDivElement>()
+    const attachScrollRef = useCallback((el: HTMLDivElement | null) => {
+        scrollRef.current = el
+        sbRef(el)
+    }, [sbRef])
     const nearBottomRef = useRef(true)
     /** 上滑到顶自动加载更早的滚动互斥锁：一次加载完成前不重复请求同一页。 */
     const loadMoreGuardRef = useRef(false)
@@ -1227,7 +1233,7 @@ export function TeamChat(props: TeamChatProps) {
                     )}
                 </div>
             ) : (
-            <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} onWheel={armUserScroll} onTouchMove={armUserScroll} onPointerDown={armUserScroll}>
+            <div className={styles.scroll} ref={attachScrollRef} onScroll={onScroll} onWheel={armUserScroll} onTouchMove={armUserScroll} onPointerDown={armUserScroll}>
                 {chat.loading && chat.messages.length === 0 && <TeamHistorySkeletonBlock />}
                 {/* {!chat.loading && chat.messages.length === 0 && (
                     <div className={styles.hint}>暂无消息，群聊讨论从这里开始。</div>

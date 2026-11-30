@@ -52,22 +52,44 @@
 
 /* 消息滚动区。
    gap 40px / 内边距与单聊 .scroll 同口径（对齐「新建任务」对话窗口的消息间距）。
-   ⚠️ 不要 scrollbar-gutter / 不要可见滚动条：输入盒（.chatComposerWrap）左右内边距 8px
-   （2026-11-13 由 12px 调小），滚动条若占位会让气泡边缘比输入盒内收 8~15px，两栏就不等宽了。 */
+   2026-11-27 用户口径：右侧滚动条必须看得见 —— 恢复窄滚动条（4px / 仅滚动时出现），
+   与主程序 ChatHistory 同一套写法。不设 scrollbar-gutter，避免把消息区整块挤窄。 */
 .scroll {
   box-sizing: border-box;
   flex: 1;
   min-height: 0;
+  /* 2026-11-30 用户口径：群聊窗口不显示横向滚动条（与单聊 .scroll 同口径）。
+     overflow-y:auto 会把 overflow-x 也带成 auto，超宽内容就冒横向滚动条；显式钉死 hidden。 */
+  overflow-x: hidden;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 40px;
+  /* 左右各让出 8px，与输入盒的 8px 内缩对齐；左右淡边框与单聊同一套。 */
+  margin: 0 8px;
+  // border-left: 1px solid var(--line-soft);
+  // border-right: 1px solid var(--line-soft);
   padding: 16px 8px 18px;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+.scroll[data-sb="on"] {
+  scrollbar-color: var(--line-soft) transparent;
 }
 .scroll::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+  width: 8px;
+}
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scroll::-webkit-scrollbar-thumb {
+  background: var(--line-soft);
+  border-radius: 3px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.scroll[data-sb="on"]::-webkit-scrollbar-thumb {
+  opacity: 1;
 }
 
 /* 空态 / 加载提示 */

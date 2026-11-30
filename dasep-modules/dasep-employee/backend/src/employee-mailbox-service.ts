@@ -53,7 +53,12 @@ export interface EmployeeMailboxSendResult {
 
 /** 员工间消息服务（注入 mailbox/员工 store + 会话服务）。 */
 export interface EmployeeMailboxService {
-    send(fromId: string, toId: string, message: string): Promise<EmployeeMailboxSendResult>
+    /**
+     * 员工间消息。**可选 teamId**（2026-11-27）：传入 = 群内协作 —— 写一条群时间线消息 +
+     * 用群维度会话唤醒对方（回复回群）；不传 = 保持旧行为，投递到收件员工单聊主线。
+     * 只有 `teammate_message` 走群路径，其余调用点（RPC / 求助 / 答复 / 叫停通知）不传、零回归。
+     */
+    send(fromId: string, toId: string, message: string, teamId?: string): Promise<EmployeeMailboxSendResult>
     /** S15b：任务派发 → 收件员工会话（kind='task'，payload 含任务信息）；from 须 active 员工 UUID（发起方，通常团队 Lead）。 */
     dispatchTask(toId: string, fromId: string, task: { id: string; title: string; teamId?: string }): Promise<EmployeeMailboxSendResult>
     /** S19：会议轮次提醒 → 收件员工会话（kind='notice'）；投递文案含议题与轮次。 */
@@ -174,6 +179,14 @@ export function createEmployeeMailboxService(deps: {
     }
 
     /**
+     * 群内协作消息投递（2026-11-27）：投喂收件员工的**群维度会话**，让它的回复回写群。
+     * 只投会话、不再写群时间线 —— 时间线那条在 send 首次已写，崩溃重投不能重复。
+     */
+    async function deliverTeam(messageId: string, toId: string, teamId: string, text: string): Promise<boolean> {
+        return (await claimAndDeliver(messageId, () => deps.sessions.sendTeamChat(toId, teamId, text))) !== null
+    }
+
+    /**
      * S37 任务投递：sendTaskChat 投喂收件员工**每任务独立会话**（子键 = taskId）；
      * 与 deliver 同款「成功 markDelivered / 失败留 queued」语义。
      * 返回投喂成功的会话 id（null = 失败）——「执行中追加」靠它登记运行轮次。
@@ -252,25 +265,59 @@ export function createEmployeeMailboxService(deps: {
     }
 
     return {
-        async send(fromId, toId, message): Promise<EmployeeMailboxSendResult> {
+        async send(fromId, toId, message, teamId?): Promise<EmployeeMailboxSendResult> {
             const text = typeof message === 'string' ? message.trim() : ''
             if (text === '') throw new Error('消息不能为空')
             if (fromId === toId) throw new Error('不能给自己发消息，请选择其他收件员工')
             const [from, to] = [await requireActiveEmployee(fromId), await requireActiveEmployee(toId)]
-            // 落盘（不丢）：返回前已持久。
+            const team = typeof teamId === 'string' ? teamId.trim() : ''
+            // 落盘（不丢）：payload 带上 teamId，recoverPending 崩溃重投时据此还原群路径。
             const msg = await deps.mailbox.enqueue({
                 mailbox: to.id,
                 sender: from.id,
                 kind: 'chat',
-                payload: JSON.stringify({ text, from: from.id, fromName: from.name }),
+                payload: JSON.stringify({ text, from: from.id, fromName: from.name, ...(team !== '' ? { teamId: team } : {}) }),
             })
-            const delivered = await deliver(msg.id, to.id, `[同事消息·${from.name}] ${text}`)
+            const body = `[同事消息·${from.name}] ${text}`
+            let delivered = false
+            if (team !== '') {
+                // 2026-11-27 用户口径「群里协作的内容都要在群里」：此前 teammate_message 走
+                // sendChat 灌进收件员工**单聊主线**，而 employee-reply 只放行 team/task 会话回群
+                // → 协作消息只出现在某个员工的私聊面板、群里永远看不到。改成两步：
+                //  ① 群时间线写一条可见消息（senderKind='employee'，host 只对 human 做意图
+                //     投喂，不会循环唤起全员；与 employee-reply 回写群是同一种安全写法）；
+                //  ② 用**群维度会话**唤醒对方（chatKind='team'），对方回复由 employee-reply 回写群。
+                if (deps.chat !== undefined) {
+                    try {
+                        await deps.chat.send({
+                            teamId: team,
+                            senderKind: 'employee',
+                            senderId: from.id,
+                            senderName: from.name,
+                            content: body,
+                        })
+                    } catch (err) {
+                        // 群时间线写失败不阻断会话投递（正文仍会经会话回复进群）。
+                        log().warn('协作消息写群时间线失败（不阻断投递）', {
+                            where: `${WHERE.file}#send`,
+                            teamId: team,
+                            messageId: msg.id,
+                            error: String(err),
+                        })
+                    }
+                }
+                delivered = await deliverTeam(msg.id, to.id, team, body)
+            } else {
+                // 未指定团队（RPC / 求助 / 答复 / 叫停通知）→ 维持旧行为，投单聊主线。
+                delivered = await deliver(msg.id, to.id, body)
+            }
             log().info('员工留言投递', {
                 where: `${WHERE.file}#send`,
                 fromId: from.id,
                 toId: to.id,
                 messageId: msg.id,
                 delivered,
+                viaTeam: team !== '',
             })
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
@@ -518,10 +565,14 @@ export function createEmployeeMailboxService(deps: {
                 }
                 let text = ''
                 let fromName: string | undefined
+                let teamId = ''
                 try {
-                    const payload = JSON.parse(m.payload) as { text?: unknown; fromName?: unknown }
+                    const payload = JSON.parse(m.payload) as { text?: unknown; fromName?: unknown; teamId?: unknown }
                     text = typeof payload.text === 'string' ? payload.text : ''
                     fromName = typeof payload.fromName === 'string' ? payload.fromName : undefined
+                    // 2026-11-27：群内协作消息落盘时带 teamId，崩溃重投必须还原群路径，
+                    // 否则会退回单聊主线 —— 对方永远收不到、群里也看不到回复。
+                    teamId = typeof payload.teamId === 'string' ? payload.teamId.trim() : ''
                 } catch (err) {
                     text = ''
                     log().warn('recoverPending 消息 payload 解析失败（兜底投出）', {
@@ -533,7 +584,10 @@ export function createEmployeeMailboxService(deps: {
                 // 兜底：payload 异常/空文本也投出去（避免不可恢复消息永久卡队列）。
                 const body = text !== '' ? text : '（消息体缺失，恢复投递）'
                 const prefix = fromName !== undefined ? `[同事消息·${fromName}] ` : '[同事消息] '
-                await attemptDeliver(() => deliver(m.id, m.mailbox, `${prefix}${body}`))
+                const full = `${prefix}${body}`
+                await attemptDeliver(() => teamId !== ''
+                    ? deliverTeam(m.id, m.mailbox, teamId, full)
+                    : deliver(m.id, m.mailbox, full))
             }
             return delivered
         },

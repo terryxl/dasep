@@ -101,10 +101,30 @@ export function collabSessionIdOf(agent: unknown): string {
     return typeof a.session?.id === 'string' ? a.session.id : ''
 }
 
-/** 文本输出渲染（DSH 接受 {type:'text',text} 块）。 */
+/**
+ * 文本输出渲染（DSH 接受 {type:'text',text} 块）。
+ *
+ * ⚠️ 2026-11-27 修「value must be an object」：协作工具的 `execute` 绝大多数返回**字符串**
+ * （`已汇报：…` / `已派发 5 个任务…`），只有 `toolError()` 返回对象。此前 schema 写死
+ * `{type:'object'}`，DSH `pipeline.ts#createSuccessResult` 会用 `output.schema` 校验
+ * **execute 的返回值**（不是 render 的输出），字符串一律命中 `json-schema.ts` 的
+ * `"value" must be an object` → `contracts.ts#ToolOutputError` 包装成
+ * `tool "X" returned invalid output` 回灌模型。工具其实执行成功了，模型却以为全挂了，
+ * 于是反复重试 `task_assign`（一次请求建出两套汇总主任务）、用文件工具兜底、向人索要数据。
+ *
+ * 修法：`oneOf` 同时放行 string 与 object。vendor 的 schema 校验器明确支持 `oneOf`
+ * （`json-schema.ts` 关键词子集 type/oneOf/… ；运行时 `matches === 1` 判据）。
+ * `render` 本来就能处理两种值，所以模型看到的文本**完全不变**，也不动 vendor（只读）。
+ * 注意：不能用 `type: ['string','object']` —— vendor 明确拒绝 type 数组。
+ */
 function textOutput(): EmployeeCollabToolDefinition['output'] {
     return {
-        schema: { type: 'object', additionalProperties: true },
+        schema: {
+            oneOf: [
+                { type: 'string' },
+                { type: 'object', additionalProperties: true },
+            ],
+        },
         render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
     }
 }
@@ -166,6 +186,31 @@ export interface EmployeeCollabToolsDeps {
 
 /** 创建协作工具集（index.ts apply 时调用一次并逐个 register）。 */
 export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): EmployeeCollabToolDefinition[] {
+    /**
+     * 派活幂等窗口（2026-11-27）：同会话 + 完全相同 tasks 的 `task_assign` 在窗口内只生效一次。
+     *
+     * 起因：`textOutput()` 输出契约坏掉时，工具其实建了任务，模型却收到「输出非法」错误回执 →
+     * 反复重试 `task_assign`，一次真人请求建出两套一模一样的汇总主任务 + 一堆重复子任务。
+     * 契约已修，但这里是**第二道防线**：任何原因（模型重试 / 传输重投 / 会话回放）造成的
+     * 同参数重复调用都不再重复落板。用进程内时间窗而非 DB `sourceKey` 永久幂等 —— 周期活
+     * 本就该走 routine_manage，不该让「以后再派同样标题」被永久挡住。
+     */
+    const ASSIGN_DEDUP_WINDOW_MS = 5 * 60 * 1000
+    const recentAssigns = new Map<string, { at: number; text: string }>()
+    /**
+     * 生成指纹 + 顺手清理过期条目（防内存缓涨）。
+     * 2026-11-27：指纹只取「标题 + 负责人 + 目标」，不取 description —— 模型重试时
+     * 同一批活的描述常会换个说法，连描述一起 hash 会让幂等形同虚设（实测过一次真人
+     * 请求落两套父任务：父标题一字不差，5 个子任务描述全被改写）。
+     */
+    const assignFingerprint = (parts: { sid: string; teamId: string; goal: string; tasks: { title: string; assignee: string }[] }): string => {
+        const now = Date.now()
+        for (const [k, v] of recentAssigns) if (now - v.at >= ASSIGN_DEDUP_WINDOW_MS) recentAssigns.delete(k)
+        return JSON.stringify({
+            ...parts,
+            tasks: parts.tasks.map((t) => `${t.title}|${t.assignee}`),
+        })
+    }
     /** 收尾动作的窄依赖（见 employee-task-settle.ts：RPC 的验收路径用的是同一个实现）。 */
     const settleDeps: TaskSettleDeps = {
         taskBoard: deps.taskBoard,
@@ -700,7 +745,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             name: 'teammate_message',
             description:
                 '【协作必需】给同队的数字员工同事发消息（需要配合、交接、请教时用）。' +
-                '对方会在其会话里收到「[同事消息·你的名字] 正文」。',
+                '协作内容会同步到团队群里并在群里唤醒对方，对方回复也进群，不在私聊里。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -721,14 +766,38 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const to = await resolveTeammate(toName)
                 if (to === undefined) return toolError(`找不到名为「${toName}」的在职员工。用花名册上的准确员工名重试。`)
                 if (to.id === emp.id) return toolError('不能给自己发消息。')
-                const result = await deps.mailbox.send(emp.id, to.id, content)
+                // 2026-11-27 用户口径「员工在群里 → 协作都在群里」：与群提示词同源，
+                // 按**当前会话维度**动态解析团队，多群不串群。此前 teammate_message 一律走
+                // 单聊主线 → 协作消息 + 对方整轮思考/回复全落在某个员工的私聊面板，群里看不到。
+                let teamId: string | undefined
+                const dim = await sessionDimOf(exec)
+                if (dim !== null) {
+                    if (dim.chatKind === 'team' && dim.sessionKey !== '') {
+                        teamId = dim.sessionKey
+                    } else if (dim.chatKind === 'task' && dim.sessionKey !== '') {
+                        // task 会话子键是 taskId —— 反查任务所属团队，别拿目录名当团队 id。
+                        try {
+                            const owner = await deps.taskBoard.get(dim.sessionKey)
+                            if (owner !== undefined) teamId = owner.teamId
+                        } catch {
+                            /* 非 UUID / 任务已删：落到下面的共同团队兜底 */
+                        }
+                    }
+                }
+                if (teamId === undefined) {
+                    // 单聊/试聊会话没有群上下文：取双方**唯一**共同团队；多个则不猜（交回单聊）。
+                    const [mine, theirs] = [await teamsOf(emp.id), await teamsOf(to.id)]
+                    const common = mine.filter((m) => theirs.some((x) => x.id === m.id))
+                    if (common.length === 1) teamId = common[0]!.id
+                }
+                const result = await deps.mailbox.send(emp.id, to.id, content, teamId)
                 auditLog({
                     actorKind: 'employee',
                     employeeId: emp.id,
                     userId,
                     action: 'mailbox/send-tool',
                     target: to.name,
-                    detailJson: JSON.stringify({ delivered: result.delivered, chars: content.length }),
+                    detailJson: JSON.stringify({ delivered: result.delivered, chars: content.length, teamId: teamId ?? null }),
                 })
                 return result.delivered
                     ? `消息已送达「${to.name}」。`
@@ -1166,11 +1235,52 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const gate = await leadTeamOf(emp, parsed.value.teamName)
                 if ('error' in gate) return toolError(gate.error)
                 const team = gate.team
+                // 派活幂等（2026-11-27）：同会话 + 完全相同 tasks 在窗口内只落板一次。
+                // 命中即返回首次结果（含各 taskId / 父任务 id）——模型据此判定「已派发」，不再重试。
+                const sid = collabSessionIdOf(exec.agent)
+                const fp = assignFingerprint({
+                    sid,
+                    teamId: team.id,
+                    goal: parsed.value.goal ?? '',
+                    tasks: parsed.value.tasks,
+                })
+                const cached = recentAssigns.get(fp)
+                if (cached !== undefined && Date.now() - cached.at < ASSIGN_DEDUP_WINDOW_MS) {
+                    log().info('task_assign 幂等命中：同会话同参数重复调用，直接返回首次结果（不重复建任务）', {
+                        where: `${WHERE.file}#tool:task_assign()`,
+                        fields: { teamId: team.id, taskCount: parsed.value.tasks.length, withinMs: Date.now() - cached.at },
+                    })
+                    return cached.text
+                }
                 // 任务↔会话隔离（2026-11-04）：按发起会话盖来源章。单聊/试聊里派的任务
                 // 不进任何群（播报跳过），任务列表只在来源单聊出现；群里派的照旧进群。
                 const dim = await sessionDimOf(exec)
                 const origin = dim !== null ? originOf(dim) : null
                 const fromTeamChat = origin?.originKind === 'team'
+                // DB 近因兜底（2026-11-27）：进程内 recentAssigns 在 DSH 重启后清空，
+                // 且模型把子任务描述改写后连放宽后的指纹也可能漏。以「同团队 + 同来源会话 +
+                // 同批标题 + 5 分钟」查任务板，确认已经落过一套就原地返回，绝不重建第二套。
+                // 只查未完结的根任务：用户真要重派同一批活，可先关掉旧的再派（或用 routine）。
+                const batchTitle = parsed.value.goal ?? `${parsed.value.tasks[0]!.title} 等 ${parsed.value.tasks.length} 项`
+                const dupRoot = (await deps.taskBoard.listByTeams([team.id])).find(
+                    (t) =>
+                        t.parentTaskId === null &&
+                        t.status !== 'completed' &&
+                        t.status !== 'cancelled' &&
+                        t.status !== 'dead_letter' &&
+                        t.title === batchTitle &&
+                        Date.now() - t.createdAt < ASSIGN_DEDUP_WINDOW_MS &&
+                        t.originKind === (origin?.originKind ?? null) &&
+                        t.originKey === (origin?.originKey ?? null),
+                )
+                if (dupRoot !== undefined) {
+                    const dupText = `这批任务已经在任务板上了（父任务「${dupRoot.title}」，taskId ${dupRoot.id}），没有重复创建。要推进请直接查看任务板，不要重新派发。`
+                    log().info('task_assign 幂等命中（DB 近因）：同会话同批标题 5 分钟内已有父任务，跳过重建', {
+                        where: `${WHERE.file}#tool:task_assign()`,
+                        fields: { teamId: team.id, taskCount: parsed.value.tasks.length, existingRootId: dupRoot.id, ageMs: Date.now() - dupRoot.createdAt },
+                    })
+                    return dupText
+                }
                 // 成员缓存：同一批里重复派给同一个人时不再重复 addMember。
                 const memberIds = new Set<string>(
                     team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
@@ -1394,7 +1504,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         fromTeamChat,
                     },
                 })
-                return head + failText
+                const resultText = head + failText
+                // 只在整批成功时缓存：部分失败时允许重试补齐，不把半截结果钉死在去重窗口内。
+                if (failures.length === 0 && done.length > 0) {
+                    recentAssigns.set(fp, { at: Date.now(), text: resultText })
+                }
+                return resultText
             },
         },
         {
