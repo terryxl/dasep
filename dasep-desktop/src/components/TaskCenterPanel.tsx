@@ -30,10 +30,11 @@ import {
   type RerunSource,
 } from "@dasep-ai/component";
 import type { TaskFollowValue, TaskJobView } from "@dasep-ai/component/src/chat-view/services/types.ts";
-import { 
+import {
   refreshTaskCenter,
   requestTaskKill,
   respondApprovalTicket,
+  setTaskCenterPanelOpen,
   useTaskCenter,
 } from "../store/taskCenterStore.ts";
 import { requestFocusTool } from "@dasep-ai/component/src/chat-view/store/toolFocusStore.ts";
@@ -276,6 +277,12 @@ export default function TaskCenterPanel({
 }) {
   const snap = useTaskCenter();
   const { metaRows } = useSessionList();
+
+  // 面板挂载 = 处于展开态：启动 3s 综合轮询；卸载即关闭（顶栏入口常驻但不触发轮询）。
+  useEffect(() => {
+    setTaskCenterPanelOpen(true);
+    return () => setTaskCenterPanelOpen(false);
+  }, []);
 
   /**
    * 正在裁决的审核单 id（按钮禁用 + 文案切换）。

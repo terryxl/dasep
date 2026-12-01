@@ -87,6 +87,11 @@ export const EMPLOYEE_LEAD_TOOL_IDS = [
      */
     'team_provision_preview',
     'team_provision_commit',
+    /**
+     * 2026-12-01：创建员工并加入当前团队（不新建团队）。与建团队一样是持久写入，
+     * Lead 专属 + 工具内二次真人确认，普通员工不可见。
+     */
+    'employee_create',
 ] as const
 
 /** Lead 专属工具集合。 */
@@ -113,7 +118,7 @@ export type EmployeeLeadToolId = (typeof EMPLOYEE_LEAD_TOOL_IDS)[number]
  * 这里只让两个新工具不被 `employeeDenyTools` 摘掉；非 Lead 会话仍由
  * `employee-assembly.ts` 按 `EMPLOYEE_LEAD_TOOL_IDS` 从 wire 摘除，execute 内还有身份校验。
  */
-export const TEAM_PROVISION_TOOL_IDS = ['team_provision_preview', 'team_provision_commit'] as const
+export const TEAM_PROVISION_TOOL_IDS = ['team_provision_preview', 'team_provision_commit', 'employee_create'] as const
 const TEAM_PROVISION_TOOL_SET: ReadonlySet<string> = new Set<string>(TEAM_PROVISION_TOOL_IDS)
 
 export function keepCollabTools(deny: readonly string[]): string[] {
@@ -646,7 +651,7 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
           '②派完在团队聊天室（team_chat_say）用一段话播报分工，让真人看得见谁在做什么；' +
           '③有人问进度/要叫停时：先 team_task_status 看真实状态再回答（不要凭印象编），要停就用 task_cancel 并写 reason；' +
           '④团队里没有合适的人时用 team_form 组新群，或直接 task_assign 给不在群里的员工（系统会自动把他拉进来）；' +
-          '⑤你自己也可以接活（task_report / task_complete），但优先把执行分给专长员工；' +
+          '⑤执行活原则上**不要自己接**：task_assign 的 assignee 必须填团队里擅长该项的员工，绝对不要填你自己的名字（「文档是我写的/需求是我理清的」不是自接理由）；只有在团队里确实没有其他在职成员、或该项无人能胜任且你已在群里说明原因时，才允许自派并自己 task_report / task_complete；' +
           '⑥成员卡在「需要授权」时（有人问「他怎么不动了」、或你在 team_task_status 看到进度停滞）：先用 team_pending_approvals 看挂起请求，' +
           '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。' +
           '⑦派活时区分串行与并行：串行任务（有严格先后、前一个没做完后一个不能动）→ 派给同一个人让他依次做，或给不同人时在每项加 after（前置任务 id）形成依赖，系统会等前置完成才解锁下一个；并行任务（彼此独立、可同时开工）→ 一次 task_assign 派给多个不同员工、不要加 after。' +

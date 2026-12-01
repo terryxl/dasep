@@ -16,6 +16,7 @@ import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { SYSTEM_USER_ID } from './employee-identity.ts'
 // 汇总容器收口（2026-11-26）：子任务全部终态时，父容器自动完成。
 import { isContainerTask } from './domain/task-container.ts'
+import { hasChatBody, stripReasoningBlocks } from './chat-reasoning.ts'
 
 /** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
 const log = () => getDefaultLogger('dasep-employee.task')
@@ -54,6 +55,11 @@ export interface TaskSettleDeps {
             kind?: 'task' | 'collect' | 'approval'
         }): Promise<unknown>
     }
+    /**
+     * 2026-12-01：交付小结里出现【待确认】时，把「只写在文本里」的占位升级为结构化补问。
+     * 可选装配：工单运行时没起来时不影响交付播报。
+     */
+    docConfirm?: (input: { taskId: string; teamId: string; question: string }) => void | Promise<void>
 }
 
 /** 播报失败一律吞掉：任务板状态已经落库了，聊天室少一条消息不该让它看起来没完成。 */
@@ -126,11 +132,31 @@ export async function announceSubmitted(
     employee: { id: string; name: string },
     summary: string,
 ): Promise<void> {
+    const clean = stripReasoningBlocks(summary)
     const mention = await leadMention(deps, task, employee.id)
-    const tail = summary.trim() === '' ? '' : `：${summary.trim()}`
+    const tail = clean === '' ? '' : `：${clean}`
     // L9（2026-11-09）：带上 task id。一句「已交付任务「X」」在有多条同名任务/一串子任务时
     // 没人分得清是哪条 —— 管家与真人都要能凭这句话直接回任务板定位。
     await say(deps, task, employee, `${mention}${employee.name} 已交付任务「${task.title}」${tail}（待验收｜任务 ${task.id}）`)
+    // 2026-12-01：交付里写「含 N 处【待确认】」却没有人能点、没有记录可查，闭环就断了。
+    // 这里落成结构化补问（同一任务幂等），答复只补信息、不建工单。
+    if (deps.docConfirm !== undefined && hasChatBody(clean) && /【待确认】|待确认|未确认/.test(clean)) {
+        try {
+            const count = (clean.match(/【待确认】|待确认|未确认/g) ?? []).length
+            const question = [
+                `任务「${task.title}」（${task.id}）的交付小结里还有 ${count} 处【待确认】／未确认信息：`,
+                clean.length > 600 ? `${clean.slice(0, 600)}…` : clean,
+                '',
+                '请直接回复补充结果；回复「跳过」表示暂不补充。答复只记录信息，不会重新派活。',
+            ].join('\n')
+            await deps.docConfirm({ taskId: task.id, teamId: task.teamId, question })
+        } catch (err) {
+            log().warn('交付材料待确认转结构化问询失败（不影响交付）', {
+                where: `${WHERE.file}#announceSubmitted()`,
+                fields: { taskId: task.id, error: String(err) },
+            })
+        }
+    }
     log().info('员工交付已播报（任务转入待验收）', {
         where: `${WHERE.file}#announceSubmitted()`,
         fields: { taskId: task.id, teamId: task.teamId, employeeId: employee.id, hasSummary: summary.trim() !== '' },
@@ -533,14 +559,8 @@ function renderTaskLine(task: TeamTask): string {
  * 失败只 warn：收口是附加动作，不能反过来阻断结算。
  */
 export async function notifyLeadCollect(deps: TaskSettleDeps, task: TeamTask, trigger: string): Promise<void> {
-    if (deps.mailbox.notifyTaskIntent === undefined) {
-        // 没有这条能力 = 收口整条链不存在（装配缺失），必须比「投喂失败」更显眼。
-        log().warn('管家收口跳过：mailbox.notifyTaskIntent 未注入（本进程收口链不可用）', {
-            where: `${WHERE.file}#notifyLeadCollect()`,
-            fields: { taskId: task.id, trigger },
-        })
-        return
-    }
+    // 2026-12-01：不再依赖 mailbox.notifyTaskIntent 是否注入 —— 收口汇总改助理零模型直发
+    //（deps.chat.send），即使 mailbox 没装配也照样能把结论发到群里，不该再静默跳过。
     // 任务↔会话隔离：单聊/任务会话里派的活不进群，也不占用管家的收口轮次。
     if (task.originKind !== undefined && task.originKind !== null && task.originKind !== 'team') {
         log().info('管家收口跳过：任务不属于群聊来源（单聊/任务会话自闭环）', {
@@ -603,17 +623,19 @@ export async function notifyLeadCollect(deps: TaskSettleDeps, task: TeamTask, tr
             return
         }
         collectSentAt.set(dedupKey, now)
-        await deps.mailbox.notifyTaskIntent({
-            toLeadId: leadId,
-            fromId: leadId,
-            teamId: task.teamId,
-            originalText: text,
-            senderName: '任务看板',
-            kind: 'collect',
-        })
-        log().info('任务结算后已叫醒管家收口', {
+        // 2026-12-01：收口汇总改**助理零模型直发**，不再投喂管家走模型。
+        // 旧链路 notifyTaskIntent(kind:'collect') 把「请汇总」塞进管家群会话（长历史，
+        // 10:14~10:24 同会话已跑 4 轮）→ 模型要么 end 聚合为空、要么 context overflow，
+        // 4 分钟超时后由巡检以管家身份发「暂无汇总结果」，看起来像管家答非所问。
+        // 本批/单条的结论文本上面已由 renderTaskLine 拼全（含状态、产出、终止原因），
+        //不需要模型再「总结一遍」——由助理以系统身份直发即可，零延迟、零溢出。
+        // text 首行在批次分支已写明「本批共 N 条任务已全部结束（完成 x / 终止 y）」，
+        // 单条分支就是 renderTaskLine 的一行结论 —— 不再套一层「请管家汇总」。
+        const collectLine = `📋 任务收口小结：\n${text}`
+        await say(deps, task, { id: 'system', name: '助理' }, collectLine)
+        log().info('任务结算后已由助理直发收口小结（不再投喂管家）', {
             where: `${WHERE.file}#notifyLeadCollect()`,
-            fields: { taskId: task.id, trigger, batch: batch !== null, chars: text.length },
+            fields: { taskId: task.id, trigger, batch: batch !== null, chars: collectLine.length, leadId },
         })
     } catch (err) {
         log().warn('管家收口投喂失败（不阻断结算）', {

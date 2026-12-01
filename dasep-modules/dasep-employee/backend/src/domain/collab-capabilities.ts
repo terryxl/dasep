@@ -33,7 +33,7 @@ export const COLLAB_CAPABILITIES: readonly CollabCapabilityOption[] = [
     { value: 'routine_manage', label: 'routine_manage · 设置我的周期职责', group: 'collab' },
 ]
 
-/** 团队协调者（Lead）专属（10 项）：派活 / 看板 / 改单 / 叫停 / 组群 / 审批。 */
+/** 团队协调者（Lead）专属（11 项）：派活 / 看板 / 改单 / 叫停 / 组群 / 审批 / 建人入群。 */
 export const LEAD_CAPABILITIES: readonly CollabCapabilityOption[] = [
     { value: 'team_form', label: 'team_form · 组建团队', group: 'lead' },
     { value: 'task_assign', label: 'task_assign · 派活给成员', group: 'lead' },
@@ -45,6 +45,7 @@ export const LEAD_CAPABILITIES: readonly CollabCapabilityOption[] = [
     { value: 'approval_decide', label: 'approval_decide · 批准/拒绝授权', group: 'lead' },
     { value: 'team_provision_preview', label: 'team_provision_preview · 建团队预览', group: 'lead' },
     { value: 'team_provision_commit', label: 'team_provision_commit · 确认建团队', group: 'lead' },
+    { value: 'employee_create', label: 'employee_create · 创建员工加入本群', group: 'lead' },
 ]
 
 /** 向导下拉的完整协作能力项（普通协作 + Lead 专属）。 */

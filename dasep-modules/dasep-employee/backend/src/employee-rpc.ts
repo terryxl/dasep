@@ -34,7 +34,7 @@ import { type ISkillStore, type ImBindingWire, type ImChannelId, type ImBindingT
 import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
-import { defaultTeamWorkspace, ensureDir, workspacesRoot } from './workspace-defaults.js'
+import { defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, workspacesRoot } from './workspace-defaults.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
@@ -184,6 +184,8 @@ export const EMPLOYEE_METHODS = {
   taskTimeline: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTimeline`,
   /** 任务产物（产物页）：团队工作空间里任务开工（claimedAt，缺省 createdAt）之后新写出的文件 */
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
+  /** 历史产物（任务板「发布任务」左侧）：按筛选目标=群/员工/全部，扫对应工作空间全量文件（mtime 倒序） */
+  workspaceArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/workspaceArtifacts`,
   /** 任务 token 用量（审计报告页「token消耗」列）：taskId → 各会话累计（host 用量账本） */
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   /** 任务执行历史（2026-11-26）：每一次执行（第几次/谁跑的/哪条会话/起止/结果/失败原因） */
@@ -407,7 +409,8 @@ export interface TaskArtifactItem {
  */
 export interface TaskArtifactGroup {
   root: string
-  source: 'session' | 'team-fallback'
+  /** team-history/employee-history = 历史产物：工作空间全量文件（不按任务开工时间过滤）。 */
+  source: 'session' | 'team-fallback' | 'team-history' | 'employee-history'
   items: TaskArtifactItem[]
   /** 该根扫描失败时的原因（items 为空）；正常为 null */
   note: string | null
@@ -606,6 +609,8 @@ export function employeeChannelMethods(
     teams: teamStore,
     employees: employeeStore,
     mailbox: mailboxService,
+    // 2026-12-01：交付小结里的【待确认】落成结构化补问；工单运行时未装配时静默跳过。
+    docConfirm: (input) => ticketService?.askDocConfirm(input),
   }
   /**
    * 求助/答复的窄依赖（与员工工具、tick 共用 `employee-task-ask.ts`）。
@@ -1995,6 +2000,62 @@ export function employeeChannelMethods(
       }
       return { groups, note: null }
     },
+    /**
+     * 历史产物（2026-11-30）：任务板头部「发布任务」左侧入口，按当前筛选目标扫对应工作空间。
+     *
+     * target：`team:<id>` = 该群工作空间；`emp:<id>` = 该员工单聊工作空间；
+     * 空串 = 全部（群根 + 员工根都扫，每组仍各自按 mtime 倒序）。
+     *
+     * 与 `taskArtifacts` 的区别：**不按任务开工时间过滤** —— 任务删库后留在工作空间根目录的
+     * .md 产物仍要能翻出来（用户明确「产物是故意没删的」）。`listWorkspaceFiles(root, 0)`
+     * 已按 mtime 倒序。读不到目标（已删）→ 明确报错，不静默扫别处。
+     */
+    'employee/workspaceArtifacts': async (args): Promise<TaskArtifactsResult> => {
+      const target = typeof args.target === 'string' ? args.target.trim() : ''
+      interface ScanSpec { root: string; source: 'team-history' | 'employee-history' }
+      const specs: ScanSpec[] = []
+      const pushTeam = async (id: string): Promise<void> => {
+        const team = await teamStore.get(id).catch((err) => {
+          logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'workspaceArtifacts.teamGet' }, err, { teamId: id })
+          return undefined
+        })
+        if (team === undefined) throw new Error(`群聊不存在: ${id}`)
+        const configured = typeof team.workspacePath === 'string' ? team.workspacePath.trim() : ''
+        specs.push({ root: configured !== '' ? configured : defaultTeamWorkspace(team.name), source: 'team-history' })
+      }
+      const pushEmployee = async (id: string): Promise<void> => {
+        const emp = await employeeStore.get(id).catch((err) => {
+          logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'workspaceArtifacts.employeeGet' }, err, { employeeId: id })
+          return undefined
+        })
+        if (emp === undefined) throw new Error(`数字员工不存在: ${id}`)
+        specs.push({ root: defaultEmployeeWorkspace(id), source: 'employee-history' })
+      }
+      if (target.startsWith('team:')) await pushTeam(target.slice(5))
+      else if (target.startsWith('emp:')) await pushEmployee(target.slice(4))
+      else if (target === '') {
+        const [teams, employees] = await Promise.all([teamStore.list(), employeeStore.list()])
+        for (const t of teams) {
+          const configured = typeof t.workspacePath === 'string' ? t.workspacePath.trim() : ''
+          specs.push({ root: configured !== '' ? configured : defaultTeamWorkspace(t.name), source: 'team-history' })
+        }
+        for (const e of employees) specs.push({ root: defaultEmployeeWorkspace(e.id), source: 'employee-history' })
+      } else throw new Error(`未知的筛选目标: ${target}`)
+
+      const groups: TaskArtifactGroup[] = []
+      for (const spec of specs) {
+        try {
+          groups.push({ root: spec.root, source: spec.source, items: await listWorkspaceFiles(spec.root, 0), note: null })
+        } catch (err) {
+          logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'workspaceArtifacts.scan' }, err, { root: spec.root, target })
+          groups.push({ root: spec.root, source: spec.source, items: [], note: `扫描工作空间失败：${err instanceof Error ? err.message : String(err)}` })
+        }
+      }
+      if (groups.length === 0) {
+        return { groups: [], note: '当前没有群聊或数字员工，工作空间里自然也没有产物。' }
+      }
+      return { groups, note: null }
+    },
     // ---------- 任务执行历史（2026-11-26；用户口径「认领后应该有每次的执行历史」） ----------
     /**
      * 某个任务的全部执行历史（按开始时间升序）。
@@ -2678,7 +2739,7 @@ export function employeeChannelMethods(
             // 放在 running 检查之后：管家正在跑时先走上方的追加语义（steer/queue），不抢跑。
             // 模型降级（intentSource='fallback'）也走这里 —— 正好把「拿不准」交给管家自己判。
             if (emp.kind === 'lead') {
-                const leadBody = `[群聊·${senderName}] ${content}\n（这是交给团队管家的活：先 team_task_status 看板上已有什么、避免重复派，再 task_assign 拆给具体的人并写清可验收的标题；派完用 team_chat_say 在群里播报分工。你自己不用背任务，不要给自己建任务。）`
+                const leadBody = `[群聊·${senderName}] ${content}\n（这是交给团队管家的活：先 team_task_status 看板上已有什么、避免重复派，再 task_assign 拆给具体的人并写清可验收的标题；派完用 team_chat_say 在群里播报分工。你自己不用背任务，不要给自己建任务。团队缺人时只在群里说明并等真人补人，禁止新建团队另起炉灶。）`
                 try {
                     const fed = await sessionService.sendTeamChat(emp.id, teamId, leadBody)
                     runningTurns?.markRunning({ teamId, employeeId: emp.id, sessionId: fed.sessionId })
@@ -2795,6 +2856,10 @@ export function employeeChannelMethods(
               if (!quiet) await say('团队管家状态读取失败，消息未派发，请重新发送或直接 @ 指定员工。')
               return false
             }
+            // 2026-12-01：即时回执必须在 notifyTaskIntent 之前 —— 后者要读群历史摘要，
+            // LLM 卡住时实测整条消息 50s 才进管家会话，真人这边就是「发了没反应」。
+            // 这是一条零模型确定性回执，只表示「已受理」，不承诺结果。
+            if (!quiet) await say(`已收到，正在交给「${lead.leadName ?? '管家'}」处理…`)
             try {
               await mailboxService.notifyTaskIntent({ toLeadId: leadId, fromId: leadId, teamId, originalText: feedText, senderName })
               log().info('群聊无 @ → 投喂团队管家（主路径）', {

@@ -149,6 +149,12 @@ function collectOfficialInsertIds() {
  * cordis.patch.yml），改它必须重启进程；写在这里则跑 --ensure-dsh-env 即可热重载。
  */
 const DASEP_HOST_PLUGINS = [
+  // 进程级信息性错误过滤（2026-11-30）：vendor app-boot 的 uncaughtException 处理器会把
+  // undici `InformationalError: socket idle timeout (UND_ERR_INFO)` 当致命错误 exit(1)，
+  // 连带 DSH + Vite 1420 一起挂。本插件在 host 侧替换监听器集合，只吞这一类 benign 错误，
+  // 其余照常 fail-loud。必须第一个挂（apply 时取下既有监听器再包装）。见
+  // dasep-desktop/host/dasep-fatal-guard.ts。
+  { id: 'dasep-fatal-guard', file: 'dasep-fatal-guard.ts' },
   // 三类模型中 Embedding / Rerank 的 settings 命名空间（LLM 走 llm-pi-ai.providers）。
   { id: 'dasep-models', file: 'dasep-models.ts' },
   // 把 DSH 默认注入的 runtime-context 快照整体替换成一段「DASEP Runtime Permissions」：

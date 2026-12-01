@@ -15,12 +15,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
-import type { TeamTaskWire } from './services/employee.rpc'
+import type { RoutineWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
 import styles from './employees.module.scss'
 
-export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenTaskChat, onOpenPublish, onOpenView, onOpenArtifacts, onOpenAudit, onPendingReviewCount, onPendingDispatchCount }: {
+export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenTaskChat, onOpenPublish, onOpenHistoryArtifacts, onOpenView, onOpenArtifacts, onOpenAudit, onOpenRoutine, onPendingReviewCount, onPendingDispatchCount }: {
   rpc: EmployeeRpc
   /** 初始过滤目标（'team:<id>' / 'emp:<id>' / ''；员工/团队菜单「任务列表」跳入时带上）。 */
   initialTarget?: string
@@ -33,12 +33,16 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
   /** 头部「发布任务」→ 独立发布页。 */
   onOpenPublish: () => void
+  /** 头部「历史产物」（发布任务左侧）→ 按当前筛选目标打开历史产物页。 */
+  onOpenHistoryArtifacts: (target: string, name: string) => void
   /** 主任务「查看」→ 独立查看页（基本信息 + 任务轴）。 */
   onOpenView: (taskId: string, taskTitle: string) => void
   /** 「产物」→ 独立产物页（主/子任务都有）。 */
   onOpenArtifacts: (taskId: string, taskTitle: string) => void
   /** 「审计」→ 独立审计页（token 消耗 / 模型调用链 / 工具调用 / 权限审批）。 */
   onOpenAudit: (taskId: string, taskTitle: string) => void
+  /** 「职责」→ 常驻职责列表页，按任务负责人预筛（负责人名下有职责才显示该按钮）。 */
+  onOpenRoutine?: (employeeId: string) => void
   /**
    * 待验收条数回传（侧栏角标用）。这里算出来比父级再打一次接口准：
    * 人点完「通过」后本页会 `loadTasks()`，回调立刻把数字带上去，不用等 60s 轮询。
@@ -96,6 +100,24 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
       setAllTasks([])
     }
   }, [rpc])
+
+  /**
+   * 常驻职责清单（2026-11-30）：任务行「职责」按钮 + 删除任务时「连带删除职责」勾选都用它。
+   * 职责表挂在 employee_id 下、与任务无外键关联，所以用全量 routineList 反查负责人；
+   * 保留明细（含 id/name）而不只是 ownerId 集合——删除时要按 id 逐条调 routineRemove。
+   * 只读、失败静默（按钮不出现、勾选框不显示即可，不阻塞任务板）。挂载拉一次，不做高频轮询。
+   */
+  const [routines, setRoutines] = useState<RoutineWire[]>([])
+  const loadRoutines = useCallback(async () => {
+    try {
+      setRoutines(await rpc.routineList())
+    } catch {
+      /* 职责清单是增强信息：拉不到就不显示「职责」按钮/勾选框，不影响任务板 */
+    }
+  }, [rpc])
+  useEffect(() => {
+    void loadRoutines()
+  }, [loadRoutines])
 
   useEffect(() => {
     void loadTeams()
@@ -166,6 +188,19 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
     [allTasks],
   )
 
+  /** 历史产物头部的筛选对象名（与下拉当前值同源；目标被删则回落 id 片段）。 */
+  const historyTargetName = (value: string): string => {
+    if (value.startsWith('team:')) {
+      const id = value.slice(5)
+      return teams?.find((t) => t.id === id)?.name ?? id.slice(0, 8)
+    }
+    if (value.startsWith('emp:')) {
+      const id = value.slice(4)
+      return employees?.find((e) => e.id === id)?.name ?? id.slice(0, 8)
+    }
+    return '全部群聊与员工'
+  }
+
   const panelCls = [styles.chatPanel, styles.pagePanel].join(' ')
 
   return (
@@ -214,6 +249,14 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
           </button>
         </div>
         <div className={styles.headActions}>
+          <button
+            type="button"
+            className={styles.headGhost}
+            title={`历史产物：查看${target.startsWith('team:') ? '该群' : target.startsWith('emp:') ? '该员工' : '全部群聊与员工'}工作空间里的全部历史文件（任务删库后仍保留），按修改时间倒序`}
+            onClick={() => onOpenHistoryArtifacts(target, historyTargetName(target))}
+          >
+            历史产物
+          </button>
           <button type="button" className={styles.pubHeadBtn} title="发布一条任务并派发给员工（与聊天窗口 @指派同链路）" onClick={onOpenPublish}>
             ＋ 发布任务
           </button>
@@ -264,6 +307,9 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
           onViewTask={onOpenView}
           onTaskArtifacts={onOpenArtifacts}
           onTaskAudit={onOpenAudit}
+          onOpenRoutine={onOpenRoutine}
+          routines={routines}
+          onRoutinesChanged={() => void loadRoutines()}
           onChanged={() => void loadTasks()}
         />
       </div>

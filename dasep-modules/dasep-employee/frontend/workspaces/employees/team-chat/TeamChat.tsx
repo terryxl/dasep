@@ -37,7 +37,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
-import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
+import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteInfo, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
@@ -747,6 +747,65 @@ export function TeamChat(props: TeamChatProps) {
     }
 
     /**
+     * 引用卡点回原消息（2026-12-01，对齐主程序「新建任务」的 .quoteCard 点击定位）：
+     * 群聊消息没有 seq，按 `messageId` 找行上的 `[data-msgid]`，滚到居中再闪一下。
+     * 跳转期间把用户拽离底部是预期的 —— 不这样，「贴底跟随」每次新消息都会把视口弹回底部。
+     */
+    const jumpToMessage = useCallback((messageId: string | null) => {
+        if (messageId === null || messageId === '') return
+        const el = scrollRef.current
+        if (el === null) return
+        const target = el.querySelector(`[data-msgid="${messageId}"]`)
+        if (!(target instanceof HTMLElement)) return
+        nearBottomRef.current = false
+        chat.followRef.current = false
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        const flash = styles.tmFlash
+        target.classList.add(flash)
+        window.setTimeout(() => target.classList.remove(flash), 1200)
+    }, [chat.followRef])
+
+    /**
+     * 引用卡（2026-12-01）：样式对齐主程序「新建任务」对话的 `.quoteCard` ——
+     * 抬头（回复图标 + 「引用 · 说话人」）+ 最多 3 行摘录；有 messageId 时整卡可点回原消息。
+     * 原来的 `.tmQuote` 是气泡/正文里的小摘录块，既不好认也点不动。
+     */
+    const quoteCardOf = (q: QuoteInfo, key: string) => {
+        const label = q.sourceLabel ?? (q.role === 'ai' ? '成员' : '我')
+        // 多选模式下行点击 = 切换选中，别让卡片跳转和它抢同一个点击
+        const canJump = !selMode && q.messageId !== null && q.messageId !== ''
+        const inner = (
+            <>
+                <span className={styles.tmQuoteHead}>
+                    {ICONS['reply']}
+                    引用 · {label}
+                </span>
+                <span className={styles.tmQuoteBody}>{q.excerpt}</span>
+                {q.truncated && <span className={styles.tmQuoteMore}>原消息较长，此处仅保留首尾摘要</span>}
+            </>
+        )
+        if (!canJump) {
+            return (
+                <div key={key} className={`${styles.tmQuote} ${styles.tmQuoteStatic}`}>
+                    {inner}
+                </div>
+            )
+        }
+        return (
+            <button
+                key={key}
+                type="button"
+                className={styles.tmQuote}
+                data-tip="跳转到被引用的消息"
+                aria-label="跳转到被引用的消息"
+                onClick={() => jumpToMessage(q.messageId)}
+            >
+                {inner}
+            </button>
+        )
+    }
+
+    /**
      * 「复制元数据」（2026-11-08）：把本条群聊消息在 SQLite / 视图里的定位信息打成 JSON。
      * 与单聊一样只带标识和统计量、**不带正文全文**（正文另有「复制」按钮）。
      */
@@ -805,14 +864,17 @@ export function TeamChat(props: TeamChatProps) {
         })
     }
 
-    /** 引用条展示项：单行摘录 + ✕（无跳转通路：群聊消息没有 seq/messageId 定位）。 */
+    /** 引用条展示项：单行摘录 + 点击跳回原消息 + ✕。
+        2026-12-01：群聊消息虽然没有 seq，但每条都带 messageId，能按行上的 `[data-msgid]` 定位 ——
+        原注释「无跳转通路」已过时。 */
     const quoteItems = useMemo<ReadonlyArray<ComposerQuoteItem>>(
         () => quotes.map((q) => ({
             key: q.messageId ?? `${q.seq ?? 'q'}`,
             text: `${q.sourceLabel ?? ''}${q.sourceLabel ? '：' : ''}${q.text.replace(/\s+/g, ' ').trim()}`,
+            onJump: q.messageId !== null && q.messageId !== '' ? () => jumpToMessage(q.messageId) : undefined,
             onClose: () => setQuotes((cur) => cur.filter((x) => x.messageId !== q.messageId)),
         })),
-        [quotes],
+        [quotes, jumpToMessage],
     )
 
     /** 滚动：更新贴底标记 + 「回到底部」显隐 + 同步 hook 的自动跟随开关（翻历史时不被新消息拽走）。 */
@@ -1279,7 +1341,7 @@ export function TeamChat(props: TeamChatProps) {
                         )
                     }
                     if (isMine(m)) {
-                        /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/删除（与左侧 AI 消息同一套交互，2026-11-01） */
+                        /* 自己：右侧气泡 + 时间 + 悬浮显隐的 复制/引用/删除（与左侧 AI 消息同一套交互，2026-11-01） */
                         const parsed = splitQuotes(askBody(m.content))
                         const mineSelected = selIds.has(m.id)
                         const copyMine = () => {
@@ -1288,25 +1350,24 @@ export function TeamChat(props: TeamChatProps) {
                         return (
                             <div
                                 key={m.id}
+                                data-msgid={m.id}
                                 className={styles.tmRowMine}
                                 onClick={selMode ? () => toggleSel(m.id) : undefined}
                                 style={selMode ? { cursor: 'pointer' } : undefined}
                             >
-                                <div className={styles.tmBubbleMine}>
-                                    {parsed.quotes.length > 0 && (
-                                        <div className={styles.tmQuotesMine}>
-                                            {parsed.quotes.map((q, i) => (
-                                                <div key={`${q.messageId ?? 'q'}-${i}`} className={styles.tmQuoteMine}>
-                                                    <span className={styles.tmQuoteName}>
-                                                        {q.sourceLabel ?? (q.role === 'ai' ? '对方' : '我')}
-                                                    </span>
-                                                    <span className={styles.tmQuoteText}>{q.excerpt}</span>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                    {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} /> : null}
-                                </div>
+                                {/* 引用卡搬到气泡**外面**、气泡上方（2026-12-01，与主程序同构）：
+                                    品牌色气泡里塞浅色卡会糊成一片；引用是「这条消息在回什么」，
+                                    不属于正文，点卡片可跳回被引用的原消息。 */}
+                                {parsed.quotes.length > 0 && (
+                                    <div className={styles.tmQuotesMine}>
+                                        {parsed.quotes.map((q, i) => quoteCardOf(q, `${q.messageId ?? 'q'}-${i}`))}
+                                    </div>
+                                )}
+                                {(parsed.body !== '' || parsed.quotes.length === 0) && (
+                                    <div className={styles.tmBubbleMine}>
+                                        {parsed.body !== '' ? <MarkdownText text={linkifyTaskTitles(parsed.body, m)} /> : null}
+                                    </div>
+                                )}
                                 <div className={styles.tmMetaRow}>
                                     <div className={styles.tmTime}>{timeLabel(m.createdAt)}</div>
                                     {!selMode && (
@@ -1314,6 +1375,19 @@ export function TeamChat(props: TeamChatProps) {
                                             <button type="button" className={msg.aiAct} data-tip="复制" aria-label="复制" onClick={copyMine}>
                                                 {ICONS['copy']}
                                             </button>
+                                            {/* 2026-12-01：真人自己的消息也支持引用回复（原来只有数字员工有）。
+                                                判据与左侧一致：剥掉引用块/ask 包装后没有正文就不给按钮。 */}
+                                            {parsed.body.trim() !== '' && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="引用回复"
+                                                    aria-label="引用回复"
+                                                    onClick={() => quoteReply(m)}
+                                                >
+                                                    {ICONS['reply']}
+                                                </button>
+                                            )}
                                             {canDelete && (
                                                 <button
                                                     type="button"
@@ -1338,7 +1412,7 @@ export function TeamChat(props: TeamChatProps) {
                     }
                     /* 他人：左侧头像 + 名字头行（与单聊 AI 消息同一套类，逐像素同源）。
                        数字员工 = @ 悬浮 + 复制/引用/元数据/设置/删除按钮 + 描述副标题；
-                       真人 = 同布局但只有复制/删除（无 @/引用/元数据/设置/描述）。 */
+                       真人/助理 = 同布局但只有复制/引用/删除（无 @/元数据/设置/描述）。 */
                     const isEmp = m.senderKind === 'employee'
                     const storedName = m.senderName !== '' ? m.senderName : '成员'
                     // 员工消息显示名实时解析：员工改名后历史消息也显示当前名字（快照名仅回落）。
@@ -1356,6 +1430,7 @@ export function TeamChat(props: TeamChatProps) {
                     return (
                         <div
                             key={m.id}
+                            data-msgid={m.id}
                             className={msg.aiRow}
                             onClick={selMode ? () => toggleSel(m.id) : undefined}
                             style={selMode ? { cursor: 'pointer' } : undefined}
@@ -1464,8 +1539,8 @@ export function TeamChat(props: TeamChatProps) {
                                             )}
                                         </div>
                                     )}
-                                    {/* 左侧真人消息（2026-11-01）：hover 显隐 复制/删除 —— 与数字员工行同一套交互。
-                                        多选模式下隐藏（checkbox 接管）。 */}
+                                    {/* 左侧真人/助理消息（2026-11-01）：hover 显隐 复制/引用/删除 —— 与数字员工行同一套交互。
+                                        2026-12-01：补上引用回复（此前只有数字员工有）；多选模式下隐藏（checkbox 接管）。 */}
                                     {!isEmp && !selMode && (
                                         <div className={msg.aiActions}>
                                             <button
@@ -1477,6 +1552,18 @@ export function TeamChat(props: TeamChatProps) {
                                             >
                                                 {ICONS['copy']}
                                             </button>
+                                            {/* 与数字员工同判据：剥掉引用块/ask 包装后没有正文不给按钮 */}
+                                            {parsed.body.trim() !== '' && (
+                                                <button
+                                                    type="button"
+                                                    className={msg.aiAct}
+                                                    data-tip="引用回复"
+                                                    aria-label="引用回复"
+                                                    onClick={() => quoteReply(m)}
+                                                >
+                                                    {ICONS['reply']}
+                                                </button>
+                                            )}
                                             {canDelete && (
                                                 <button
                                                     type="button"
@@ -1497,14 +1584,7 @@ export function TeamChat(props: TeamChatProps) {
                                 <div className={styles.tmText}>
                                     {parsed.quotes.length > 0 && (
                                         <div className={styles.tmQuotes}>
-                                            {parsed.quotes.map((q, i) => (
-                                                <div key={`${q.messageId ?? 'q'}-${i}`} className={styles.tmQuote}>
-                                                    <span className={styles.tmQuoteName}>
-                                                        {q.sourceLabel ?? (q.role === 'ai' ? '对方' : '我')}
-                                                    </span>
-                                                    <span className={styles.tmQuoteText}>{q.excerpt}</span>
-                                                </div>
-                                            ))}
+                                            {parsed.quotes.map((q, i) => quoteCardOf(q, `${q.messageId ?? 'q'}-${i}`))}
                                         </div>
                                     )}
                                     {/* 正文：与单聊同一套 MarkdownText（2026-11-04，修「群里 markdown 没转化」）；带 taskIds 的播报标题转任务内链 */}

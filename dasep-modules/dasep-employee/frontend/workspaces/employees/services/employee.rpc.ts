@@ -231,6 +231,8 @@ export const EMPLOYEE_METHODS = {
   // 任务板改版（2026-10-30）：查看页任务轴 + 产物页
   taskTimeline: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTimeline`,
   taskArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskArtifacts`,
+  /** 历史产物（任务板头部）：按筛选目标=群/员工/全部，扫对应工作空间全量文件（mtime 倒序） */
+  workspaceArtifacts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/workspaceArtifacts`,
   /** 任务 token 用量（审计报告「token消耗」列）：taskId → 各会话累计 */
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   /** 任务执行历史（2026-11-26）：每一次执行（第几次/谁/会话/起止/结果/失败原因） */
@@ -539,7 +541,8 @@ export interface TaskArtifactItemWire {
 /** 产物分组（对齐 backend TaskArtifactGroup）：session = 任务会话目录（整目录即产物）；team-fallback = 群聊空间 + mtime 过滤。 */
 export interface TaskArtifactGroupWire {
   root: string
-  source: 'session' | 'team-fallback'
+  /** team-history/employee-history = 历史产物：工作空间全量文件（不按任务开工时间过滤）。 */
+  source: 'session' | 'team-fallback' | 'team-history' | 'employee-history'
   items: TaskArtifactItemWire[]
   note: string | null
 }
@@ -1120,6 +1123,9 @@ export function useEmployeeRpc() {
         rpc.call<TaskTimelineResultWire>(EMPLOYEE_METHODS.taskTimeline, { args: { taskId } }),
       taskArtifacts: (taskId: string) =>
         rpc.call<TaskArtifactsResultWire>(EMPLOYEE_METHODS.taskArtifacts, { args: { taskId } }),
+      /** 历史产物（任务板头部）：target = 'team:<id>' / 'emp:<id>' / ''（全部）。 */
+      workspaceArtifacts: (target: string) =>
+        rpc.call<TaskArtifactsResultWire>(EMPLOYEE_METHODS.workspaceArtifacts, { args: { target } }),
       /** 任务 token 用量（审计报告）：只传当前页的 taskId，省得后端算全表。 */
       taskTokenUsage: (taskIds?: readonly string[]) =>
         rpc.call<Record<string, TaskUsageWire>>(

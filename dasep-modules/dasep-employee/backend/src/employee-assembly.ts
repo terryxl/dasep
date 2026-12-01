@@ -73,10 +73,12 @@ import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
 import { EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, EMPLOYEE_COLLAB_TOOL_ALL, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）+ 方案 A 状态标记（turn/end / compact-checkpoint → 群聊终态行）。
-import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd, type TaskTurnEndEvent } from './employee-reply.ts'
+import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd, type TaskTurnEndEvent, type TaskDeclineEvent } from './employee-reply.ts'
 // 2026-11-26 任务执行闭环：任务会话一轮结束的钩子（实现由 index.ts 的 apply 注册，
 // 这里只做转发 —— 终态信号在这里产生，重试/退池能力在模块 apply 侧）。
 import { getTaskTurnEndHook } from './employee-task-attempt-hook.ts'
+// 2026-12-01：员工明确拒接 → 立即回收 + 真人选人问询（实现同样在 index.ts 的 apply）。
+import { getTaskDeclineHook } from './employee-task-decline-hook.ts'
 // P1 状态 md（会话全局状态的**摘要层**）。注意 md 目录按 **teamId** 组织，
 // 而 collabInfoFor 的 teams 是团队**名**，两者不能混用。
 import { buildEmployeeStateSections, safeId, type EmployeeStateSection } from './employee-state-store.ts'
@@ -142,6 +144,9 @@ let hostCtx: unknown
  * 未注册时静默跳过（历史只是增强信号，绝不能影响回复落库）。
  */
 const taskTurnEndForward = (event: TaskTurnEndEvent): void | Promise<void> => getTaskTurnEndHook()?.(event)
+
+/** 员工拒接 → 转发给 index.ts 注册的实现（回收 + 问询）。未注册时静默跳过。 */
+const taskDeclineForward = (event: TaskDeclineEvent): void => getTaskDeclineHook()?.(event)
 
 /** `ctx.skills` 的最小面（只用到 list；不 import DSH 类型，避免模块产物与 vendor 类型面耦合）。 */
 interface SkillsServiceLike {
@@ -1667,6 +1672,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
               contentMaxChars: () => getEmployeeModuleSettings().longConversation.dialog.chatMessageMaxChars,
               // 2026-11-26：任务会话跑通/失败都要收口「这一轮执行」（全链路断点的修复点）。
               onTaskTurnEnd: taskTurnEndForward,
+              // 2026-12-01：员工明确拒接 → 立即回收 + 真人选人问询（不 await，绝不阻塞回写）。
+              onTaskDecline: taskDeclineForward,
             },
             sessionId,
             text,

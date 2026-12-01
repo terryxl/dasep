@@ -129,6 +129,8 @@ export interface TicketService {
     /** 待答问询（`threadKey` 缺省 = 全部）。 */
     askPending(threadKey?: string): AskRecord[]
     askAnswer(input: { askId: string; raw: string; by?: string }): Promise<TicketAnswerResult>
+    /** 2026-12-01：交付小结里的【待确认】→ 结构化补问（幂等，答复不建工单）。 */
+    askDocConfirm(input: { taskId: string; teamId: string; question: string }): void
     survey(): WatchdogSurveyRow[]
     tickets(): TicketRow[]
     /** 一轮巡检（挂在 supervisor 的 60s tick 上）：刷策略 → 评估到期 → 看门狗。 */
@@ -377,6 +379,19 @@ export function createTicketService(deps: TicketServiceDeps): TicketService {
         store: askStore,
         engine: { receive: (trigger) => late.receive(trigger), evaluateDue: () => late.evaluateDue() },
         deliverers,
+        // 交付材料补问的答复只在群里留一条回执，不喂回工单引擎（否则会被当成新派活）。
+        onDocAnswer: async ({ ask, answer }) => {
+            const teamId = teamIdOfKey(ask.threadKey)
+            if (teamId === undefined) return
+            const text = answer.text?.trim() ?? ''
+            await deps.chat.send({
+                teamId,
+                senderKind: 'human',
+                senderId: SYSTEM_SENDER_ID,
+                senderName: '助理',
+                content: `📝 已记录材料待确认补充：${text === '' ? '（无补充说明）' : text}`,
+            })
+        },
         now,
         log: (event, fields) => log(event, fields),
     })
@@ -481,6 +496,7 @@ export function createTicketService(deps: TicketServiceDeps): TicketService {
         policyVersion: () => policy.version,
         askPending: (threadKey) => askService.pending(threadKey),
         askAnswer: (input) => askService.answer({ askId: input.askId, raw: input.raw, ...(input.by === undefined ? {} : { by: input.by }) }),
+        askDocConfirm: (input) => askService.askDocConfirm(input),
         survey: () => watchdog.survey(),
         tickets(): TicketRow[] {
             return repo.tickets
@@ -529,11 +545,14 @@ export function createTicketService(deps: TicketServiceDeps): TicketService {
     }
 }
 
-/** `chat:<teamId>` → `teamId`；其它来源没有群聊地址 → undefined（交给下一个投递器）。 */
+/** `chat:<teamId>` / `chat:<teamId>#doc:<taskId>` → `teamId`；其它来源没有群聊地址 → undefined。 */
 function teamIdOfKey(threadKey: string): string | undefined {
     const index = threadKey.indexOf(':')
     if (index <= 0) return undefined
     if (threadKey.slice(0, index) !== 'chat') return undefined
-    const teamId = threadKey.slice(index + 1).trim()
+    // 2026-12-01：交付材料补问用 `#doc:` 后缀区分任务，团队 id 仍在冒号与 # 之间。
+    const tail = threadKey.slice(index + 1)
+    const hash = tail.indexOf('#')
+    const teamId = (hash < 0 ? tail : tail.slice(0, hash)).trim()
     return teamId === '' ? undefined : teamId
 }

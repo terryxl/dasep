@@ -117,37 +117,96 @@
   padding-right: 2px;
 }
 
-/* 用户气泡内的引用卡（该条消息带 `<quote>` 时，正文之前先显示被引用的摘录）。
-   与「新建任务」ChatHistory 的 .quoteCard 同口径：姓名单行 + 摘录最多两行。 */
+/* 引用卡（2026-12-01 对齐主程序「新建任务」对话的 .quoteCard）：
+   引用块由 `@dasep-ai/common` 的 splitQuotes 拆出，渲染成「抬头 + 摘录」的卡片，
+   放在气泡**上方**（不是气泡里）—— 品牌色气泡内放浅色卡会糊成一片，主程序也是这个结构。
+   有 seq / messageId 时整卡是按钮，点它跳回被引用的原消息（见 .rowFlash）。 */
 .userQuotes {
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 4px;
-  margin-bottom: 6px;
+  max-width: 82%;
 }
-.quoteChip {
+.quoteCard {
+  position: relative; // data-tip 气泡的定位基准
+  appearance: none;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 5px 8px;
-  border-radius: 7px;
-  border-left: 2px solid currentColor;
-  background: var(--white-04, rgba(255, 255, 255, 0.06));
+  gap: 4px;
+  max-width: 100%;
+  padding: 8px 12px 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-left: 2px solid var(--surface-line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.quoteCard:hover {
+  border-left-color: var(--text-3);
+  background: var(--surface-hover);
+}
+/* 没有落点的引用（外部 / 老消息）：静态卡 —— 不装成可点 */
+.quoteCardStatic {
+  cursor: default;
+  &:hover {
+    border-left-color: var(--surface-line);
+    background: var(--surface);
+  }
+}
+.quoteCardHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
-  line-height: 1.45;
-  opacity: 0.92;
+  line-height: 1.4;
+  color: var(--text-3);
 }
-.quoteChipName {
-  font-weight: 600;
-  font-size: 11.5px;
-  opacity: 0.85;
+.quoteCardHead svg {
+  width: 13px;
+  height: 13px;
 }
-.quoteChipText {
+.quoteCardBody {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* 最多 3 行：卡片只是定位线索，完整内容在原消息里 */
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-word;
+}
+.quoteCardMore {
+  font-size: 12px;
+  color: var(--text-3);
+}
+.quoteCard[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+  z-index: 30;
+}
+.quoteCard[data-tip]:hover::after {
+  opacity: 1;
 }
 
 /* ── AI 消息（左对齐，头像 + 名字头行） ── */

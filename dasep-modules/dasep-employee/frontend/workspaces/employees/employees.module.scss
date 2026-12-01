@@ -117,6 +117,44 @@
   height: 16px;
 }
 
+/* 2026-11-30：待办小红点（右上两处）——九宫格按钮角上一枚，弹层「任务板」项右侧一枚。
+   数字 = 待派发 + 待答复 + 待授权 + 待验收，都是「人不点头就停」的态；用红底白字，
+   比旧头像角标更醒目但只占角落，不压头像与昵称。 */
+.ownerPlusDot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  padding: 0 2px;
+  border-radius: 999px;
+  border: 1.5px solid var(--work-bg);
+  background: var(--red);
+  color: var(--on-accent);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--red-soft);
+  pointer-events: none;
+}
+
+.ownerMenuDot {
+  flex: 0 0 auto;
+  min-width: 17px;
+  height: 17px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--red);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+}
+
 /* 机器人头像：外层品牌渐变圆环「抱着」内层圆（内层装机器人图标）。
    两层圆 + 4px 环厚，形成清晰的「圈抱图标」观感。 */
 .ownerAvatar {
@@ -345,74 +383,9 @@
 }
 
 /* —— 员工 tab：数字员工微信式列表 —— */
-/* 任务板入口 = 头像右下角的一枚角标（2026-11-01 用户反馈：不要单独占一行）。
-   一枚钮两种形态：
-   - 无待验收：低调的 layers 图标（底色比卡片亮一档、描边切在卡片底色上），hover 才亮；
-   - 有待验收：红底白字数字圆点（带柔光晕），不闪不抖，但一定看得见。
-   红色取全局 --red（暗色 #f87171 / 亮色 #e04646），随主题自适应。 */
+/* 头像（2026-11-30：右下角任务板角标整块删除，只留右上九宫格入口 + 两处待办小红点） */
 .ownerAvatarWrap {
-  position: relative;
   display: inline-flex;
-  /* 给角标留出溢出的空间（外层 .ownerCard 是 flex column，不做裁切） */
-  margin-bottom: 2px;
-}
-
-/* 2026-11-27 用户口径：角标要小、贴着头像右下角，不再像一枚独立大圆钮。 */
-.ownerBoardBtn {
-  position: absolute;
-  right: -2px;
-  bottom: 2px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  min-width: 16px;
-  height: 16px;
-  padding: 0;
-  /* 与侧栏底色同色的描边，让角标从头像上「切」出来（不加阴影也干净） */
-  border: 1.5px solid var(--work-bg);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--on-accent);
-  font: inherit;
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s, transform 0.15s, box-shadow 0.15s;
-}
-
-.ownerBoardBtn:hover {
-  background: var(--brand-14);
-  color: var(--brand);
-  transform: scale(1.06);
-}
-
-.ownerBoardGlyph {
-  display: inline-flex;
-}
-
-.ownerBoardGlyph svg {
-  width: 10px;
-  height: 10px;
-}
-
-/* 有待验收：红底白字小数字角标 + 柔光晕 —— 验收是「人该动作」的态，必须看得见。 */
-.ownerBoardBtnAlert,
-.ownerBoardBtnAlert:hover {
-  background: var(--red);
-  color: var(--on-accent);
-  box-shadow: 0 0 0 2px var(--red-soft);
-}
-
-.ownerBoardBtnAlert:hover {
-  transform: scale(1.08);
-  filter: brightness(1.06);
-}
-
-.ownerBoardCount {
-  padding: 0 2px;
-  text-align: center;
 }
 
 /* 员工/群聊列表：左栏唯一的滚动容器（上方真人档案卡固定不动）
@@ -4002,6 +3975,132 @@
   font-size: 12.5px;
 }
 
+/* 待答复 tab 行内答复：问题正文 + 输入框 + 问 Lead/真人标识（2026-11-30）。 */
+.askInlineSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.askInlineList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.askInlineItem {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--white-07);
+}
+
+.askInlineHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.askInlineTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.askInlineTo {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--brand-14);
+  color: var(--brand);
+  font-size: 11px;
+}
+
+.askInlineQuestion {
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.askInlineTime {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.askInlineOps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.askInlineInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-1);
+  font: inherit;
+  font-size: 12.5px;
+
+  &::placeholder {
+    color: var(--text-3);
+  }
+}
+
+/* 执行历史：按任务分组 —— 汇总容器下真正跑的是子任务，平铺看不出哪条活跑了几轮。 */
+.attemptGroups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.attemptGroup {
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--white-07);
+}
+
+.attemptGroupHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attemptGroupCount {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--brand-14);
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 500;
+}
+
 /* 查看页里的状态徽章统一成胶囊（与任务板口径一致） */
 .detailTitleRow,
 .timelineLaneHead {
@@ -4243,6 +4342,12 @@
   }
 }
 
+/* 当前分屏正在预览的那一行：淡主色底，告诉人右栏对应哪条文件。 */
+.artRowActive {
+  background: var(--brand-14);
+}
+
+/* 文件名即「右侧分屏预览」入口：保留以前那列的宽度/省略号，按钮只做无边框复位。 */
 .artName {
   flex: 0 0 220px;
   min-width: 0;
@@ -4250,6 +4355,18 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    color: var(--brand);
+  }
 }
 
 .artPath {
@@ -4269,50 +4386,14 @@
   text-align: right;
 }
 
-/* ── 产物页：分组（会话目录 / 群聊回落）+ 行内操作 ── */
+/* ── 产物页：分组（会话目录 / 群聊回落）──
+   2026-11-30 用户口径：行内三枚图标按钮（分屏 / 系统打开 / 定位）已去掉，
+   列表只留「点文件名 → 右侧分屏预览」一个入口，对应样式一并清掉。 */
 .artGroup {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.artOps {
-  flex: none;
-  display: inline-flex;
-  gap: 2px;
-}
-
-/* 行内操作：纯图标、无底色（2026-11-01 用户口径：不要花里胡哨的背景色）。
-   常态 = 静音灰；悬浮 = 稍亮的文字色 + 极淡白底（仅作「可点」反馈，不是装饰）。 */
-.artIconBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  transition: color 0.12s, background 0.12s;
-
-  svg {
-    width: 15px;
-    height: 15px;
-  }
-
-  &:hover:not(:disabled) {
-    background: var(--white-07);
-    color: var(--text-2);
-  }
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
 }
 
 .artCount {
@@ -5572,6 +5653,44 @@
   font-size: 12.5px;
   line-height: 1.6;
   color: var(--popup-text-2, var(--text-2));
+}
+
+/* 删除任务确认框底部的「连带删除常驻职责」勾选（2026-11-30：默认选中）。
+   与上方影响预览分隔开，未勾选时字色降一档；鼠标整行可点。 */
+.delRoutineToggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--white-12, transparent);
+  border-radius: 8px;
+  background: var(--white-04, transparent);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--popup-text-2, var(--text-2));
+  cursor: pointer;
+
+  input {
+    flex: none;
+    margin: 3px 0 0;
+    accent-color: var(--danger, #e2574c);
+    cursor: inherit;
+  }
+
+  span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  strong {
+    color: var(--danger, #e2574c);
+  }
+
+  &:has(input:disabled) {
+    cursor: default;
+    opacity: 0.6;
+  }
 }
 
 .delPreviewChips {

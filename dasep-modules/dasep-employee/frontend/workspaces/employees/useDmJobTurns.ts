@@ -86,6 +86,8 @@ export interface UseDmJobTurns {
   turns: DmTurn[]
   /** 是否存在执行中的任务（用于禁止重复提交）。 */
   hasPending: boolean
+  /** pending 超过 3 分钟仍未终态：只提示「仍在后台处理」，流程不中断、轮询不停。 */
+  stalePending: boolean
   /** 立即从后端读回全量（挂载 / 轮询 / 手动刷新）。 */
   refresh: () => Promise<void>
   /** 问候类即时回执：乐观上屏 + 落库，成功后把临时 id 换成后端 id。 */
@@ -100,6 +102,7 @@ export interface UseDmJobTurns {
 
 export function useDmJobTurns(rpc: EmployeeRpc, employeeId: string, taskId?: string): UseDmJobTurns {
   const [turns, setTurns] = useState<DmTurn[]>([])
+  const [stalePending, setStalePending] = useState(false)
   const chatKind: 'dm' | 'task' = taskId !== undefined ? 'task' : 'dm'
   const taskKey = taskId ?? ''
   /** 已经因解析失败被标过 failed 的 jobId，避免每次轮询重复回写。 */
@@ -138,15 +141,13 @@ export function useDmJobTurns(rpc: EmployeeRpc, employeeId: string, taskId?: str
     return () => window.clearInterval(timer)
   }, [hasPending, refresh])
 
-  // 超时兜底：pending 卡死（后端被重启但库没接管等极端情况）→ 本地标失败，
-  // 不写库（避免与后端 writeback 竞争），但管家气泡一定给出一句人话。
+  // 超时软提示（2026-11-30 修）：pending 久未终态只提示「仍在后台处理」，**不标 failed、不写库、
+  // 不停轮询**。旧实现把本地 turn 改成 failed 后 hasPending 变 false，轮询定时器随之停掉；
+  // 后端 team-draft 实测可跑 4 分钟以上（前端阈值 3 分钟），成功后写回的 reply 永远到不了界面，
+  // 用户只看到假的「已停止等待」，于是追问「创建好了吗」又启一轮 —— 连环误报。
   useEffect(() => {
-    const stale = turns.filter((t) => t.jobStatus === 'pending' && Date.now() - t.at > PENDING_TIMEOUT_MS)
-    if (stale.length === 0) return
-    const ids = new Set(stale.map((t) => t.id))
-    setTurns((prev) => prev.map((t) => ids.has(t.id)
-      ? { ...t, jobStatus: 'failed' as const, replyText: '这一步处理时间过长，已停止等待。请重新发送一次需求再试。' }
-      : t))
+    const stale = turns.some((t) => t.jobStatus === 'pending' && Date.now() - t.at > PENDING_TIMEOUT_MS)
+    setStalePending(stale)
   }, [turns])
 
   const appendGreeting = useCallback((userText: string, replyText: string) => {
@@ -259,6 +260,7 @@ export function useDmJobTurns(rpc: EmployeeRpc, employeeId: string, taskId?: str
   return {
     turns,
     hasPending,
+    stalePending,
     refresh,
     appendGreeting,
     startJob,

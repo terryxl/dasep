@@ -21,7 +21,7 @@ import type { IMessageStore, SessionMapKey } from '@dasep-ai/common/long-convers
 import { cleanWorkspacePath, defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir } from './workspace-defaults.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 // 2026-11-13：员工生效模型单一真源（员工显式模型 → 回落「设置·模型与智能」主模型）。
-import { resolveGlobalDefaultModel } from './domain/employee-model.ts'
+import { resolveEffectiveModel, resolveGlobalDefaultModel } from './domain/employee-model.ts'
 // P1-2b：重建交接「真摘要」（读旧会话档案 → LLM 中文摘要；失败回退锚点）。
 import { generateRebuildHandoverSummary } from './session-handover-summary.ts'
 import type { SessionMessageStore } from './db/session-message-store.ts'
@@ -1019,6 +1019,13 @@ export function createEmployeeSessionService(deps: {
             // 达标就在这里换掉会话，本次投喂直接落进新会话，不必额外空转一轮。
             const rebuilt = await maybeRebuildSession(employee, existing)
             if (rebuilt !== undefined) return rebuilt
+            // 2026-11-30：复用前补一次工作目录。老会话记录的 cwd 可能被外部删掉（清数据 /
+            // 手工清理 workspaces 目录）—— DSH prompt 会报 "working-directory: directory does not
+            // exist"，这一轮**不会产出任何 assistant 消息**，前端只看到 30s 首帧超时 +
+            // 「上次发送未收到回复，可重试」，看起来像模型抽风，实则是目录没了。
+            if (typeof existing.cwd === 'string' && existing.cwd !== '' && !ensureDir(existing.cwd)) {
+                throw new Error(`会话工作目录不存在且无法重建：${existing.cwd}。请关闭该会话后重新打开。`)
+            }
             // 复用既有会话也重落一次档：员工/团队改过档后，下次打开即生效（幂等，档没变不通知）。
             await applySandboxMode(employee, existing.sessionId)
             // 复用既有会话也重装生效模型（2026-11-12）：空 model 员工（如管家）的旧会话是
@@ -1114,12 +1121,31 @@ export function createEmployeeSessionService(deps: {
      *   即时生效、且修复覆盖存量会话。装配失败一律 warn 降级，不阻断会话。
      */
     async function applyEffectiveModel(sessionId: string, employee: EmployeeDetail, force = false): Promise<void> {
-        if (typeof employee.model === 'string' && employee.model.trim() !== '') {
-            if (force) await applyEmployeeModel(sessionId, employee.model)
+        // 2026-11-30：统一走 resolveEffectiveModel + agentSafeModel —— doubao 等无函数调用模型
+        // 在员工 Agent 会话里会被换成安全回落，避免「28 个协作工具 unresolved → Lead 意图超时」。
+        // 员工显式模型优先，但同样过安全判定；source=agent-safe 时记一条 warn 便于排查。
+        const own = typeof employee.model === 'string' && employee.model.trim() !== '' ? employee.model : ''
+        if (own !== '') {
+            const ref = resolveEffectiveModel(own)
+            if (ref === null) return
+            // force=false（复用会话）时：只在不安全被替换时才装 —— 正常情况仍跳过，
+            // 避免每次开会话都 selectModel 把全局默认改写一遍（原设计意图，见 :1052 注释）。
+            if (!force && ref.source !== 'agent-safe') return
+            if (ref.source === 'agent-safe') {
+                log().warn('员工会话模型已按 Agent 安全策略替换（原模型无函数调用）', {
+                    employeeId: employee.id, sessionId, requested: own, safe: `${ref.provider}:${ref.model}`, force,
+                })
+            }
+            await applyEmployeeModelParts(sessionId, ref.provider, ref.model)
             return
         }
         const fallback = resolveGlobalDefaultModel()
         if (fallback === null) return // 无全局默认 → 沿用 DSH 默认，不强行装配
+        if (fallback.source === 'agent-safe') {
+            log().warn('全局默认模型已按 Agent 安全策略替换（原模型无函数调用）', {
+                employeeId: employee.id, sessionId, safe: `${fallback.provider}:${fallback.model}`,
+            })
+        }
         await applyEmployeeModelParts(sessionId, fallback.provider, fallback.model)
     }
 

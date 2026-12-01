@@ -71,7 +71,24 @@ function eventLabel(a: { action: string; detailJson: string | null }): { label: 
   }
 }
 
-export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenTaskChat, onOpenArtifacts }: {
+/** 一次执行 → 结果/来源/时长文案（执行历史分组与任务轴共用）。 */
+function attemptDesc(a: TaskAttemptWire): string {
+  const kind =
+    a.outcome === null
+      ? '执行中'
+      : a.outcome === 'ok'
+        ? '完成'
+        : a.outcome === 'stopped'
+          ? '已叫停'
+          : a.outcome === 'truncated'
+            ? '输出被截断'
+            : '失败'
+  const src = a.source === 'retry' ? '自动重试' : a.source === 'redispatch' ? '重派' : '认领开工'
+  const dur = a.endedAt === null ? '进行中' : `${Math.max(1, Math.round((a.endedAt - a.startedAt) / 60_000))} 分钟`
+  return `${src} · ${a.employeeName ?? a.employeeId ?? '—'} · ${fmtDateTime(a.startedAt)} → ${a.endedAt === null ? '—' : fmtDateTime(a.endedAt)}（${dur}）· ${kind}${a.error !== null && a.error.trim() !== '' ? `：${a.error}` : ''}`
+}
+
+export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenTaskChat, onOpenArtifacts, onOpenRoutine }: {
   /** 目标主任务 id。 */
   taskId: string
   /** 头部展示用（列表点进来时带上；数据加载后以最新 title 为准）。 */
@@ -80,6 +97,8 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   onBack: () => void
   onOpenTaskChat: (employeeId: string, taskId: string) => void
   onOpenArtifacts: (taskId: string, taskTitle: string) => void
+  /** 「职责」→ 常驻职责列表页、按本任务负责人预筛。 */
+  onOpenRoutine?: (employeeId: string) => void
 }) {
   const [task, setTask] = useState<TeamTaskWire | null>(null)
   const [subTasks, setSubTasks] = useState<TeamTaskWire[]>([])
@@ -89,8 +108,11 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   const [employees, setEmployees] = useState<EmployeeDetail[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [lanes, setLanes] = useState<TaskTimelineResultWire[] | null>(null)
-  /** 执行历史（2026-11-26）：认领后每一次执行的留痕（第几次/谁/会话/起止/结果/失败原因）。 */
-  const [attempts, setAttempts] = useState<TaskAttemptWire[]>([])
+  /**
+   * 执行历史（2026-11-26 留痕，2026-11-30 分组）：按「任务 × 轮次」分组。
+   * 父任务=汇总容器时真正跑的是子任务，平铺成一串「第 1 次 / 第 2 次」读不出哪条活跑了哪几轮。
+   */
+  const [attemptGroups, setAttemptGroups] = useState<{ taskId: string; taskTitle: string; attempts: TaskAttemptWire[] }[]>([])
   const [asks, setAsks] = useState<EmployeeApprovalWire[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -164,17 +186,52 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
   const loadAttempts = useCallback(async () => {
     try {
       // 子任务各自的执行历史也要看（父任务=汇总容器时，真正跑的是子任务）。
-      const ids = [taskId, ...subTasks.map((t) => t.id)]
-      const all = await Promise.all(ids.map((id) => rpc.taskAttempts(id).catch(() => [] as TaskAttemptWire[])))
-      setAttempts(all.flat().sort((a, b) => a.startedAt - b.startedAt))
+      // 按任务分组保留：一轮里 5 条子任务各跑一次，要能看出「哪条活跑了哪几轮」。
+      const targets = [
+        { id: taskId, title: task?.title ?? '本任务' },
+        ...subTasks.map((t) => ({ id: t.id, title: t.title })),
+      ]
+      const all = await Promise.all(targets.map((t) => rpc.taskAttempts(t.id).catch(() => [] as TaskAttemptWire[])))
+      setAttemptGroups(
+        targets
+          .map((t, i) => ({
+            taskId: t.id,
+            taskTitle: t.title,
+            attempts: [...all[i]!].sort((a, b) => a.startedAt - b.startedAt),
+          }))
+          .filter((g) => g.attempts.length > 0),
+      )
     } catch {
       /* 执行历史是增强信息：拉不到就不显示，不影响任务详情其余内容 */
     }
-  }, [rpc, taskId, subTasks])
+  }, [rpc, taskId, task?.title, subTasks])
 
   useEffect(() => {
     void loadTaskBundle()
   }, [loadTaskBundle])
+
+  /**
+   * 常驻职责负责人集合（2026-11-30）：详情页「职责」按钮只在负责人名下有职责时出现。
+   * 职责挂在 employee_id 下、与任务无外键；只读全量拉一次，失败则按钮不出现。
+   */
+  const [routineOwnerIds, setRoutineOwnerIds] = useState<Set<string>>(() => new Set())
+  useEffect(() => {
+    if (onOpenRoutine === undefined) return
+    let alive = true
+    void rpc
+      .routineList()
+      .then((list) => {
+        if (alive) setRoutineOwnerIds(new Set(list.map((r) => r.employeeId).filter((id) => id !== '')))
+      })
+      .catch(() => {
+        /* 增强信息：拉不到就不显示「职责」按钮，不影响详情页 */
+      })
+    return () => {
+      alive = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rpc])
+
   useEffect(() => {
     if (task === null) return
     void loadLanes()
@@ -402,6 +459,17 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                 对话
               </button>
             )}
+            {/* 常驻职责（2026-11-30）：负责人名下有职责才显示，点开按负责人预筛职责列表页 */}
+            {onOpenRoutine !== undefined && task.ownerId !== null && routineOwnerIds.has(task.ownerId) && (
+              <button
+                type="button"
+                className={styles.ssnBtn}
+                title={`查看「${employees.find((e) => e.id === task.ownerId)?.name ?? task.ownerId}」的常驻职责（定时/事件自动开工）`}
+                onClick={() => onOpenRoutine(task.ownerId!)}
+              >
+                职责
+              </button>
+            )}
             <button type="button" className={styles.ssnBtn} onClick={() => onOpenArtifacts(task.id, task.title)} title="查看任务产物">
               产物
             </button>
@@ -497,42 +565,32 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                 <span className={styles.detailKey}>子任务</span>
                 <span>{subTasks.length === 0 ? '无' : `${subTasks.length} 个（串行推进）`}</span>
               </div>
-              {/* ── 执行历史（2026-11-26）：认领后的每一次执行都留痕 ──
-                  回答「这个任务到底跑过几次、每次谁跑的、为什么没成」——以前失败只有群聊
-                  里一条「回复失败」，任务本身只剩 last_error 一个字段（会被下一次盖掉）。 */}
+              {/* ── 执行历史（2026-11-26 留痕，2026-11-30 按任务分组）：答「哪条活跑了哪几轮」──
+                  父任务=汇总容器时真正跑的是子任务，平铺成一串「第 1 次/第 2 次」看不出归属。 */}
               <div className={styles.detailTitleRow}>
                 <span className={styles.detailTitle}>执行历史</span>
                 <span className={styles.detailKey}>
-                  {attempts.length === 0 ? '暂无执行记录' : `共 ${attempts.length} 次${subTasks.length > 0 ? '（含子任务）' : ''}`}
+                  {attemptGroups.length === 0
+                    ? '暂无执行记录'
+                    : `共 ${attemptGroups.reduce((n, g) => n + g.attempts.length, 0)} 次 · ${attemptGroups.length} 条任务`}
                 </span>
               </div>
-              {attempts.length > 0 && (
-                <div className={styles.detailGrid}>
-                  {attempts.flatMap((a) => {
-                    const kind =
-                      a.outcome === null
-                        ? '执行中'
-                        : a.outcome === 'ok'
-                          ? '完成'
-                          : a.outcome === 'stopped'
-                            ? '已叫停'
-                            : a.outcome === 'truncated'
-                              ? '输出被截断'
-                              : '失败'
-                    const src = a.source === 'retry' ? '自动重试' : a.source === 'redispatch' ? '重派' : '认领开工'
-                    const dur =
-                      a.endedAt === null
-                        ? '进行中'
-                        : `${Math.max(1, Math.round((a.endedAt - a.startedAt) / 60_000))} 分钟`
-                    return [
-                      <span key={`k-${a.attemptNo}-${a.startedAt}`} className={styles.detailKey}>第 {a.attemptNo} 次</span>,
-                      <span key={`v-${a.attemptNo}-${a.startedAt}`}>
-                        {src} · {a.employeeName ?? a.employeeId ?? '—'} · {fmtDateTime(a.startedAt)} →{' '}
-                        {a.endedAt === null ? '—' : fmtDateTime(a.endedAt)}（{dur}）· {kind}
-                        {a.error !== null && a.error.trim() !== '' ? `：${a.error}` : ''}
-                      </span>,
-                    ]
-                  })}
+              {attemptGroups.length > 0 && (
+                <div className={styles.attemptGroups}>
+                  {attemptGroups.map((g) => (
+                    <div key={g.taskId} className={styles.attemptGroup}>
+                      <div className={styles.attemptGroupHead}>
+                        {g.taskId === taskId ? '本任务' : '子任务'} · {g.taskTitle}
+                        <span className={styles.attemptGroupCount}>{g.attempts.length} 轮</span>
+                      </div>
+                      <div className={styles.detailGrid}>
+                        {g.attempts.flatMap((a) => [
+                          <span key={`k-${g.taskId}-${a.attemptNo}-${a.startedAt}`} className={styles.detailKey}>第 {a.attemptNo} 轮</span>,
+                          <span key={`v-${g.taskId}-${a.attemptNo}-${a.startedAt}`}>{attemptDesc(a)}</span>,
+                        ])}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
               {notice !== null && <div className={styles.chatHint}>{notice}</div>}

@@ -17,6 +17,7 @@ import {
   businessExcerpt,
   errorContext,
   type TeamDraft,
+  type TeamDraftEmployee,
   type TeamProvisionEmployeeResult,
   type TeamProvisionResult,
 } from '../domain/team-provision/contract.ts'
@@ -85,6 +86,122 @@ export interface ProvisionTeamDeps {
   db: IAppDb
 }
 
+/** 建员工前的准备结果（纯数据，写库由调用方在自己的事务里做）。 */
+interface PreparedEmployeeRow {
+  key: string
+  id: string
+  name: string
+  role: string
+  persona: string
+  sandboxMode: string
+  tags: string
+  avatar: string | null
+  skills: string[]
+  capabilities: string[]
+}
+
+/**
+ * 准备一批员工行：名字去重、头像分配、技能/能力归一。
+ *
+ * 抽出来的原因：建团队和「往现有团队加人」必须走同一套默认口径
+ * （技能过滤、默认能力、名字占用表、头像分配），否则两边迟早漂移。
+ */
+async function prepareEmployeeRows(
+  db: IAppDb,
+  employees: readonly TeamDraftEmployee[],
+  seed: string,
+  skillOwnedTools?: () => ReadonlySet<string>,
+): Promise<{ rows: PreparedEmployeeRow[]; installedSkills: number; filteredSkills: number }> {
+  const skills = await installedSkillNames(db)
+  const taken = await takenNames(db)
+  const usedAvatars = await db.query<{ avatar: string | null }>(
+    'SELECT avatar FROM dasep_employee WHERE avatar IS NOT NULL',
+  )
+  const avatars = assignEmployeeAvatars(employees.length, {
+    seed,
+    taken: usedAvatars.map((r) => r.avatar),
+  })
+  const rows = employees.map((e, i): PreparedEmployeeRow => ({
+    key: e.key,
+    id: randomUUID(),
+    name: uniqueName(e.name, taken),
+    role: e.role,
+    persona: e.persona,
+    sandboxMode: e.sandboxMode,
+    tags: JSON.stringify(e.tags),
+    avatar: avatars[i] ?? null,
+    skills: e.skills.filter((s) => skills.has(s)),
+    capabilities: stripSkillOwnedTools(
+      withDefaultEmployeeCapabilities(e.capabilities),
+      skillOwnedTools === undefined ? EMPTY_TOOLS : skillOwnedTools(),
+    ),
+  }))
+  const filteredSkills = rows.reduce(
+    (n, row, i) => n + (employees[i]!.skills.length - row.skills.length), 0,
+  )
+  return { rows, installedSkills: skills.size, filteredSkills }
+}
+
+/** 在调用方事务内插入已准备的员工行；teamId 非空时同时写入团队成员行。 */
+async function insertPreparedEmployees(db: IAppDb, rows: readonly PreparedEmployeeRow[], teamId?: string): Promise<void> {
+  for (const row of rows) {
+    await db.exec(
+      `INSERT INTO dasep_employee
+         (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope,
+          context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
+       VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, ?)`,
+      [row.id, row.name, row.role, row.persona, row.sandboxMode, row.tags, row.avatar],
+    )
+    for (const skill of row.skills) {
+      await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [row.id, skill])
+    }
+    for (const cap of row.capabilities) {
+      await db.exec('INSERT INTO dasep_employee_capability (employee_id, tool_name) VALUES (?, ?)', [row.id, cap])
+    }
+    if (teamId !== undefined && teamId !== '') {
+      await db.exec(
+        "INSERT INTO dasep_team_member (team_id, member_type, employee_id, user_id, team_role) VALUES (?, 'employee', ?, NULL, NULL)",
+        [teamId, row.id],
+      )
+    }
+  }
+}
+
+/**
+ * 往现有团队创建员工（2026-12-01）：不新建团队、不动 Lead，单事务里建员工 + 入群。
+ *
+ * 与 `provisionTeam` 共用 prepare/insert 两步，保证「新建员工」和「建团队时顺带建员工」
+ * 的默认能力、技能过滤、名字占用、头像分配完全一致。
+ */
+export async function provisionEmployeesIntoTeam(
+  db: IAppDb,
+  employees: readonly TeamDraftEmployee[],
+  teamId: string,
+  skillOwnedTools?: () => ReadonlySet<string>,
+): Promise<TeamProvisionEmployeeResult[]> {
+  const where = `${WHERE.file}#provisionEmployeesIntoTeam`
+  if (employees.length === 0) return []
+  log().info('创建员工并加入团队开始', { where, teamId, employees: employees.length })
+  const prepared = await prepareEmployeeRows(db, employees, teamId, skillOwnedTools)
+  try {
+    await db.transaction(async () => {
+      await insertPreparedEmployees(db, prepared.rows, teamId)
+    })
+  } catch (err) {
+    log().error('创建员工并加入团队失败（已整体回滚）', {
+      where, teamId, employees: employees.length, ...errorContext(err),
+    })
+    throw err
+  }
+  log().info('创建员工并加入团队已落地', {
+    where, teamId, employees: prepared.rows.length,
+    installedSkills: prepared.installedSkills, filteredSkills: prepared.filteredSkills,
+  })
+  return prepared.rows.map((r) => ({
+    key: r.key, id: r.id, name: r.name, skills: r.skills, capabilities: r.capabilities,
+  }))
+}
+
 /** 建团队 + 建员工 + 绑定技能/能力 + 拉进群，单个事务。 */
 export async function provisionTeam(
   db: IAppDb,
@@ -106,7 +223,6 @@ export async function provisionTeam(
     teamPromptChars: typeof draft.teamPrompt === 'string' ? draft.teamPrompt.trim().length : 0,
   }
   log().info('团队创建事务开始', { where, ...context })
-  const skills = await installedSkillNames(db)
   const taken = await takenNames(db)
   const leadRows = await db.query<{ id: string }>(
     "SELECT id FROM dasep_employee WHERE is_builtin = 1 AND kind = 'lead' LIMIT 1",
@@ -115,25 +231,13 @@ export async function provisionTeam(
   if (leadId === undefined || leadId === '') {
     log().error('团队创建中止：系统内置管家尚未装配', {
       where,
-      ...context, installedSkills: skills.size, takenNames: taken.size,
+      ...context, takenNames: taken.size,
     })
     throw new Error('系统内置管家尚未装配，无法创建团队（请重启后再试）')
   }
 
   const teamId = randomUUID()
   const teamName = uniqueName(draft.teamName, taken)
-  /**
-   * 员工头像（2026-11-25）：草案不带头像，落库若留 NULL 就全靠名字映射 ——
-   * 而模型起的名字（「菜单运营专员」这类）不在老模板里，于是**一批员工全是同一张默认蓝人形**。
-   * 这里按批分配不同 id：同批不重样、优先避开全库已用、同 seed 结果稳定（重试不换图）。
-   */
-  const usedAvatars = await db.query<{ avatar: string | null }>(
-    'SELECT avatar FROM dasep_employee WHERE avatar IS NOT NULL',
-  )
-  const employeeAvatars = assignEmployeeAvatars(draft.employees.length, {
-    seed: teamName,
-    taken: usedAvatars.map((r) => r.avatar),
-  })
   const memberCount = draft.employees.length + 1
   const quota: Record<string, number> = { ...(draft.quota ?? {}) }
   // 别让草案自己把自己卡住：成员数含内置管家，两个上限都要兜住。
@@ -146,46 +250,15 @@ export async function provisionTeam(
   const teamPrompt = normalizeTeamPrompt(draft.teamPrompt)
   const teamPromptVersion = teamPrompt === null ? 0 : 1
 
-  const created: TeamProvisionEmployeeResult[] = draft.employees.map((e) => ({
-    key: e.key,
-    id: randomUUID(),
-    name: uniqueName(e.name, taken),
-    skills: e.skills.filter((s) => skills.has(s)),
-    // 落库兜底：即使调用方绕过 preview 直接 commit，也保证完整默认集（基础工具 + 协作面）在册，
-    // 与向导默认勾选用同一份真源 —— 少一项基础工具都会让新建员工读写文件失能。
-    //
-    // 2026-11-26 用户口径：技能声明的工具**不落库** —— 模型从矩阵挑工具时会把 office 组
-    //（word_*/pdf_*/ppt_slides/…）一起挑进来，而它们的唯一真源是员工选的技能（装配时动态并入）。
-    // 存进白名单会让「取消技能 → 工具仍在」，所以这里统一剔除。
-    capabilities: stripSkillOwnedTools(
-      withDefaultEmployeeCapabilities(e.capabilities),
-      skillOwnedTools === undefined ? EMPTY_TOOLS : skillOwnedTools(),
-    ),
+  // 与「往现有团队加人」共用同一套准备逻辑（名字占用 / 头像 / 技能过滤 / 默认能力）。
+  const prepared = await prepareEmployeeRows(db, draft.employees, teamName, skillOwnedTools)
+  const created: TeamProvisionEmployeeResult[] = prepared.rows.map((r) => ({
+    key: r.key, id: r.id, name: r.name, skills: r.skills, capabilities: r.capabilities,
   }))
-
-  /** 被「未安装 / 已禁用」过滤掉的技能引用数：技能配了却没绑时靠这条定位。 */
-  const filteredSkills = created.reduce(
-    (n, row, i) => n + (draft.employees[i].skills.length - row.skills.length), 0,
-  )
+  const filteredSkills = prepared.filteredSkills
   try {
     await db.transaction(async () => {
-      for (let i = 0; i < draft.employees.length; i += 1) {
-        const e = draft.employees[i]
-        const row = created[i]
-        await db.exec(
-          `INSERT INTO dasep_employee
-             (id, name, nickname, role, persona, model, credential_scope, sandbox_mode, memory_scope,
-              context_mode, long_term_memory, status, market_template_id, kind, is_builtin, capability_tags, avatar)
-           VALUES (?, ?, NULL, ?, ?, '', NULL, ?, NULL, 'fresh', 1, 'active', NULL, 'worker', 0, ?, ?)`,
-          [row.id, row.name, e.role, e.persona, e.sandboxMode, JSON.stringify(e.tags), employeeAvatars[i] ?? null],
-        )
-        for (const skill of row.skills) {
-          await db.exec('INSERT INTO dasep_employee_skill (employee_id, skill_id) VALUES (?, ?)', [row.id, skill])
-        }
-        for (const cap of row.capabilities) {
-          await db.exec('INSERT INTO dasep_employee_capability (employee_id, tool_name) VALUES (?, ?)', [row.id, cap])
-        }
-      }
+      await insertPreparedEmployees(db, prepared.rows)
       await db.exec(
         `INSERT INTO dasep_team
            (id, name, lead_employee_id, routing_policy, meeting_policy, quota, sandbox_mode,
@@ -210,7 +283,7 @@ export async function provisionTeam(
     log().error('团队创建事务失败（已整体回滚）', {
       where,
       ...context, teamId, teamName, leadId,
-      installedSkills: skills.size, filteredSkills,
+      installedSkills: prepared.installedSkills, filteredSkills,
       elapsedMs: Date.now() - started,
       ...errorContext(err),
     })
@@ -229,7 +302,7 @@ export async function provisionTeam(
   log().info('一句话建团队已落地', {
     where,
     teamId, teamName, leadId, employees: created.length, memberCount,
-    installedSkills: skills.size, filteredSkills,
+    installedSkills: prepared.installedSkills, filteredSkills,
     elapsedMs: Date.now() - started,
   })
   return { teamId, teamName, leadEmployeeId: leadId, employees: created, memberCount }

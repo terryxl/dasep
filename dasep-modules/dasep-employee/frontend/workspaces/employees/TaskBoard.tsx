@@ -23,7 +23,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ConfirmDialog } from '@dasep-ai/component'
 import type { EmployeeDetail, PurgePreview, TeamDetail } from '@domain/index'
-import type { EmployeeApprovalWire, MailboxDeadLetterWire, TeamTaskWire } from './services/employee.rpc'
+import type { EmployeeApprovalWire, MailboxDeadLetterWire, RoutineWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskPager from './TaskPager'
 import { TASK_PHASE_LABEL, taskPhase } from './task-status'
@@ -113,7 +113,7 @@ export function groupTasks(tasks: readonly TeamTaskWire[]): { task: TeamTaskWire
   return roots.map((r) => ({ task: r.task, children: childrenOf.get(r.task.id) ?? [] }))
 }
 
-export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onTaskAudit, onChanged }: {
+export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onTaskAudit, onOpenRoutine, routines, onRoutinesChanged, onChanged }: {
   /** 当前 tab 已过滤的平面任务列表（分组/折叠/分页在本组件做）。 */
   tasks: TeamTaskWire[]
   loading: boolean
@@ -132,6 +132,12 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   onTaskArtifacts: (taskId: string, taskTitle: string) => void
   /** 「审计」：跳转独立审计页（token 消耗 / 模型调用链 / 工具调用 / 权限审批；主/子任务都有）。 */
   onTaskAudit: (taskId: string, taskTitle: string) => void
+  /** 「职责」：跳到常驻职责列表页、按任务负责人预筛。 */
+  onOpenRoutine?: (employeeId: string) => void
+  /** 全量常驻职责明细（按 employee_id 归属）：既用于「职责」按钮判定，也用于删除任务时按 id 连带删除。 */
+  routines: RoutineWire[]
+  /** 删除任务时连带删除职责成功后，通知列表页重载职责清单。 */
+  onRoutinesChanged?: () => void
   /** 行内写操作（删除）成功后通知列表页重载任务列表。 */
   onChanged: () => void
 }) {
@@ -139,6 +145,33 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const [approvals, setApprovals] = useState<EmployeeApprovalWire[]>([])
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null)
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null)
+  /** 待答复 tab 行内答复（2026-11-30）：填入即提交，不必跳详情页。key = taskId。 */
+  const [askAnswers, setAskAnswers] = useState<Record<string, string>>({})
+  const [askBusy, setAskBusy] = useState<string | null>(null)
+  const [askNotice, setAskNotice] = useState<string | null>(null)
+
+  const answerAskInline = async (t: TeamTaskWire): Promise<void> => {
+    const answer = (askAnswers[t.id] ?? '').trim()
+    if (answer === '') {
+      setAskNotice('答复不能为空——员工在等问题，空话会让他继续卡住。')
+      return
+    }
+    if (askBusy !== null) return
+    setAskBusy(t.id)
+    setAskNotice(null)
+    try {
+      const res = await rpc.taskAnswerAsk(t.id, t.revision, answer)
+      setAskNotice(
+        `已答复「${t.title}」${res.notified ? '，已送进员工会话' : '（消息未送达，请在任务会话里补一句）'}${res.revised ? '，并更新了任务要求' : ''}。`,
+      )
+      setAskAnswers((prev) => ({ ...prev, [t.id]: '' }))
+      onChanged()
+    } catch (err) {
+      setAskNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAskBusy(null)
+    }
+  }
 
   const loadApprovals = async () => {
     try {
@@ -273,8 +306,20 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
 
   // ── 删除（唯一留在列表上的写操作；其余操作收进「查看」页） ──
   const [busy, setBusy] = useState(false)
+  /** 删除任务进行中（2026-11-30）：点「删除」后确认框保持打开、按钮转「删除中…」，直到 RPC 回来。 */
+  const [delBusy, setDelBusy] = useState(false)
   /** 待二次确认删除的任务；用通用 ConfirmDialog（不自己写弹层）。 */
   const [confirmDel, setConfirmDel] = useState<TeamTaskWire | null>(null)
+  /**
+   * 删除任务时是否连带删除该负责人名下的常驻职责（2026-11-30 用户口径：默认选中）。
+   * 职责与任务无外键、只挂在员工名下，所以这里删的是「负责人全部职责」，勾选框会列明条数。
+   */
+  const [delAlsoRemoveRoutines, setDelAlsoRemoveRoutines] = useState(true)
+  /** 打开某个任务的删除框：连带勾选一律重置为默认选中，不继承上次的取消状态。 */
+  const openDelConfirm = (t: TeamTaskWire) => {
+    setDelAlsoRemoveRoutines(true)
+    setConfirmDel(t)
+  }
   /**
    * 删除影响预览（2026-11-14）：打开确认框时向后台要「会删什么 / 留什么」。
    * 与删员工/删群同一套（`taskRemovePreview`），只读不改数据。
@@ -284,17 +329,38 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const [confirmAccept, setConfirmAccept] = useState<TeamTaskWire | null>(null)
   /** 待二次确认「确认派发」的任务（驳回仍用 prompt 填原因）。 */
   const [confirmDispatch, setConfirmDispatch] = useState<TeamTaskWire | null>(null)
-  const removeTask = async (t: TeamTaskWire) => {
-    if (busy) return
+  const removeTask = async (t: TeamTaskWire, alsoRemoveRoutines: boolean): Promise<boolean> => {
+    if (busy) return false
     setBusy(true)
+    setDelBusy(true)
+    let ok = false
     try {
       await rpc.taskRemove(t.id)
       onChanged()
+      ok = true
+      // 连带删除负责人名下常驻职责（默认勾选）：任务已删不可回滚，职责删除失败只如实提示、不回滚任务。
+      if (ok && alsoRemoveRoutines) {
+        const owned = routinesOf(t.ownerId)
+        const failed: string[] = []
+        for (const r of owned) {
+          try {
+            await rpc.routineRemove(r.id)
+          } catch {
+            failed.push(r.name)
+          }
+        }
+        if (owned.length > 0) onRoutinesChanged?.()
+        if (failed.length > 0) {
+          window.alert(`任务已删除，但以下常驻职责删除失败，请到职责页手动处理：\n${failed.join('、')}`)
+        }
+      }
     } catch (err) {
       window.alert(err instanceof Error ? err.message : String(err))
     } finally {
+      setDelBusy(false)
       setBusy(false)
     }
+    return ok
   }
 
   /**
@@ -334,6 +400,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const delPreviewBlockers = delPreview?.data?.blockers ?? []
   /** 预览还没回来 → 禁确认，避免「没看清就点删」。 */
   const delPreviewPending = delPreview === null || delPreview.loading
+  /** 待删任务负责人名下的常驻职责（仅这些会被连带删除；没有则不显示勾选框）。 */
+  const delOwnedRoutines = confirmDel === null ? [] : routinesOf(confirmDel.ownerId)
 
   /** 影响清单（ConfirmDialog 的 children）：摘要标签 → 阻断 → 将删除 → 保留。 */
   const renderDelPreview = () => {
@@ -452,6 +520,17 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     } finally {
       setBusy(false)
     }
+  }
+
+  // ── 常驻职责（2026-11-30）：按负责人建索引，供「职责」按钮判定 + 删除时连带删除 ──
+  /** 名下有职责的员工 id 集合；职责挂在员工名下、与任务无外键，按负责人反查。 */
+  const routineOwnerIds = useMemo(
+    () => new Set(routines.map((r) => r.employeeId).filter((id) => id !== '')),
+    [routines],
+  )
+  /** 取某个员工名下的职责明细（删除勾选框列出具体名称 + 逐条调 routineRemove）。 */
+  function routinesOf(ownerId: string | null): RoutineWire[] {
+    return ownerId === null ? [] : routines.filter((r) => r.employeeId === ownerId)
   }
 
   // ── 两级分组 + 折叠 + 分页（主任务计数，每页默认 10；子任务跟随主任务不占页额） ──
@@ -625,7 +704,19 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           <button type="button" className={styles.chatSend} title="任务审计（token 消耗 / 模型调用链 / 工具调用 / 权限审批）" onClick={() => onTaskAudit(t.id, t.title)}>
             审计
           </button>
-          <button type="button" className={styles.teamRemoveMember} disabled={busy} title="删除该任务（不可恢复）" onClick={() => setConfirmDel(t)}>
+          {/* 常驻职责（2026-11-30）：职责挂在员工名下、与任务无外键，按「负责人有名下职责」判定；
+              点开即跳职责列表页并预筛该负责人（不直接进表单——一个员工可能有多条职责）。 */}
+          {onOpenRoutine !== undefined && t.ownerId !== null && routineOwnerIds.has(t.ownerId) && (
+            <button
+              type="button"
+              className={styles.chatSend}
+              title={`查看「${employeeName(t.ownerId)}」的常驻职责（定时/事件自动开工）`}
+              onClick={() => onOpenRoutine(t.ownerId!)}
+            >
+              职责
+            </button>
+          )}
+          <button type="button" className={styles.teamRemoveMember} disabled={busy} title="删除该任务（不可恢复）" onClick={() => openDelConfirm(t)}>
             删除
           </button>
         </span>
@@ -679,6 +770,55 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         </>
       )}
       {approvalNotice !== null && <div className={styles.chatHint}>{approvalNotice}</div>}
+
+      {/* 待答复（2026-11-30）：问题正文 + 行内答复，不必跳详情页。
+          askedTo 标出来 —— Lead 的问题和真人的问题落在不同人手里，不标就没人认领。 */}
+      {tab === 'ask' && tasks.length > 0 && (
+        <div className={styles.askInlineSection}>
+          <div className={styles.teamSectionTitle}>待答复 · 员工已挂起（SLA 暂停）</div>
+          <ul className={styles.askInlineList}>
+            {tasks.map((t) => (
+              <li key={t.id} className={styles.askInlineItem}>
+                <div className={styles.askInlineHead}>
+                  <span className={styles.askInlineTitle} title={t.title}>{t.title}</span>
+                  <span
+                    className={styles.askInlineTo}
+                    title={t.askedTo === 'lead' ? '问题投给了 Lead（真人可在任务板代答）' : '联系不上 Lead，转等真人答复'}
+                  >
+                    {t.askedTo === 'lead' ? '问 Lead' : t.askedTo === 'human' ? '问真人' : '等待答复'}
+                  </span>
+                </div>
+                <div className={styles.askInlineQuestion}>{t.askQuestion ?? '（未记录问题正文，请点「查看」进详情页）'}</div>
+                {t.askedAt !== null && (
+                  <div className={styles.askInlineTime}>提出于 {fmtDateTime(t.askedAt)}</div>
+                )}
+                <div className={styles.askInlineOps}>
+                  <input
+                    className={styles.askInlineInput}
+                    type="text"
+                    value={askAnswers[t.id] ?? ''}
+                    placeholder="输入答复，直接送进员工任务会话…"
+                    onChange={(e) => setAskAnswers((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void answerAskInline(t)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={styles.chatSend}
+                    disabled={askBusy !== null}
+                    onClick={() => void answerAskInline(t)}
+                  >
+                    {askBusy === t.id ? '答复中…' : '答复'}
+                  </button>
+                  <button type="button" className={styles.chatSend} onClick={() => onViewTask(t.id, t.title)}>查看</button>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {askNotice !== null && <div className={styles.chatHint}>{askNotice}</div>}
+        </div>
+      )}
 
       {/* F2 投递异常（死信）：重试耗尽的消息，等人决定「重投」还是「归档」。
           正常运行时永远是 0 → 整块不渲染，不占版面。 */}
@@ -802,20 +942,43 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
               <strong>确认后不可恢复</strong>。若它是主任务，展开在它名下的子任务会一起删除。
             </>
           }
-          confirmText="删除"
+          confirmText={delBusy ? '删除中…' : '删除'}
           danger
-          confirmDisabled={delPreviewPending || delPreviewBlockers.length > 0}
+          confirmDisabled={delBusy || delPreviewPending || delPreviewBlockers.length > 0}
           confirmDisabledReason={
-            delPreviewPending ? '正在统计影响范围，请稍候…' : delPreviewBlockers[0]
+            delBusy
+              ? '正在删除，请稍候…'
+              : delPreviewPending
+                ? '正在统计影响范围，请稍候…'
+                : delPreviewBlockers[0]
           }
           onConfirm={() => {
             const t = confirmDel
-            setConfirmDel(null)
-            void removeTask(t)
+            // 不立刻关弹窗：删除 RPC 可能要清会话/工作目录，留着「删除中…」防止重复点
+            void removeTask(t, delAlsoRemoveRoutines).then((ok) => {
+              if (ok) setConfirmDel(null)
+            })
           }}
-          onCancel={() => setConfirmDel(null)}
+          onCancel={() => {
+            if (!delBusy) setConfirmDel(null)
+          }}
         >
+          {delBusy && <p className={styles.delPreviewHint}>正在删除任务及其关联数据，请稍候…</p>}
           {renderDelPreview()}
+          {delOwnedRoutines.length > 0 && (
+            <label className={styles.delRoutineToggle}>
+              <input
+                type="checkbox"
+                checked={delAlsoRemoveRoutines}
+                disabled={delBusy}
+                onChange={(e) => setDelAlsoRemoveRoutines(e.target.checked)}
+              />
+              <span>
+                同时删除「{employeeName(confirmDel?.ownerId ?? '')}」名下的 <strong>{delOwnedRoutines.length}</strong> 条常驻职责：
+                {delOwnedRoutines.map((r) => r.name).join('、')}
+              </span>
+            </label>
+          )}
         </ConfirmDialog>
       )}
 

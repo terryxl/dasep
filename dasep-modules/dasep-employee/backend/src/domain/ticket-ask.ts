@@ -128,6 +128,8 @@ export function buildAskContent(input: {
     expiresAt: string
     /** 有效期提示里的分钟数（默认按 expiresAt 算不出来，显式给）。 */
     ttlMinutes?: number
+    /** 无候选时的行动提示（2026-12-01 交付材料补问用，避免误写「可指定员工」）。 */
+    emptyHint?: string
 }): string {
     const lines: string[] = []
     lines.push('【待确认】这条消息需要你定一下：')
@@ -141,7 +143,7 @@ export function buildAskContent(input: {
         lines.push(`候选：${list}`)
         lines.push('回复序号或姓名指派；回复「跳过」不处理；也可以直接补充说明。')
     } else {
-        lines.push('当前没有可派的员工。回复姓名可指定一位；回复「跳过」不处理；也可以直接补充说明。')
+        lines.push(input.emptyHint ?? '当前没有可派的员工。回复姓名可指定一位；回复「跳过」不处理；也可以直接补充说明。')
     }
     if (input.ttlMinutes !== undefined && input.ttlMinutes > 0) {
         lines.push(`（问询 ${input.ttlMinutes} 分钟内有效，过期需重新触发）`)

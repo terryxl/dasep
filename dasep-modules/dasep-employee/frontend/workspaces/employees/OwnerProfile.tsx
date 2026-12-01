@@ -1,19 +1,16 @@
 /**
  * 左栏顶部「真人档案」头像卡（参考 GrokBot 首页左上）：
  *  - 中央一枚「外层渐变圆环抱着内层圆」的机器人图标（IconRobot），代表本机真人（你）；
- *  - 头像**右下角**一枚小圆钮 = 任务板入口：没有待办时是低调的 layers 图标，
- *    有待办时变成红色数字圆点（这是「人该动手」的信号，必须一眼看见）；
- *    数字 = 待派发 + 待授权 + 待验收 —— 三类都是「人不点头活儿就停」，分三个角标谁也看不清总数；
- *  - 下方居中显示真人昵称，双击可改（落 localStorage，按本机偏好持久化）；
- *  - 右上角一枚渐圆钮（九宫格「入口」图标）：点击弹出「添加员工 / 创建群聊 / 会议室 /
- *    IM绑定 / 任务板」层 —— 是「入口」不是「新建」，所以不用加号。
- * 除任务板角标（数量由父级下发）外，其余为纯展示 + 本地持久化，不发任何 RPC。
- *
- * 为什么任务板入口从「侧栏一整行」挪到头像右下角（2026-11-01 用户反馈）：
- * 常驻一行太占竖向空间（左栏本该全是员工），角标既能常驻又不抢列表的位置。
+ *  - 右上角一枚九宫格「入口」图标：点击弹出「添加员工 / 创建群聊 / 会议室 /
+ *    IM绑定 / 任务板」层 —— 是「入口」不是「新建」，所以不用加号；
+ *  - 待办小红点（2026-11-30 用户口径）：**右上两处** —— 九宫格按钮上一枚、弹层里
+ *    「任务板」项上一枚。数字 = 待派发 + 待授权 + 待验收 + 待答复（都是「人不点头活儿就停」）。
+ *    原先挂在头像右下角的任务板角标已整块删除：它飘在头像外、压「我」字，位置总不对。
+ *  - 下方居中显示真人昵称，双击可改（落 localStorage，按本机偏好持久化）。
+ * 除待办小红点数量由父级下发外，其余为纯展示 + 本地持久化，不发任何 RPC。
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { IconRobot, ICONS } from '@dasep-ai/component'
+import { IconRobot } from '@dasep-ai/component'
 import styles from './employees.module.scss'
 import { useOwnerNickname, setOwnerNickname } from './lib/ownerProfile'
 
@@ -32,20 +29,17 @@ export default function OwnerProfile({
   pendingDispatchCount = 0,
   pendingApprovalCount = 0,
   pendingAskCount = 0,
-  onOpenTaskBoard,
 }: {
   entries?: OwnerQuickEntry[]
   onPick?: (action: string) => void
-  /** 待验收任务数（>0 时角标变成红色数字圆点）。 */
+  /** 待验收任务数（并入右上待办小红点）。 */
   pendingReviewCount?: number
-  /** 待派发任务数（Lead 提了草案、等真人点头；与待验收合并显示成一个数字）。 */
+  /** 待派发任务数（Lead 提了草案、等真人点头；并入右上待办小红点）。 */
   pendingDispatchCount?: number
-  /** 待授权数（员工执行中卡在工具授权上；同样「人不点头就停」）。 */
+  /** 待授权数（员工执行中卡在工具授权上；并入右上待办小红点）。 */
   pendingApprovalCount?: number
-  /** 待答复的求助数（员工卡住、明确在等真人回话；并入同一枚数字）。 */
+  /** 待答复的求助数（员工卡住、明确在等真人回话；并入右上待办小红点）。 */
   pendingAskCount?: number
-  /** 点头像右下角角标 → 打开任务板（有数字时父级直接落到对应 tab）。 */
-  onOpenTaskBoard?: () => void
 }) {
   // 昵称统一走 lib/ownerProfile（localStorage 持久化 + 全局订阅）：改了之后群聊 / 单聊发送者名即时生效。
   const nick = useOwnerNickname()
@@ -119,14 +113,15 @@ export default function OwnerProfile({
     <div className={styles.ownerCard} ref={cardRef}>
       {/* 右上角：功能入口（原先是一枚「＋」—— 用户反馈不合适：这里不是「新建一个东西」，
           而是五个并列的功能入口（加员工 / 建群 / 会议室 / IM绑定 / 任务板），加号会让人
-          以为是「新建当前项」。换成九宫格「入口」图标，语义对得上，视觉仍是同一枚渐变圆钮。 */}
+          以为是「新建当前项」。换成九宫格「入口」图标，语义对得上，视觉仍是同一枚渐变圆钮。
+          待办小红点挂这里：不点开弹层也能看见「有事等你」。 */}
       <button
         type="button"
         className={styles.ownerPlus}
-        aria-label="更多功能"
+        aria-label={pending > 0 ? `更多功能，${pending} 条待办` : '更多功能'}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        title="更多功能"
+        title={menuOpen ? '更多功能' : boardTitle}
         onClick={() => setMenuOpen((v) => !v)}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">
@@ -135,9 +130,15 @@ export default function OwnerProfile({
           <rect x="4" y="13.6" width="6.4" height="6.4" rx="1.8" />
           <rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.8" />
         </svg>
+        {pending > 0 && (
+          <span className={styles.ownerPlusDot} aria-hidden="true">
+            {pending > 99 ? '99+' : pending}
+          </span>
+        )}
       </button>
 
-      {/* 加号弹层：添加员工 / 创建群聊 / 会议室 / IM绑定 / 任务板 */}
+      {/* 弹层：添加员工 / 创建群聊 / 会议室 / IM绑定 / 任务板。
+          任务板那项右侧再挂一枚同口径小红点——弹层打开时依然能看见待办数。 */}
       {menuOpen && entries && entries.length > 0 && (
         <div className={styles.ownerMenu} role="menu">
           {entries.map((e) => (
@@ -146,6 +147,7 @@ export default function OwnerProfile({
               type="button"
               role="menuitem"
               className={styles.ownerMenuItem}
+              title={e.action === 'board' ? boardTitle : undefined}
               onClick={() => {
                 setMenuOpen(false)
                 onPick?.(e.action)
@@ -153,39 +155,23 @@ export default function OwnerProfile({
             >
               <span className={styles.ownerMenuIcon} aria-hidden="true">{e.icon}</span>
               <span className={styles.ownerMenuLabel}>{e.label}</span>
+              {e.action === 'board' && pending > 0 && (
+                <span className={styles.ownerMenuDot} aria-hidden="true">
+                  {pending > 99 ? '99+' : pending}
+                </span>
+              )}
             </button>
           ))}
         </div>
       )}
 
-      {/* 机器人头像 + 右下角任务板角标。
-          角标一枚钮两种形态：无待验收 = 低调 layers 图标（hover 才亮）；
-          有待验收 = 红底白字数字圆点（带柔光）—— 不闪不抖，但一定看得见。
-          2026-11-27：角标按钮必须放在 .ownerAvatarWrap **内部**，否则它的 absolute
-          定位相对整张 .ownerCard，会飘到档案卡右下角而不是头像右下角。 */}
+      {/* 机器人头像（2026-11-30：右下角任务板角标已整块删除，入口只留右上九宫格）。 */}
       <div className={styles.ownerAvatarWrap}>
         <div className={styles.ownerAvatar} aria-hidden="true">
           <div className={styles.ownerAvatarInner}>
             <IconRobot />
           </div>
         </div>
-        {onOpenTaskBoard && (
-          <button
-            type="button"
-            className={
-              pending > 0 ? `${styles.ownerBoardBtn} ${styles.ownerBoardBtnAlert}` : styles.ownerBoardBtn
-            }
-            onClick={onOpenTaskBoard}
-            title={boardTitle}
-            aria-label={boardTitle}
-          >
-            {pending > 0 ? (
-              <span className={styles.ownerBoardCount}>{pending > 99 ? '99+' : pending}</span>
-            ) : (
-              <span className={styles.ownerBoardGlyph} aria-hidden="true">{ICONS['layers']}</span>
-            )}
-          </button>
-        )}
       </div>
 
       {/* 昵称：居中，双击进入编辑；失焦 / 回车保存，Esc 取消 */}

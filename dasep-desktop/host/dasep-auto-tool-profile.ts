@@ -113,7 +113,10 @@ function employeeExt(): {
         dasepEmployeeAllowToolsResolver?: (sid: string) => Promise<readonly string[]>
       }
     | undefined
-  let collabToolIds: readonly string[] = COLLAB_FALLBACK_KEEP as readonly string[]
+  // 2026-11-30：COLLAB_FALLBACK_KEEP 是 Set，旧代码 `as readonly string[]` 只是类型骗过编译器，
+  // 运行时仍是 Set → ctx 未 inject 时 :1093 `collabIds.filter(...)` 抛 TypeError，
+  // 整个 applyProfile 落 catch，协作工具「豁免诊断」永久失效。真转成数组。
+  let collabToolIds: readonly string[] = Array.from(COLLAB_FALLBACK_KEEP)
   let sessionResolver: ((sid: string) => Promise<boolean>) | undefined
   let allowToolResolver: ((sid: string) => Promise<readonly string[]>) | undefined
   if (c !== undefined && c !== null) {

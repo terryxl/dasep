@@ -23,6 +23,7 @@ import {
   fetchApprovalRecent,
   refreshTaskCenter,
   respondApprovalTicket,
+  setTaskCenterPanelOpen,
   useTaskCenter,
 } from "../../store/taskCenterStore.ts";
 import ApprovalDetailModal from "./ApprovalDetailModal.tsx";
@@ -108,6 +109,12 @@ export default function ApprovalCenterPage() {
     } finally {
       setRecentLoading(false);
     }
+  }, []);
+
+  // 页面挂载 = 处于展开态：启动综合轮询；卸载即关闭（顶栏入口常驻不触发轮询）。
+  useEffect(() => {
+    setTaskCenterPanelOpen(true);
+    return () => setTaskCenterPanelOpen(false);
   }, []);
 
   // 页面挂载：拉一拍待审（不等 3s）+ 拉最近单据。

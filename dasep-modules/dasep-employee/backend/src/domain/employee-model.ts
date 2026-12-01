@@ -26,9 +26,38 @@ export interface ModelRef {
     model: string
 }
 
-/** 解析结果带来源，便于日志区分「员工设置」/「设置页主模型」/「env 兜底」。 */
+/** 解析结果带来源，便于日志区分「员工设置」/「设置页主模型」/「env 兜底」/「Agent 安全回落」。 */
 export interface EffectiveModelRef extends ModelRef {
-    source: 'employee' | 'global' | 'env'
+    source: 'employee' | 'global' | 'env' | 'agent-safe'
+}
+
+/**
+ * Agent 安全模型（2026-11-30）：员工会话是 Agent 循环，必须能函数调用（task_assign /
+ * team_chat_say 等 28 个协作工具）。`doubao` 走厂商专有的 taskMode 网关，不暴露标准
+ * function-calling —— 实测 16:23 群聊投喂管家：模型路由 doubao:9、协作工具全 unresolved、
+ * assistant-stream 空聚合 → 4 分钟 Lead 意图超时。故对员工/后台 Agent 链路一律拦掉。
+ *
+ * 回落目标：env `DASEP_AGENT_SAFE_MODEL_PROVIDER` / `DASEP_AGENT_SAFE_MODEL` 优先，
+ * 兜底 `intern-s1:intern-s2`（~/.dasep/dsh/profiles/dasep/cordis.patch.yml 的 agent-default-model
+ * 系统默认，llm-pi-ai.providers 里确实存在，标准 openai-completions 接口带函数调用）。
+ * 不写 ollama:qwen3:14b —— 当前运行时 profile 根本没配 ollama provider，塞进去必炸。
+ */
+const AGENT_UNSAFE_PROVIDERS: ReadonlySet<string> = new Set(['doubao'])
+const AGENT_SAFE_DEFAULT: ModelRef = { provider: 'intern-s1', model: 'intern-s2' }
+
+function agentSafeFallback(): ModelRef {
+    const provider = (process.env.DASEP_AGENT_SAFE_MODEL_PROVIDER ?? '').trim()
+    const model = (process.env.DASEP_AGENT_SAFE_MODEL ?? '').trim()
+    return provider !== '' && model !== '' ? { provider, model } : AGENT_SAFE_DEFAULT
+}
+
+/** doubao 等无函数调用模型 → 安全回落；其余原样。返回 null = 拦掉且无替代（沿用 DSH 默认）。 */
+export function agentSafeModel(ref: ModelRef | null, originalSource: EffectiveModelRef['source']): EffectiveModelRef | null {
+    if (ref === null) return null
+    if (!AGENT_UNSAFE_PROVIDERS.has(ref.provider.trim().toLowerCase())) {
+        return { ...ref, source: originalSource }
+    }
+    return { ...agentSafeFallback(), source: 'agent-safe' }
 }
 
 const RESOLVER_KEY = Symbol.for('dasep-employee.globalDefaultModelResolver')
@@ -56,14 +85,14 @@ export function resolveGlobalDefaultModel(): EffectiveModelRef | null {
         try {
             const r = (fn as DefaultModelResolver)()
             if (r !== null && r.provider.trim() !== '' && r.model.trim() !== '') {
-                return { provider: r.provider.trim(), model: r.model.trim(), source: 'global' }
+                return agentSafeModel({ provider: r.provider.trim(), model: r.model.trim() }, 'global')
             }
         } catch {
             // 设置服务暂时不可用属预期降级，落 env 快照，不抛给业务链路。
         }
     }
     const env = envDefaultModel()
-    return env === null ? null : { ...env, source: 'env' }
+    return env === null ? null : agentSafeModel(env, 'env')
 }
 
 /**
@@ -73,7 +102,7 @@ export function resolveGlobalDefaultModel(): EffectiveModelRef | null {
 export function resolveEffectiveModel(employeeModel: string): EffectiveModelRef | null {
     const own = splitModelRef(typeof employeeModel === 'string' ? employeeModel : '')
     if (own !== null) {
-        return { provider: own.provider, model: own.model, source: 'employee' }
+        return agentSafeModel({ provider: own.provider, model: own.model }, 'employee')
     }
     return resolveGlobalDefaultModel()
 }

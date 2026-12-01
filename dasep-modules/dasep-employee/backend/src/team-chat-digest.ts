@@ -52,6 +52,14 @@ export const TEAM_DIGEST_HISTORY_CAP_CHARS = 4000
 export const TEAM_DIGEST_RAW_APPEND_CHARS = 600
 /** 摘要 LLM 调用超时（在线投喂路径，短于蒸馏的 90s；超时回退原文直附）。 */
 export const TEAM_DIGEST_LLM_TIMEOUT_MS = 30_000
+/**
+ * 群消息投喂**同步等待摘要**的预算（2026-12-01 修正）。
+ *
+ * 背景：在线摘要 LLM 卡住时 30s 超时都不够（实测整条群消息 50s 才投进管家会话），
+ * 真人这边看到的就是「发了消息半天没反应」。摘要只是提示词增强，不该卡住主链路：
+ * 超时立即回退「缓存摘要 + 新增原文」，并**滚动缓存边界**，避免下一条消息再重试同一段历史。
+ */
+export const TEAM_DIGEST_FOREGROUND_BUDGET_MS = 3_000
 /** 摘要 LLM maxTokens。 */
 export const TEAM_DIGEST_LLM_MAX_TOKENS = 1024
 /** 摘要记忆条目的段名（MemoryEntry.section）。 */
@@ -240,8 +248,13 @@ export function createTeamChatDigestService(deps: {
             return trimmed
         }
         // 新增量达标：LLM 合并（IMemoryStore.summarize 的员工侧实现）。
+        // 只同步等 TEAM_DIGEST_FOREGROUND_BUDGET_MS：摘要是增强项，绝不能把真人消息
+        // 堵在群聊门外。底层 LLM 调用继续自生自灭（自带 30s timeout），失败/超时都
+        // 走同一条「缓存 + 原文」兜底，并且**必须滚动边界**（旧代码失败不 upsert，
+        // 导致每来一条消息都重跑这段超长摘要 → 每次都卡 50s）。
+        const rollback = (): string => appendRaw(newMsgs.map((m) => renderLine(m, TEAM_DIGEST_WINDOW_LINE_CHARS)))
         try {
-            const entries = await summarizeImpl({ level: 'team', teamId }, newMsgs.map((m) => m.id))
+            const entries = await summarizeWithForegroundBudget(teamId, newMsgs.map((m) => m.id))
             const trimmed = (entries.length > 0 ? entries[0]!.content : '').slice(0, c.summary.maxChars)
             await deps.digest.upsert({ teamId, digestUntilId: newestHistory.id, summary: trimmed, updatedAt: Date.now() })
             return trimmed
@@ -251,7 +264,14 @@ export function createTeamChatDigestService(deps: {
                 where: `${WHERE.file}#digestForHistory`,
                 fields: { teamId, error: String(err) },
             })
-            return appendRaw(newMsgs.map((m) => renderLine(m, TEAM_DIGEST_WINDOW_LINE_CHARS)))
+            const trimmed = rollback()
+            await deps.digest.upsert({ teamId, digestUntilId: newestHistory.id, summary: trimmed, updatedAt: Date.now() }).catch((upsertErr) => {
+                log().warn('群聊历史摘要兜底缓存写入失败（本轮仍按原文投喂）', {
+                    where: `${WHERE.file}#digestForHistory.fallbackUpsert`,
+                    fields: { teamId, error: String(upsertErr) },
+                })
+            })
+            return trimmed
         }
     }
 
@@ -295,6 +315,20 @@ export function createTeamChatDigestService(deps: {
                 updatedAt: new Date().toISOString(),
             },
         ]
+    }
+
+    /** 前台摘要等待预算：到点就回退，底层 LLM 继续跑完但不再阻塞群消息派发。 */
+    function summarizeWithForegroundBudget(teamId: string, messageIds: string[]): Promise<Awaited<ReturnType<typeof summarizeImpl>>> {
+        const work = summarizeImpl({ level: 'team', teamId }, messageIds)
+        // 超时后 work 才 reject 时不能变成 unhandled rejection（底层 llm 仍有自己的 30s 超时）。
+        void work.catch(() => [])
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const budget = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`群聊摘要前台等待超过 ${TEAM_DIGEST_FOREGROUND_BUDGET_MS}ms`)), TEAM_DIGEST_FOREGROUND_BUDGET_MS)
+        })
+        return Promise.race([work, budget]).finally(() => {
+            if (timer !== undefined) clearTimeout(timer)
+        })
     }
 
     /** 主组装：关摘要 → 旧行为；开摘要 → 窗口原文 +（触发时）历史摘要。 */

@@ -32,7 +32,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { CompactionDivider, ICONS, MarkdownText, McpUiRenderer, useAutoScrollbar, type CompactionSummary, type MockUiDefinition } from '@dasep-ai/component'
-import { splitQuotes, type QuoteRef, type MessageModelRequest } from '@dasep-ai/common'
+import { splitQuotes, type QuoteInfo, type QuoteRef, type MessageModelRequest } from '@dasep-ai/common'
 import { COPY_METADATA_TIP, writeClipboard } from './lib/messageMetadata'
 import { phaseLabelOf, type TurnPhase } from './turnPhase'
 import styles from './chat-messages.module.scss'
@@ -237,6 +237,7 @@ const MessageRow = memo(function MessageRow({
   executorAvatar,
   onMention,
   onQuote,
+  onJumpQuote,
   showThinking,
   phase,
   showEmptyReplyHint,
@@ -258,6 +259,8 @@ const MessageRow = memo(function MessageRow({
   executorAvatar: ReactNode
   onMention?: (name: string) => void
   onQuote?: (q: QuoteRef) => void
+  /** 点气泡里的引用卡 → 跳回被引用的原消息（seq 优先、messageId 兜底）。 */
+  onJumpQuote?: (t: { seq: number | null; messageId: string | null }) => void
   showThinking: boolean
   /** 执行阶段（2026-11-14 关键节点状态，见组件 props 注释与 turnPhase.ts）；缺省回退「思考执行中…」。 */
   phase?: TurnPhase | null
@@ -338,10 +341,11 @@ const MessageRow = memo(function MessageRow({
   const metaTip = metaCopied === 'ok' ? '已复制元数据' : metaCopied === 'fail' ? '复制失败' : COPY_METADATA_TIP
 
   /**
-   * 这条消息是否值得引用（2026-11-12）：只有**有正文**的 AI 消息才给「引用回复」按钮。
-   * 空终态（模型把预算花在思考上、正文零字 → 显示「这轮没有生成正文…」说明）没有可引用的
-   * 内容，引用它只会在输入盒上沿生成一条空引用条。判据取去空白后的原文，不取 parse 后的 body
-   * （只有引用块没有正文的极端情况仍算有内容）。
+   * 这条消息是否值得引用（2026-11-12）：**有正文**的消息才给「引用回复」按钮。
+   * 员工回复的空终态（模型把预算花在思考上、正文零字 → 显示「这轮没有生成正文…」说明）
+   * 没有可引用的内容，引用它只会在输入盒上沿生成一条空引用条。判据取去空白后的原文，
+   * 不取 parse 后的 body（只有引用块没有正文的极端情况仍算有内容）。
+   * 2026-12-01：真人自己的消息也复用这个判据（右侧气泡的「引用回复」）。
    */
   const quotable = msg.text.trim() !== ''
 
@@ -387,6 +391,50 @@ const MessageRow = memo(function MessageRow({
     </div>
   ) : null
 
+  /**
+   * 引用卡（2026-12-01）：**发送出去之后**的呈现对齐主程序「新建任务」对话的 `.quoteCard` ——
+   * 抬头（回复图标 + 「引用 · 说话人」）+ 最多 3 行摘录，整卡可点回被引用的原消息。
+   * 原来这里是气泡内的小摘录块（`.quoteChip`），既不好认也点不动。
+   *
+   * 定位靠 `seq`（`data-mid="m:<seq>"`）优先、`messageId` 兜底；两者都没有（外部/老消息）
+   * 就退化成静态卡 —— 不给手型光标，不假装能跳。
+   */
+  const quoteCardOf = (q: QuoteInfo, key: string) => {
+    const label = q.sourceLabel ?? (q.role === 'ai' ? executorName : '我')
+    // 多选模式下行点击 = 切换选中，别让卡片跳转和它抢同一个点击；父级没给跳转能力就不装成可点
+    const canJump = !selectionActive && onJumpQuote !== undefined &&
+      (q.seq !== null || (q.messageId !== null && q.messageId !== ''))
+    const inner = (
+      <>
+        <span className={styles.quoteCardHead}>
+          {ICONS['reply']}
+          引用 · {label}
+        </span>
+        <span className={styles.quoteCardBody}>{q.excerpt}</span>
+        {q.truncated && <span className={styles.quoteCardMore}>原消息较长，此处仅保留首尾摘要</span>}
+      </>
+    )
+    if (!canJump) {
+      return (
+        <div key={key} className={`${styles.quoteCard} ${styles.quoteCardStatic}`}>
+          {inner}
+        </div>
+      )
+    }
+    return (
+      <button
+        key={key}
+        type="button"
+        className={styles.quoteCard}
+        data-tip="跳转到被引用的消息"
+        aria-label="跳转到被引用的消息"
+        onClick={() => onJumpQuote?.({ seq: q.seq, messageId: q.messageId })}
+      >
+        {inner}
+      </button>
+    )
+  }
+
   /** 多选模式下点行 = 切换选中（普通模式点行无行为）。 */
   const rowClick = selectionActive ? () => onToggle(msg.id) : undefined
 
@@ -395,25 +443,23 @@ const MessageRow = memo(function MessageRow({
   if (isUser) {
     return (
       <div className={rowClass} {...anchor} onClick={rowClick} style={rowClick ? { cursor: 'pointer' } : undefined}>
-        <div className={styles.userBubble}>
-          {parsed.quotes.length > 0 && (
-            <div className={styles.userQuotes}>
-              {parsed.quotes.map((q, i) => (
-                <div key={`${q.seq ?? q.messageId ?? 'q'}-${i}`} className={styles.quoteChip}>
-                  <span className={styles.quoteChipName}>
-                    {q.sourceLabel ?? (q.role === 'ai' ? executorName : '我')}
-                  </span>
-                  <span className={styles.quoteChipText}>{q.excerpt}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {/* linkFiles 用默认 true：正文里的本地路径要能点开（走右侧分屏，见 SplitLayout）。
-              原先关掉它是「模块页没有分屏」时代的折中，现在面板里已有分屏，应恢复可点。 */}
-          {parsed.body !== '' ? <MarkdownText text={parsed.body} /> : null}
-        </div>
-        {/* 元信息行：时间在左 + 悬浮显隐的 复制/删除 在右（2026-11-01，与左侧 AI 消息同一套交互）。
-            多选模式下按钮隐藏、checkbox 落在气泡下方右侧（对齐主程序 .meSelect）。 */}
+        {/* 引用卡搬到气泡**外面**、气泡上方（与主程序同构）：品牌色气泡里放浅色卡会糊成一片，
+            而且主程序就是这样排的 —— 引用是「这条消息在回什么」，不是消息正文的一部分。 */}
+        {parsed.quotes.length > 0 && (
+          <div className={styles.userQuotes}>
+            {parsed.quotes.map((q, i) => quoteCardOf(q, `${q.seq ?? q.messageId ?? 'q'}-${i}`))}
+          </div>
+        )}
+        {(parsed.body !== '' || parsed.quotes.length === 0) && (
+          <div className={styles.userBubble}>
+            {/* linkFiles 用默认 true：正文里的本地路径要能点开（走右侧分屏，见 SplitLayout）。
+                原先关掉它是「模块页没有分屏」时代的折中，现在面板里已有分屏，应恢复可点。 */}
+            {parsed.body !== '' ? <MarkdownText text={parsed.body} /> : null}
+          </div>
+        )}
+        {/* 元信息行：时间在左 + 悬浮显隐的 复制/引用/删除 在右（2026-11-01，与左侧 AI 消息同一套交互）。
+            2026-12-01：真人自己的消息也支持「引用回复」（原来只有员工回复有）；role 传 'user'，
+            引用条抬头按展示层回落成「我」。多选模式下按钮隐藏、checkbox 落在气泡下方右侧。 */}
         <div className={styles.userMetaRow}>
           <span className={styles.userMeta}>{timeLabel(msg.at)}</span>
           {!selectionActive && (
@@ -421,6 +467,18 @@ const MessageRow = memo(function MessageRow({
               <button type="button" className={styles.aiAct} data-tip={copied ? '已复制' : '复制'} aria-label="复制" onClick={copy}>
                 {ICONS['copy']}
               </button>
+              {/* 与 AI 消息同判据：没有正文的消息不给按钮（避免空引用条）。 */}
+              {quotable && (
+                <button
+                  type="button"
+                  className={styles.aiAct}
+                  data-tip="引用回复"
+                  aria-label="引用回复"
+                  onClick={() => onQuote?.({ messageId: msg.messageId ?? '', seq: msg.seq ?? null, role: 'user', text: msg.text })}
+                >
+                  {ICONS['reply']}
+                </button>
+              )}
               {canDelete && (
                 <button
                   type="button"
@@ -554,6 +612,7 @@ const MessageRow = memo(function MessageRow({
     prev.showEmptyReplyHint === next.showEmptyReplyHint &&
     prev.onMention === next.onMention &&
     prev.onQuote === next.onQuote &&
+    prev.onJumpQuote === next.onJumpQuote &&
     prev.selectionActive === next.selectionActive &&
     prev.selected === next.selected &&
     prev.canDelete === next.canDelete &&
@@ -827,14 +886,21 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
    * 直接用 DOM（不落 React state）：跳转是瞬时视觉反馈，不该牵动整个列表重渲染。
    */
   const flashClass: string | undefined = styles.rowFlash
-  useEffect(() => {
-    if (jump === null || jump === undefined) return
+  /**
+   * 气泡内引用卡的定位请求：与输入盒引用条（`jump` prop）是**两个独立触发源**，
+   * 所以各存一份、各挂一个 effect；token 自增保证「重复点同一条」也能再跳一次。
+   */
+  const [cardJump, setCardJump] = useState<QuoteJumpRequest | null>(null)
+  const jumpQuote = useCallback((t: { seq: number | null; messageId: string | null }) => {
+    setCardJump((prev) => ({ ...t, token: (prev?.token ?? 0) + 1 }))
+  }, [])
+  const locateQuote = useCallback((req: QuoteJumpRequest) => {
     const el = scrollRef.current
     if (el === null) return
-    const selector = jump.seq !== null
-      ? `[data-mid="m:${jump.seq}"]`
-      : jump.messageId !== null && jump.messageId !== ''
-        ? `[data-msgid="${jump.messageId}"]`
+    const selector = req.seq !== null
+      ? `[data-mid="m:${req.seq}"]`
+      : req.messageId !== null && req.messageId !== ''
+        ? `[data-msgid="${req.messageId}"]`
         : null
     if (selector === null) return
     const target = el.querySelector(selector)
@@ -846,7 +912,16 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
       target.classList.add(flashClass)
       window.setTimeout(() => target.classList.remove(flashClass), 1200)
     }
-  }, [jump, flashClass])
+  }, [flashClass])
+  // 输入盒引用条（ChatPanel 传入）与气泡内引用卡（本组件自己点）共用同一个定位实现；
+  // 两路分开监听 —— 各自是独立触发源，合成一个依赖会互相覆盖（点卡片时 prop 上的旧值会抢）。
+  useEffect(() => {
+    if (jump !== null && jump !== undefined) locateQuote(jump)
+  }, [jump, locateQuote])
+  /** 气泡里点引用卡：与输入盒引用条同一套定位（seq 优先、messageId 兜底）。 */
+  useEffect(() => {
+    if (cardJump !== null) locateQuote(cardJump)
+  }, [cardJump, locateQuote])
 
   const showError = status === 'error'
   // 历史加载中：替代消息列表渲染骨架屏（两轮「提问 + 回复」占位轮廓 + 呼吸动画，
@@ -942,6 +1017,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
                 executorAvatar={avatarNode}
                 onMention={onMention}
                 onQuote={onQuote}
+                onJumpQuote={jumpQuote}
                 showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
                 phase={phase}
                 showEmptyReplyHint={m.role === 'ai' && m.text === '' && (i !== lastAiIndex || !(working || turnRunning))}

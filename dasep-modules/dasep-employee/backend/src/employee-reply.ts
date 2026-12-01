@@ -34,6 +34,8 @@ import type { ILeadIntentStore } from './db/index.ts'
 import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { encodeAgentStatus, type AgentStatusMarker, type MessageModelRequest } from '@dasep-ai/common'
 import { RUNNING_TURN_TTL_MS, getEmployeeRunningTurns } from './employee-running-turns.ts'
+import { hasChatBody, stripReasoningBlocks } from './chat-reasoning.ts'
+import { isTaskDecline } from './task-decline.ts'
 
 /** 运行时日志（输出回写）：落 .dasep，便于排查「员工回了但群里没看到」。 */
 const log = () => getDefaultLogger('dasep-employee.reply')
@@ -117,6 +119,29 @@ export interface ReplySinkDeps {
      * 约定：钩子内部自己吞异常；这里的调用也包了 try/catch，绝不能把已落库的回复/状态搞没。
      */
     onTaskTurnEnd?: (event: TaskTurnEndEvent) => void | Promise<void>
+    /**
+     * 任务会话里员工明确「接不了 / 需要重新指派」时的旁路钩子（2026-12-01）。
+     *
+     * 调用点：正文已回写群、且 `isTaskDecline(text)` 为真。**不 await、不阻塞回写**——
+     * 钩子内部要挂一个最长 50s 的真人问询，绝不能把这条回复的落库拖到问询结束。
+     *
+     * 为什么不在本函数里直接回收任务：这里的 deps 只有 taskBoard 的窄接口（无 release /
+     * claim / dispatch），也没有建员工、发问询的能力。装配层（index.ts）才有全套依赖，
+     * 故与 onTaskTurnEnd 同款：这里只报信号，处置交给注册表里的实现。
+     */
+    onTaskDecline?: (event: TaskDeclineEvent) => void
+}
+
+/** 员工拒接任务的事件载荷（见 {@link ReplySinkDeps.onTaskDecline}）。 */
+export interface TaskDeclineEvent {
+    /** 任务 id（= 任务会话的 sessionKey） */
+    taskId: string
+    employeeId: string
+    sessionId: string
+    /** 任务所属团队（播报与改派都在这个群里） */
+    teamId: string
+    /** 员工拒接的原话（已剥 reasoning；问询里如实展示，便于真人判断是不是误判） */
+    text: string
 }
 
 /** 任务会话一轮结束的载荷（见 {@link ReplySinkDeps.onTaskTurnEnd}）。 */
@@ -310,8 +335,11 @@ export async function flushEmployeeReplyToChat(
 ): Promise<ReplySinkResult> {
     const WHERE = 'dasep-employee/employee-reply#flushEmployeeReplyToChat'
     try {
-        const text = typeof rawText === 'string' ? rawText.trim() : ''
-        if (text === '') return { written: false, reason: '空文本' }
+        // 2026-12-01：模型偶尔把 <reasoning> 当最终正文输出。剥掉后再判空：
+        // 纯推理不落群正文（推理链路另走 rawReasoning），也只有真正的人可读内容才配刷新 SLA 心跳。
+        const raw = typeof rawText === 'string' ? rawText : ''
+        if (!hasChatBody(raw)) return { written: false, reason: '仅推理内容' }
+        const text = stripReasoningBlocks(raw)
         if (sessionId === '') return { written: false, reason: '空 sessionId' }
 
         // ① 会话 → 员工（含 team/task 维度闸门；停用/不存在都不回写）
@@ -412,10 +440,25 @@ export async function flushEmployeeReplyToChat(
             target: emp.name,
             detailJson: JSON.stringify({ messageId: msg.id, chars: content.length, truncated: text.length > replyMax }),
         })
-        // 2026-11-07 心跳：员工在群里开口 = 一次真实产出，刷新任务 activity_at。
-        // 这是「人明明回了话、任务却被判卡死」的根因修复 —— 此前回复只写聊天表，
-        // 看门狗盯的 updated_at 停在认领那一刻。旁路执行，失败绝不影响回写。
-        await touchTaskActivity(deps, sess, emp.id, team.id)
+        // 2026-12-01 修：群会话里的自然语言回话**不再**刷新任务 activity_at。
+        // 旧口径把任何群聊发言都当产出，结果员工只回一句「未卡住，正在写」甚至泄漏一段
+        // <reasoning>，就能把 SLA 心跳一直续上，H5 实现任务因此 50 分钟没代码也没被回收。
+        // 真实进度由 task_report / submit / 状态变更自己刷心跳；只有 chatKind='task'
+        // （一会话对一任务）的回复才精确刷这一条，不会误刷同员工名下所有在飞任务。
+        // 追加：明确「接不了 / 需要重新指派」这类拒接文本也不刷 —— 只读员工被派了写代码的
+        // 活时只能回纯文本，续上心跳就会永久挂死。不刷让 SLA 到期自然回收（见 task-decline.ts）。
+        const declined = sess.chatKind === 'task' && isTaskDecline(text)
+        if (sess.chatKind === 'task' && !declined) await touchTaskActivity(deps, sess, emp.id, team.id)
+        // 2026-12-01：明确拒接 → 立即报信号给装配层（回收 + 真人选人问询），不再干等 SLA
+        // 到期。这里**不 await**：钩子内部要挂最长 50s 的真人问询，await 会把这条回复的落库
+        // 和「运行中」清理一并拖住（上一轮刚修过蓝点常驻）。钩子内部自己吞异常。
+        if (declined && sess.sessionKey !== '' && deps.onTaskDecline !== undefined) {
+            try {
+                deps.onTaskDecline({ taskId: sess.sessionKey, employeeId: emp.id, sessionId, teamId: team.id, text })
+            } catch (hookErr) {
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-reply.ts', fn: 'flushEmployeeReplyToChat.onTaskDecline' }, hookErr, { sessionId, taskId: sess.sessionKey })
+            }
+        }
         // 关键节点：输出（员工自然语言回复 → 团队聊天室）。
         log().info('员工回复已回写团队聊天室', {
             where: WHERE,

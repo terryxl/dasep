@@ -607,8 +607,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       echoes.push({ id: `zm-${r.id}-u`, messageId: null, role: 'user' as const, text: r.userText, reasoning: null, at: new Date(r.at), seq: null, attachments: [] })
       // 2026-11-25：任务仍在跑（pending）时的 reply_text 是占位文案 ⇒ 标 liveText，
       // 渲染层走动态扫光行；done/failed 后同一条自然回落成普通正文（不用改文案）。
+      // 2026-11-30：超过前端等待阈值仍未终态时换成「仍在后台处理」软提示——
+      // 不再冒充失败（后端可能还在跑），轮询照常继续，成功后回合成本地真实 reply。
+      const echoText = dm.stalePending && r.jobStatus === 'pending'
+        ? '仍在后台处理，完成后会自动显示结果；也可稍后刷新页面'
+        : r.replyText
       echoes.push({
-        id: `zm-${r.id}-a`, messageId: null, role: 'ai' as const, text: r.replyText, reasoning: null,
+        id: `zm-${r.id}-a`, messageId: null, role: 'ai' as const, text: echoText, reasoning: null,
         at: new Date(r.at + 1), seq: null, attachments: [],
         ...(r.jobStatus === 'pending' ? { liveText: true } : {}),
       })
@@ -819,6 +824,25 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       }
       setDraft('')
       await dm.startJob({ jobKind: 'team-draft', userText: business })
+      return
+    }
+    /**
+     * 2026-11-30：状态追问（「创建好了吗？」等）走本地轻量回执，不投喂 DSH、不启新 agent 轮次。
+     * 这类短问句走 chat.submit 时，30s 首帧超时会残留 retryableText → 误报「上次发送未收到回复」；
+     * 而答案本来就在 dm.turns 里，根本不用问模型。
+     */
+    const compact = text.trim().replace(/[\s，,。！!？?~～]/g, '')
+    if (compact.length > 0 && compact.length <= 12
+      && /(创建好|建好|做好|搞定|完成)/.test(compact) && /(吗|没)$/.test(compact)) {
+      const pending = dm.turns.find((t) => t.jobStatus === 'pending')
+      const lastDraft = [...dm.turns].reverse().find((t) => t.jobKind === 'team-draft' && t.jobStatus === 'done')
+      const teamName = lastDraft?.replyText.match(/团队「([^」]+)」已创建/)?.[1]
+      const reply = pending !== undefined
+        ? '还在生成中，这项任务在后台执行，完成后会自动显示结果，先不用重复发。'
+        : teamName !== undefined
+          ? `已经建好了：团队「${teamName}」已创建。刷新左栏或重新打开工作台就能看到。`
+          : '目前没有正在生成的团队任务。要建团队的话，把业务描述发给我就行。'
+      dm.appendGreeting(text.trim(), reply)
       return
     }
     if (chatSession === null) return

@@ -27,7 +27,10 @@ import styles from './employees.module.scss'
 const QUICK_ENTRIES: OwnerQuickEntry[] = [
   { key: 'newEmployee', icon: ICONS['user'], label: '添加员工', action: 'newEmployee' },
   { key: 'newTeam', icon: groupGlyph, label: '创建群聊', action: 'newTeam' },
-  { key: 'meeting', icon: ICONS['window'], label: '会议室', action: 'meeting' },
+  // 会议室入口（2026-12-01 暂时下线）：这是全局唯一的用户可达入口，注释后 onPick('meeting') /
+  // onOpenMeeting / openPage('meeting') / MeetingRoomPanel 整条链即不可达，但代码全部保留。
+  // 恢复会议室只需取消下一行注释，其余无需改动。
+  // { key: 'meeting', icon: ICONS['window'], label: '会议室', action: 'meeting' },
   { key: 'im', icon: ICONS['link'], label: 'IM绑定', action: 'im' },
   { key: 'board', icon: ICONS['layers'], label: '任务板', action: 'board' },
   { key: 'memoryCost', icon: ICONS['chart'], label: '记忆成本', action: 'memoryCost' },
@@ -159,10 +162,8 @@ export default function Sidebar({
   return (
     <aside className={styles.sidebar}>
       {/* 左栏顶部「真人档案」头像卡：机器人图标 + 昵称（双击改）+ 右上入口弹层，参考 GrokBot 首页左上。
-          任务板入口 + 待验收角标：**挂在头像右下角**（2026-11-01 用户反馈：不要单独占一行）。
-          为什么不单独占一行：左栏竖向空间该全给员工列表；角标既常驻又不抢位置。
-          为什么非要常驻：验收是「人该动的态」，任务会一直停在那等点头，
-          入口只放在九宫格弹层里 → 人不点开就永远不知道。 */}
+          2026-11-30：头像右下角任务板角标已整块删除，入口只留右上九宫格；
+          待办小红点改挂九宫格按钮 + 弹层里的任务板项。 */}
       <OwnerProfile
         entries={QUICK_ENTRIES}
         onPick={(action) => {
@@ -177,7 +178,6 @@ export default function Sidebar({
         pendingDispatchCount={pendingDispatchCount}
         pendingApprovalCount={pendingApprovalCount}
         pendingAskCount={pendingAskCount}
-        onOpenTaskBoard={onOpenTaskBoard}
       />
 
       {/* 员工列表：数字员工与群聊混排（父级排序：置顶在前 → 最近对话时间倒序）。

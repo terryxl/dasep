@@ -176,6 +176,8 @@ export default function Employees() {
     | { name: 'publish' }
     | { name: 'view'; taskId: string; taskTitle: string }
     | { name: 'artifacts'; taskId: string; taskTitle: string }
+    /** 历史产物（任务板头部）：按筛选目标=群/员工/全部，扫对应工作空间全量文件。 */
+    | { name: 'historyArtifacts'; target: string; targetName: string }
     | { name: 'audit'; taskId: string; taskTitle: string }
   const [boardPage, setBoardPage] = useState<BoardPage>({ name: 'list' })
 
@@ -814,9 +816,11 @@ export default function Employees() {
                 onPendingDispatchCount={setPendingDispatch}
                 onOpenTaskChat={openTaskChat}
                 onOpenPublish={() => setBoardPage({ name: 'publish' })}
+                onOpenHistoryArtifacts={(target, targetName) => setBoardPage({ name: 'historyArtifacts', target, targetName })}
                 onOpenView={(taskId, taskTitle) => setBoardPage({ name: 'view', taskId, taskTitle })}
                 onOpenArtifacts={(taskId, taskTitle) => setBoardPage({ name: 'artifacts', taskId, taskTitle })}
                 onOpenAudit={(taskId, taskTitle) => setBoardPage({ name: 'audit', taskId, taskTitle })}
+                onOpenRoutine={openRoutine}
               />
             )}
             {boardPage.name === 'publish' && (
@@ -838,12 +842,21 @@ export default function Employees() {
                 onBack={() => setBoardPage({ name: 'list' })}
                 onOpenTaskChat={openTaskChat}
                 onOpenArtifacts={(taskId, taskTitle) => setBoardPage({ name: 'artifacts', taskId, taskTitle })}
+                onOpenRoutine={openRoutine}
               />
             )}
             {boardPage.name === 'artifacts' && (
               <TaskArtifactsPage
                 taskId={boardPage.taskId}
                 taskTitle={boardPage.taskTitle}
+                rpc={rpc}
+                onBack={() => setBoardPage({ name: 'list' })}
+              />
+            )}
+            {boardPage.name === 'historyArtifacts' && (
+              <TaskArtifactsPage
+                historyTarget={boardPage.target}
+                historyName={boardPage.targetName}
                 rpc={rpc}
                 onBack={() => setBoardPage({ name: 'list' })}
               />

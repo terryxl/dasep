@@ -133,9 +133,26 @@ const gateKey = (g: TaskGateStatus | null): string =>
 const usageKey = (u: TaskUsageView | null | undefined): string =>
   u == null ? "null" : `${u.date}|${u.input}|${u.output}|${u.total}|${u.threshold}|${u.exceeded}|${u.available}`;
 
-let polling = false;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollSeq = 0;
+/**
+ * 「面板是否处于展开态」计数（2026-12-01 补门控）。
+ *
+ * 背景：`useTaskCenter()` 的常驻订阅点是顶栏入口按钮（`Topbar#TaskCenterEntry`）——它常驻
+ * 顶栏只为显示徽标数字（在跑任务数 / 待审单数）。原先轮询闸只看「有没有订阅者」，于是
+ * 只要入口在，哪怕弹层/审批中心页面都没打开，3s 一拍的 `dasep-task/list` /
+ * `approval/pending` / `approval/ticket-list` 也一直跑（抓包里反复出现 list/pending/ticket-list）。
+ *
+ * 口径与「无订阅者不发」一致：**面板没展开就不发请求**。订阅者仍在（徽标要读快照），
+ * 但轮询只在至少一个面板/页面处于展开态时启动。计数而非布尔：弹层与审批页可能并存。
+ */
+let panelOpenCount = 0;
+
+/** 登记一个面板/页面处于展开态（挂载 true，卸载 false）。 */
+export function setTaskCenterPanelOpen(open: boolean): void {
+  panelOpenCount = Math.max(0, panelOpenCount + (open ? 1 : -1));
+  syncPolling();
+}
 
 /**
  * 一拍轮询：台账 + 全局审批。任何一失败都只记 lastError，不清数据（抖动不让列表闪空）。
@@ -145,9 +162,11 @@ let pollSeq = 0;
  *   已做到「无订阅者停表」，但裁决后的主动刷新（respondApprovalTicket）与手动刷新这两条
  *   事件驱动路径，仍可能在面板已关闭时打一发。用户口径是「离开页面必须销毁」，
  *   所以把门控下沉到 pollOnce 本身，而不是依赖每个调用方各自记得判。
+ *   ★ 2026-12-01：门控再加「面板展开态」——顶栏入口常驻订阅但未展开时，同样不发。
  */
 async function pollOnce(): Promise<void> {
-  if (listeners.size === 0) return;
+  // 无订阅者，或没有任何面板/页面展开，都不发（顶栏入口常驻订阅但不触发请求）。
+  if (listeners.size === 0 || panelOpenCount === 0) return;
   const seq = ++pollSeq;
   const c = client();
   try {
@@ -233,13 +252,12 @@ async function pollOnce(): Promise<void> {
 }
 
 function syncPolling(): void {
-  const need = listeners.size > 0;
+  // 有订阅者 **且** 至少一个面板/页面展开，才启动轮询；入口按钮常驻订阅但不触发轮询。
+  const need = listeners.size > 0 && panelOpenCount > 0;
   if (need && pollTimer === null) {
-    polling = true;
     void pollOnce();
     pollTimer = setInterval(() => void pollOnce(), POLL_MS);
   } else if (!need && pollTimer !== null) {
-    polling = false;
     clearInterval(pollTimer);
     pollTimer = null;
   }
@@ -361,9 +379,9 @@ export async function fetchApprovalRecent(limit = 100): Promise<readonly Approva
   }
 }
 
-/** 手动触发一拍（面板展开输出流 / 用户刷新时用）。 */
+/** 手动触发一拍（面板展开时 / 裁决后 / 用户刷新用）。pollOnce 自带「无订阅者不发」闸。 */
 export function refreshTaskCenter(): void {
-  if (polling) void pollOnce();
+  void pollOnce();
 }
 
 /*

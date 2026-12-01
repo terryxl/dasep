@@ -85,6 +85,8 @@ export interface TicketAnswerResult {
     duplicate?: boolean
     /** skip 的答复：人不让做，没有产生新事件。 */
     skipped?: boolean
+    /** 2026-12-01：这是「交付材料补问」的答复，只记录信息，不进工单引擎。 */
+    docConfirm?: boolean
     reason?: 'notFound' | 'answered' | 'expired' | 'superseded' | 'unparsed' | 'raceLost' | 'engineRejected' | 'engineFailed'
     message?: string
     ask?: AskRecord
@@ -105,6 +107,11 @@ export interface TicketAskAssembly {
     engine: Pick<EngineForSources, 'receive'> & { evaluateDue(): void }
     /** 投递器（按序尝试）。缺省 = 只落库，人从待确认面板处理。 */
     deliverers?: readonly AskDeliverer[]
+    /**
+     * 交付材料补问的答复钩子（2026-12-01）。这类问询的 triggerId 以 `doc-confirm:` 开头，
+     * 答复只是「补信息」，**不能**喂进工单引擎再派一次活。
+     */
+    onDocAnswer?: (input: { ask: AskRecord; answer: AskAnswer; by: string; at: string }) => void | Promise<void>
     now?: () => string
     ttlMs?: number
     maxPerThread?: number
@@ -118,6 +125,11 @@ export interface TicketAskService {
     answer(input: { askId: string; raw: string; by?: string; via?: string }): Promise<TicketAnswerResult>
     /** 待答列表（RPC 面板用；`threadKey` 缺省 = 全部）。 */
     pending(threadKey?: string): AskRecord[]
+    /**
+     * 2026-12-01：把交付小结里的【待确认】落成一条结构化问询（幂等：同一任务已有 open 就不再问）。
+     * 答复只补信息，不建工单、不重新派活。
+     */
+    askDocConfirm(input: { taskId: string; teamId: string; question: string }): void
     /** 惰性过期收尸（挂 supervisor tick，第 9 步）。返回过期条数。 */
     sweep(): number
     /** 等当前在途投递结束（测试与优雅退出用；生产别 await）。 */
@@ -149,6 +161,9 @@ export function createTicketAskService(assembly: TicketAskAssembly): TicketAskSe
             candidates: ask.candidates,
             expiresAt: ask.expiresAt,
             ttlMinutes: Number.isFinite(minutes) && minutes > 0 ? minutes : undefined,
+            emptyHint: ask.triggerId.startsWith('doc-confirm:')
+                ? '直接回复补充结果或「跳过」；答复只记录信息，不会重新派活。'
+                : undefined,
         })
     }
 
@@ -284,6 +299,20 @@ export function createTicketAskService(assembly: TicketAskAssembly): TicketAskSe
                 employeeId: parsed.employeeId ?? null, by,
             })
 
+            // 2026-12-01：交付材料的【待确认】只是补信息，绝不能喂回引擎（否则会被判成
+            // 一次新的 explicit 派活，凭空建单）。只记结构化答复 + 可选群回执。
+            if (ask.triggerId.startsWith('doc-confirm:')) {
+                try {
+                    await assembly.onDocAnswer?.({ ask, answer: parsed, by, at })
+                } catch (error) {
+                    log('交付材料补问回执失败（答复已落库，不影响闭环）', { askId: ask.id, error: messageOf(error) })
+                }
+                return {
+                    ok: true, docConfirm: true, answer: parsed,
+                    ask: { ...ask, status: 'answered', answer: { ...parsed, by, at }, answeredAt: at },
+                }
+            }
+
             const trigger = buildAnswerTrigger({
                 ask, answer: parsed, by, at,
                 ...(input.via === undefined ? {} : { source: input.via }),
@@ -318,6 +347,26 @@ export function createTicketAskService(assembly: TicketAskAssembly): TicketAskSe
 
         pending(threadKey) {
             return store.listOpen(threadKey)
+        },
+
+        askDocConfirm(input) {
+            const threadKey = `chat:${input.teamId}#doc:${input.taskId}`
+            // 同一任务的补问只保留一条待答；人答完再交付新材料会有新 taskId / 新问询。
+            if (store.listOpen(threadKey).length > 0) {
+                log('交付材料补问已存在（跳过重复入队）', { taskId: input.taskId, threadKey })
+                return
+            }
+            const at = isoTime(now())
+            port.ask({
+                threadKey,
+                triggerId: `doc-confirm:${input.taskId}`,
+                source: 'dasep',
+                question: input.question,
+                candidates: [],
+                at,
+                audit: { kind: 'doc-confirm', taskId: input.taskId, teamId: input.teamId },
+            })
+            log('交付材料【待确认】已落成结构化问询', { taskId: input.taskId, teamId: input.teamId, threadKey })
         },
 
         sweep() {

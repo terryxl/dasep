@@ -367,6 +367,9 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
     await clearWhere(report, 'dasep_lead_intent', 'lead_employee_id = ?', [employeeId])
     await clearWhere(report, 'dasep_employee_inbox_queue', 'employee_id = ?', [employeeId])
     await clearWhere(report, 'dasep_personal_task', 'employee_id = ?', [employeeId])
+    // 常驻职责挂在 employee_id（无 FK 指向员工）：删人后 60s 巡检仍会 tick 到指向不存在员工的职责。
+    // describeEmployee 预览已逐条列出这一组，实际清理必须跟上，否则「预览说删、实际没删」。
+    await clearWhere(report, 'dasep_employee_routine', 'employee_id = ?', [employeeId])
     await clearWhere(report, 'dasep_im_binding', "target_kind = 'employee' AND target_id = ?", [employeeId])
     await clearWhere(report, 'dasep_im_last_target', "target_kind = 'employee' AND target_id = ?", [employeeId])
     // 映射行（FK 已级联，这里显式清一遍：试聊/任务行同样归属该员工）。
