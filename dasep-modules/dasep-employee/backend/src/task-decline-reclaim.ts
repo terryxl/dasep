@@ -39,7 +39,19 @@ export interface DeclineCandidate {
 /** 本模块需要的最小依赖面（index.ts 用真实 store/服务填）。 */
 export interface TaskDeclineReclaimDeps {
     getTask(taskId: string): Promise<
-        { id: string; title: string; status: string; ownerId: string | null; revision: number; teamId: string } | undefined
+        {
+            id: string
+            title: string
+            status: string
+            ownerId: string | null
+            revision: number
+            teamId: string
+            /**
+             * 指派来源（2026-12-01）：只有 `'employee'`（管家/数字员工派下来的）允许拒接改派；
+             * 真人派的（human-direct / human-board）必须执行；NULL = 存量未知，按不许拒接处理。
+             */
+            assignSource: 'human-direct' | 'human-board' | 'employee' | null
+        } | undefined
     >
     releaseTask(taskId: string, revision: number): Promise<{ revision: number }>
     claimTask(taskId: string, revision: number, ownerId: string): Promise<unknown>
@@ -113,6 +125,27 @@ export function createTaskDeclineReclaimer(deps: TaskDeclineReclaimDeps): (event
             const decliner = await deps.getEmployee(event.employeeId)
             const declinerName = decliner?.name ?? '员工'
 
+            // ⓪ 指派来源闸（2026-12-01，用户口径）：
+            //   · 真人指派（群聊 @ / 任务板）= 明确授权，**即使不擅长也必须执行**，拒接不受理；
+            //   · 只有管家 / 数字员工派的活才允许「接不了 → 回收 + 换人」。
+            //   存量任务 assignSource=NULL（加列前建的）按「不许拒接」处理 —— 历史数据不动。
+            //   这里只播报复述，不改任务状态：任务仍在员工名下，SLA 到点仍会兜底回收。
+            if (task.assignSource !== 'employee') {
+                await deps
+                    .sendMessage(
+                        task.teamId,
+                        `${declinerName} 表示接不了任务「${task.title}」，但这条是**真人指派**的，不能拒接改派。` +
+                            `请按要求执行；确有卡点（缺权限/缺资料/岗位确实不会）就在群里说明具体是哪一步，由真人决定换不换人。`,
+                    )
+                    .catch((err) => log('拒接不受理播报失败（不影响任务状态）', { taskId: task.id, error: String(err) }))
+                log('拒接处置跳过：真人指派的任务不允许拒接', {
+                    taskId: task.id,
+                    assignSource: task.assignSource,
+                    employeeId: event.employeeId,
+                })
+                return
+            }
+
             // ① 立即回收（不等 SLA）。失败说明并发改了状态，直接放弃，交给既有兜底。
             try {
                 await deps.releaseTask(task.id, task.revision)
@@ -147,7 +180,9 @@ export function createTaskDeclineReclaimer(deps: TaskDeclineReclaimDeps): (event
                 id: QUESTION_ID,
                 question: `任务「${task.title}」需要重新指派，请选择负责人：`,
                 header: '重新指派',
-                detail: `原负责人 ${declinerName} 已拒接，任务已退回待认领。只读岗位无法产出代码/文件，建议选可写成员或创建新员工。`,
+                // 抬头点明「管家」：这张卡是后端确定性挂出来的，不是模型主动问的，
+                // 但真人在群里看到的应当是「管家在问我」，否则不知道回给谁。
+                detail: `管家已把任务退回待认领：原负责人 ${declinerName} 拒接。只读岗位无法产出代码/文件，建议选可写成员或创建新员工。`,
                 options,
             }
             const answer = await deps.ask({ sessionId: task.teamId, questions: [question], timeoutMs })

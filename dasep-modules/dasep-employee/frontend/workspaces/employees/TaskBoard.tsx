@@ -522,6 +522,31 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     }
   }
 
+  /**
+   * 待确认派发「建人」（2026-12-01）：按任务预填岗位建人 → 入群 → 改派 → 直接开工。
+   *
+   * 建员工是**持久写入**，所以先过一次确认（岗位与沙箱都写在提示里，别让人以为只是「派给某人」）。
+   * 与群聊待确认条走同一个 RPC，两边状态天然同步（同一行 dispatch_state + revision CAS）。
+   */
+  const createAssigneeFor = async (t: TeamTaskWire) => {
+    if (busy) return
+    const ok = window.confirm(
+      `新建员工承接任务「${t.title}」？\n\n` +
+        '岗位按任务内容预填（前端/H5 类 → 前端开发工程师），沙箱为 workspace-write（能写代码与文件），' +
+        '创建后立即加入本群并开工。',
+    )
+    if (!ok) return
+    setBusy(true)
+    try {
+      await rpc.taskDispatchCreateAssignee(t.id, t.revision)
+      onChanged()
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   // ── 常驻职责（2026-11-30）：按负责人建索引，供「职责」按钮判定 + 删除时连带删除 ──
   /** 名下有职责的员工 id 集合；职责挂在员工名下、与任务无外键，按负责人反查。 */
   const routineOwnerIds = useMemo(
@@ -649,6 +674,17 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
                 onClick={() => setConfirmDispatch(t)}
               >
                 批准
+              </button>
+              {/* 建人（2026-12-01）：拟派的人不对口时，直接按任务内容建一名可读写员工，
+                  入群并立刻开工 —— 与群聊待确认条同一个接口，两处谁先处理另一处刷新即消失。 */}
+              <button
+                type="button"
+                className={styles.teamRemoveMember}
+                disabled={busy}
+                title="按任务内容新建一名可读写员工（workspace-write），加入本群并直接承接这条任务"
+                onClick={() => void createAssigneeFor(t)}
+              >
+                建人
               </button>
               <button
                 type="button"

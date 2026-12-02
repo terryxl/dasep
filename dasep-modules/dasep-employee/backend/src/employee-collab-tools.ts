@@ -1079,6 +1079,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         delegateKind: 'assist',
                         parentTaskId: task.id,
                         delegatedFromOwnerId: emp.id,
+                        // 2026-12-01：协办也是数字员工派下来的 → 可拒接。
+                        assignSource: 'employee' as const,
                     })
                     try {
                         await deps.taskBoard.claim(created.id, created.revision, target.id)
@@ -1625,6 +1627,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             ownerId: emp.id,
                             // 落库幂等键：同会话同批只建一次，DSH 重启后仍生效（不像进程内 Map）。
                             sourceKey: containerKey,
+                            assignSource: 'employee' as const,
                             ...(origin ?? {}),
                         })
                         // 并发竞态：create 撞唯一索引回查到既有容器（已带 container stage）→ 直接复用，
@@ -1729,6 +1732,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             ownerId: assignee.id,
                             ...(blockedBy === undefined ? {} : { blockedBy }),
                             ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
+                            // 2026-12-01：这是**数字员工（管家）派的活** —— 员工有拒接权
+                            // （「接不了」会回收并弹成员选择），真人派的则必须执行。见 assign_source。
+                            assignSource: 'employee' as const,
                             // 挂到汇总容器下（2026-11-26）：任务板按 parentTaskId 分组、父行可展开。
                             ...(containerTask === undefined ? {} : { parentTaskId: containerTask.id }),
                             // 每条任务也落幂等键（2026-11-30）：同会话 + 同标题 + 同负责人只建一条。

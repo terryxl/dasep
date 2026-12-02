@@ -67,6 +67,8 @@ import {
 } from './domain/team-provision/contract.ts'
 import { validateTeamDraft } from './domain/team-provision/validate.ts'
 import { provisionEmployeesIntoTeam, provisionTeam } from './db/team-provision-store.ts'
+// 2026-12-01：待确认派发「建个人来干」按任务标题预填岗位（与拒接回收、task_assign 选人共用一份）。
+import { draftAssigneeForTask } from './domain/assignee-draft.ts'
 // 2026-11-13：单聊本地后台任务（持久化 + 切页续跑 + 统一异常归一化）；建团队是第一个 handler。
 import { createDmJobRunner } from './domain/dm-jobs/runner.ts'
 import { createTeamDraftJobSpec } from './domain/dm-jobs/team-draft-job.ts'
@@ -988,6 +990,59 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       },
       'employee/teamProvision': async (args: Record<string, unknown>) => teamProvision.commit(args.draft),
       /**
+       * 2026-12-01：待确认派发「建个人来干」。
+       *
+       * 真人 @ 指派的人明显不对口时，任务停在 `dispatch_state='proposed'`，群聊顶部与任务板
+       * 同时出现这条待确认。两边除「仍派给他 / 换人 / 驳回」，还要能直接建人 —— 否则用户得
+       * 先跳到员工页建一个、再回来改派，而多数人根本不记得回来。
+       *
+       * 三道口径：
+       *   · 只受理 `proposed`：revision CAS 在 reassign / approveDispatch 里各校验一次，
+       *     别人刚处理过（批准/驳回）就报错让人刷新，绝不覆盖；
+       *   · 建人是**持久写入**，前端按钮前必须先过一次明确确认（写明岗位与沙箱）；
+       *   · 建完即改派并直接开工 —— 真人点名要这个人干，不该再回待派发里转一圈。
+       *
+       * 与 `teamProvision` 一样挂在装配层：需要 db + 技能工具并集，闭包拿比给
+       * `employeeChannelMethods` 加第 25 个位置参数干净。
+       */
+      'employee/taskDispatchCreateAssignee': async (args: Record<string, unknown>) => {
+        const id = typeof args.id === 'string' ? args.id.trim() : ''
+        const expectedRevision = typeof args.expectedRevision === 'number' ? args.expectedRevision : Number.NaN
+        if (id === '' || !Number.isFinite(expectedRevision)) throw new Error('缺少任务 id 或 revision')
+        const before = await taskBoardStore!.get(id)
+        if (before === undefined) throw new Error(`任务不存在：${id}`)
+        if (before.dispatchState !== 'proposed') {
+          throw new Error(`任务「${before.title}」不在待派发（当前 ${before.dispatchState ?? '已放行'}），可能已被处理，请刷新。`)
+        }
+        const team = await teamStore!.get(before.teamId)
+        if (team === undefined) throw new Error('任务所属团队不存在')
+        const draft = draftAssigneeForTask([before.title], team.name, '')
+        const rows = await provisionEmployeesIntoTeam(db, [draft], team.id, skillOwnedTools)
+        const created = rows[0]
+        if (created === undefined) throw new Error('创建员工失败（未返回员工）')
+        // 改派 + 开工：reassign 用调用方给的 revision（并发已被上面 dispatchState 判过一次，
+        // 真正的并发保护在 CAS 里 —— 失败就抛，前端提示刷新）。
+        const moved = await taskBoardStore!.reassign(before.id, expectedRevision, created.id, 'human-board')
+        const settle = settleDepsOf()
+        // 播报里的署名用「真人」：这句会原样出现在群里，'human' 这种内部枚举不能露出去。
+        if (settle !== null) await approveAndStart(settle, moved, team.leadEmployeeId ?? created.id, '真人')
+        const userId = typeof args.userId === 'string' && args.userId.trim() !== '' ? args.userId.trim() : 'user:local'
+        auditStore?.record({
+          actorKind: 'human',
+          employeeId: created.id,
+          userId,
+          teamId: team.id,
+          action: 'task/dispatch-create-assignee',
+          target: before.id,
+          detailJson: JSON.stringify({ taskId: before.id, title: before.title, employeeId: created.id, employeeName: created.name, sandboxMode: draft.sandboxMode }),
+        }).catch((err) => log().warn('建人改派审计写入失败', { where: `${WHERE.file}#taskDispatchCreateAssignee`, error: String(err) }))
+        log().info('待确认派发：已按任务建人并改派开工', {
+          where: `${WHERE.file}#taskDispatchCreateAssignee`,
+          fields: { taskId: before.id, employeeId: created.id, employeeName: created.name, sandboxMode: draft.sandboxMode },
+        })
+        return { task: moved, employee: { id: created.id, name: created.name, sandboxMode: draft.sandboxMode } }
+      },
+      /**
        * 2026-11-26：技能包声明的工具名清单（只读）。
        *
        * 前端「能力白名单」下拉与已选 chip 用它过滤 —— 技能工具由员工选的技能在装配时动态
@@ -1343,6 +1398,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     const reclaim = createTaskDeclineReclaimer({
       getTask: (taskId) => taskBoardStore!.get(taskId).then((t) => (t === undefined ? undefined : {
         id: t.id, title: t.title, status: t.status, ownerId: t.ownerId, revision: t.revision, teamId: t.teamId,
+        // 2026-12-01：拒接闸门看它 —— 真人指派的活不许拒接改派。
+        assignSource: t.assignSource,
       })).catch(() => undefined),
       releaseTask: async (taskId, revision) => {
         const released = await taskBoardStore!.release(taskId, revision)
@@ -1364,9 +1421,18 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       },
       teamName: async (teamId) => (await teamStore!.get(teamId))?.name ?? '团队',
       teamLeadId: async (teamId) => (await teamStore!.get(teamId))?.leadEmployeeId ?? null,
-      sendMessage: (teamId, content) => chatStore!.send({
-        teamId, senderKind: 'human', senderId: SYSTEM_SENDER_ID, senderName: '助理', content,
-      }),
+      // 播报身份（2026-12-01 用户口径）：这一族处置本质是「管家在问人」—— 有 Lead 就用管家
+      // 身份发言（senderKind='employee'）。用「助理」会让人读成系统告警，不知道这句要不要回。
+      // 团队没配 Lead 才退助理（真人身份，保证一定发得出去）。
+      sendMessage: async (teamId, content) => {
+        const team = await teamStore!.get(teamId)
+        const leadId = team?.leadEmployeeId ?? null
+        const lead = leadId === null ? undefined : await employeeStore!.get(leadId)
+        if (lead !== undefined) {
+          return chatStore!.send({ teamId, senderKind: 'employee', senderId: lead.id, senderName: lead.name, content })
+        }
+        return chatStore!.send({ teamId, senderKind: 'human', senderId: SYSTEM_SENDER_ID, senderName: '助理', content })
+      },
       provision: (teamId, draft) => provisionEmployeesIntoTeam(db, [draft], teamId, skillOwnedTools).then(
         (rows) => (rows[0] === undefined ? undefined : { id: rows[0].id, name: rows[0].name }),
       ),
@@ -1619,6 +1685,10 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                   ownerId: target.employeeId,
                   blockedBy: prevId !== null ? [prevId] : undefined,
                   sourceKey,
+                  // 2026-12-01：管家（Lead）在群里 @ 某人派的活 = 数字员工指派 → 员工可拒接，
+                  // 拒接会回收并弹「换人 / 建新员工」选择框（见 task-decline-reclaim.ts）。
+                  // 真人 @ 派的是 human-direct，必须执行，不走拒接回收。
+                  assignSource: 'employee' as const,
                   // 草案也要写清「打算给谁」：批准的人才有依据（claim 的守卫会拦住它）。
                   ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
                 })

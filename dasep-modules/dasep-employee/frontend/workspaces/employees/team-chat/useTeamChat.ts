@@ -79,6 +79,23 @@ export interface TeamChatTransport {
      */
     taskStatus?(ids: string[]): Promise<TeamTaskWire[]>
     /**
+     * 待确认派发（可选，2026-12-01）：按团队拉 `dispatchState='proposed'` 的任务。
+     *
+     * 群聊顶部据此渲染一条「待确认派发」；它与任务板**读写同一行 DB、走同一个
+     * dispatchReview（revision CAS）**，所以两处状态天然同步 —— 不需要另造同步机制。
+     * 不实现 = 群聊不显示这条（员工侧复用本组件时可关掉）。
+     */
+    pendingDispatch?(teamId: string): Promise<TeamTaskWire[]>
+    /** 批准 / 驳回待派发（可选）：与任务板同一个 RPC；reject 必须带 note。 */
+    dispatchReview?(input: { id: string; expectedRevision: number; decision: 'approve' | 'reject'; note?: string }): Promise<{ started: boolean }>
+    /**
+     * 待确认派发里「建个人来干」（可选，2026-12-01）：按任务预填岗位建人、入群、改派并开工。
+     *
+     * 与批准/驳回同源（同一行 proposed + revision CAS），所以列表刷新即同步。
+     * 不实现 = 待确认条只给「仍派给他 / 换人 / 驳回」。
+     */
+    dispatchCreateAssignee?(input: { id: string; expectedRevision: number }): Promise<{ employee: { id: string; name: string } }>
+    /**
      * 多选删除（可选，2026-11-01）：批量删除聊天室消息（硬删行）。
      * 不实现 = 删除入口整体隐藏（员工侧复用本组件时可关闭删除能力）。
      */

@@ -327,6 +327,7 @@ export const TASK_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS dasep_task (
     delegate_kind TEXT,                                        -- 2026-11-22 转派/协办：forward=被转派 / assist=协办子任务（NULL=普通任务）
     parent_task_id TEXT,                                       -- 2026-11-22 协办子任务指向的原任务 id（forward 不挂）
     delegated_from_owner_id TEXT,                              -- 2026-11-22 最近一次转派前的负责人（forward 用；UI 标「由 X 转交」）
+    assign_source TEXT,                                        -- 2026-12-01 指派来源：human-direct=真人群聊@ / human-board=真人任务板 / employee=管家或数字员工（NULL=存量）
     PRIMARY KEY (id)
 ) WITHOUT ROWID;
 
@@ -1039,6 +1040,10 @@ export async function ensureDigitalEmployeeSchema(db: IAppDb): Promise<boolean> 
             ['delegate_kind', 'TEXT'],
             ['parent_task_id', 'TEXT'],
             ['delegated_from_owner_id', 'TEXT'],
+            // 2026-12-01 指派来源：决定「员工说接不了」时能不能拒接改派 ——
+            // 真人指派的活必须执行（只有管家/数字员工派的才允许拒接重派）。
+            // 存量行 NULL = 未知来源，按「不许拒接」处理（历史数据不动，口径从宽）。
+            ['assign_source', 'TEXT'],
             // 2026-11-07：心跳拆分。正常路径由 V3 重建表一次带上；这里兜的是
             // 「DDL 已是新 CHECK 但列被手工删掉」这类畸形库。nullable 补列后立即回填。
             ['activity_at', 'INTEGER'],

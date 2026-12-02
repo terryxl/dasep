@@ -213,6 +213,11 @@ export const EMPLOYEE_METHODS = {
   // 那个是「把已有任务投喂给某个员工」，这里是「人对着 Lead 的草案点头」）。
   taskPendingDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingDispatch`,
   taskDispatchReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatchReview`,
+  /**
+   * 待确认派发「建个人来干」（2026-12-01）：按任务标题预填岗位 → 建人入群 → 改派并开工。
+   * 与批准/驳回同一道闸（同一行 `dispatch_state='proposed'`），revision CAS 防并发。
+   */
+  taskDispatchCreateAssignee: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatchCreateAssignee`,
   /** 求助等待：待答复列表 + 真人答复（恢复任务并直投员工会话）。 */
   taskPendingAsk: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingAsk`,
   taskAnswerAsk: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAnswerAsk`,
@@ -522,6 +527,11 @@ export interface TeamTaskWire {
   parentTaskId: string | null
   /** 最近一次转派前的负责人（forward 用；UI 标「由 X 转交」）。 */
   delegatedFromOwnerId: string | null
+  /**
+   * 指派来源（2026-12-01）：human-direct=真人群聊 @ / human-board=真人任务板 /
+   * employee=管家或数字员工派下来的 / null=存量。决定员工能不能「拒接」。
+   */
+  assignSource: 'human-direct' | 'human-board' | 'employee' | null
 }
 
 /** taskPlan 结果（对齐 backend taskPlan 契约，S15）。 */
@@ -1067,13 +1077,29 @@ export function useEmployeeRpc() {
         rpc.call<{ task: TeamTaskWire; decision: 'accept' | 'reject'; notified: boolean }>(EMPLOYEE_METHODS.taskReview, {
           args: { id, expectedRevision, decision, ...(note === undefined ? {} : { note }) },
         }),
-      /** 待派发列表（Lead 拆出、等真人点头的草案）。 */
-      taskPendingDispatch: () => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingDispatch, { args: {} }),
+      /**
+       * 待派发列表（Lead 拆出、等真人点头的草案；也是「@ 指派的人不擅长」的落点）。
+       *
+       * @param teamId 只取该团队（2026-12-01 群聊待确认条按当前群拉；任务板不传 = 全库）
+       */
+      taskPendingDispatch: (teamId?: string) =>
+        rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingDispatch, {
+          args: teamId === undefined ? {} : { teamId },
+        }),
       /** 派发确认：approve=放行并开工（有前置未完成时只放行）；reject 必须带 note（Lead 只看得见这句话）。 */
       taskDispatchReview: (id: string, expectedRevision: number, decision: 'approve' | 'reject', note?: string) =>
         rpc.call<{ task: TeamTaskWire; decision: 'approve' | 'reject'; started: boolean; notified: boolean }>(
           EMPLOYEE_METHODS.taskDispatchReview,
           { args: { id, expectedRevision, decision, ...(note === undefined ? {} : { note }) } },
+        ),
+      /**
+       * 待确认派发「建个人来干」：后台按任务标题预填岗位（H5/前端 → workspace-write），
+       * 建完即入群、改派、开工。**持久写入** —— 调用前必须已过一次明确确认。
+       */
+      taskDispatchCreateAssignee: (id: string, expectedRevision: number) =>
+        rpc.call<{ task: TeamTaskWire; employee: { id: string; name: string; sandboxMode?: string } }>(
+          EMPLOYEE_METHODS.taskDispatchCreateAssignee,
+          { args: { id, expectedRevision } },
         ),
       /** 等待答复的任务（员工用 task_ask 挂起，SLA 已暂停；真人在此直接答）。 */
       taskPendingAsk: () => rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskPendingAsk, { args: {} }),

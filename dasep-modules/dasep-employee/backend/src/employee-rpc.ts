@@ -40,6 +40,9 @@ import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employ
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
 import { matchTeamMemberForGoal, matchEmployeesForGoal } from './employee-matcher.js'
 import type { MatchScore } from './matching.js'
+// 2026-12-01：真人 @ 指派「这个人擅不擅长」的是非题（能力域交集，见 domain/capability-domain.ts）。
+// 与「没人指定时挑谁」的 scoreEmployee（相对排序、含负载/成功率）是两件事，不要混用。
+import { capabilityFit } from './domain/capability-domain.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { createDmChatService } from './dm-chat-service.ts'
 import { afterAccept, afterComplete, announceReviewed, approveAndStart, cancelDependentsOf, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
@@ -1610,7 +1613,11 @@ export function employeeChannelMethods(
     // 打开后 Lead 的 task_assign 与群聊主路径都只建草案，真人在此点头才认领并叫醒员工。
     // 与下面的 taskReview（交付后验收）是一前一后两道闸。
     'employee/taskPendingDispatch': async (args): Promise<TeamTask[]> =>
-      taskBoardStore.listPendingDispatch(typeof args.limit === 'number' ? args.limit : undefined),
+      taskBoardStore.listPendingDispatch(
+        typeof args.limit === 'number' ? args.limit : undefined,
+        // 2026-12-01：群聊侧待确认条按当前团队拉（任务板不传 = 全库，口径不变）。
+        typeof args.teamId === 'string' && args.teamId.trim() !== '' ? args.teamId.trim() : undefined,
+      ),
     /**
      * 批准 / 驳回草案。
      *
@@ -1734,7 +1741,7 @@ export function employeeChannelMethods(
       const by = typeof args.by === 'string' && args.by.trim() !== '' ? args.by.trim() : '真人'
       const task = await taskBoardStore.get(id)
       if (task === undefined) throw new Error(`任务不存在：${id}`)
-      const result = await reassignTask(reassignDeps, task, toEmployeeId, by)
+      const result = await reassignTask(reassignDeps, task, toEmployeeId, by, 'human-board')
       auditLog({
         actorKind: 'human',
         employeeId: result.toOwnerId,
@@ -2764,6 +2771,15 @@ export function employeeChannelMethods(
               const sourceKey = `chat-@:${msg.id}:${emp.id}`
               const existing = await taskBoardStore.findBySourceKey(teamId, sourceKey)
               if (existing !== undefined) {
+                // 2026-12-01：去重命中一条**待确认派发**的任务 → 绝不能顺手 claim 投喂。
+                // 否则同一条消息重发一次就绕过了能力闸门（真人没点头，员工却被叫起来了）。
+                if (existing.dispatchState === 'proposed') {
+                  log().warn('群聊定向派发去重命中（任务在待真人确认派发，不认领）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assignDedupeProposed',
+                    fields: { teamId, employeeId: emp.id, employeeName: emp.name, taskId: existing.id },
+                  })
+                  return
+                }
                 if (existing.status === 'pending') {
                   // 上次建了却没走完 claim/dispatch（半失败）→ 补一次投喂，避免漏投。
                   try {
@@ -2788,7 +2804,72 @@ export function employeeChannelMethods(
                 return
               }
               // 自动入群已上提到 routeToEmployee 开头（幂等），覆盖运行中追加 / 去重命中 / 常规派活。
-              const task = await taskBoardStore.create({ teamId, title: content, ownerId: emp.id, sourceKey, originKind: 'team', originKey: teamId })
+              // 任务标题取「剥掉引用块后的正文」：引用回复派活时，旧实现的标题会把
+              // `<quote …>` 标签整段塞进任务板（任务名变成一串 HTML）。
+              const taskTitle = mentionBody.trim() !== '' ? mentionBody.trim() : content
+              // 2026-12-01 能力闸门（A 类：真人 @ 直接指派）——
+              //   @ 是明确授权，但把活硬塞给一个明显干不了的人，员工只能回一句「我接不了」
+              //   把任务挂死（用户 15:49 实录：H5 实现派给只读的代码合入核查员）。
+              //   所以先按**员工能力描述**判一次对不口：
+              //     对口   → 老行为（建了即认领 + 投喂）；
+              //     不对口 → 落 `proposed` 待真人确认，不 claim 不投喂。
+              //   为什么复用 proposed 而不是另挂问询弹层：任务板本来就有「待确认派发」的
+              //   批准/驳回（taskDispatchReview + revision CAS），群聊侧读写同一行 ——
+              //   两处同源，状态天然同步，不用再造一套同步机制。
+              const fit = capabilityFit(taskTitle, emp)
+              if (!fit.fit) {
+                // 2026-12-01：真人嫌「没反应」会重发一遍 —— 重发的 msg.id 变了 → sourceKey 也变了，
+                // 下面的去重完全挡不住，任务板上会堆出一串一模一样的「待确认派发」。
+                // 所以先按「同团队 + 同负责人 + 同标题」找已有草案：命中就只提一句，不重复建。
+                const pendingNow = await taskBoardStore
+                  .listPendingDispatch(200, teamId)
+                  .catch((): TeamTask[] => [])
+                const sameProposed = pendingNow.find(
+                  (t) => t.ownerId === emp.id && t.title.trim() === taskTitle.trim(),
+                )
+                if (sameProposed !== undefined) {
+                  await say(
+                    `这条活已经在**待确认派发**里等真人点头了（任务「${sameProposed.title}」），不用重复发。` +
+                      `确认入口：本群顶部「待确认派发」或任务板。`,
+                  ).catch((err) => {
+                    log().warn('重复待确认提示播报失败（已有草案仍有效）', {
+                      where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.capabilityGate',
+                      fields: { teamId, taskId: sameProposed.id, ownerId: emp.id, error: String(err) },
+                    })
+                  })
+                  log().info('@ 指派命中能力闸门且已有同名草案（复用，不重复建）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.capabilityGate',
+                    fields: { teamId, taskId: sameProposed.id, ownerId: emp.id, ownerName: emp.name },
+                  })
+                  return
+                }
+                const proposed = await taskBoardStore.create({
+                  teamId,
+                  title: taskTitle,
+                  ownerId: emp.id,
+                  sourceKey,
+                  originKind: 'team',
+                  originKey: teamId,
+                  dispatchState: 'proposed',
+                  assignSource: 'human-direct',
+                })
+                await say(
+                  `「${emp.name}」和这活不对口：${fit.reasons[0] ?? ''}。已先建成**待确认派发**，还没叫醒他。` +
+                    `请到本群顶部（或任务板）确认：仍派给他，或驳回后改派别人。`,
+                ).catch((err) => {
+                  log().warn('能力闸门回执播报失败（任务已落待确认，不阻断）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.capabilityGate',
+                    fields: { teamId, taskId: proposed.id, ownerId: emp.id, error: String(err) },
+                  })
+                })
+                auditLog({ actorKind: 'human', employeeId: emp.id, userId: callerUserId(args), teamId, action: 'task/assign-unfit-proposed', target: emp.name, detailJson: JSON.stringify({ taskId: proposed.id, title: taskTitle, mention: emp.name, required: fit.required, owned: fit.owned, reasons: fit.reasons }) })
+                log().info('@ 指派命中能力闸门（任务落待确认派发，未认领未投喂）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.capabilityGate',
+                  fields: { teamId, taskId: proposed.id, ownerId: emp.id, ownerName: emp.name, required: fit.required, owned: fit.owned },
+                })
+                return
+              }
+              const task = await taskBoardStore.create({ teamId, title: taskTitle, ownerId: emp.id, sourceKey, originKind: 'team', originKey: teamId, assignSource: 'human-direct' })
               const claimed = await taskBoardStore.claim(task.id, task.revision, emp.id)
               const fromId = lead.leadEmployeeId ?? emp.id
               await mailboxService.dispatchTask(emp.id, fromId, { id: claimed.id, title: claimed.title, teamId })
@@ -3353,6 +3434,8 @@ export function employeeChannelMethods(
           description: item.description ?? undefined,
           ownerId: assignTo,
           blockedBy: prevId !== null ? [prevId] : undefined,
+          // 2026-12-01：任务计划是真人从任务板发起的 → 真人的活，不接受「接不了」拒接改派。
+          ...(assignTo === undefined ? {} : { assignSource: 'human-board' as const }),
         })
         created.push(task)
         prevId = task.id

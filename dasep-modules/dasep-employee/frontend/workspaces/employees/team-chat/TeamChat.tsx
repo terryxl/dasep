@@ -38,7 +38,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteInfo, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
-import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire } from '../services/employee.rpc'
+import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
@@ -419,6 +419,88 @@ export function TeamChat(props: TeamChatProps) {
     /** 确认弹窗开关（对齐主程序：点删除先弹确认，确认后才真正删）。 */
     const [confirmOpen, setConfirmOpen] = useState(false)
     const canDelete = chat.canRemoveMessages
+    /**
+     * 待确认派发（2026-12-01）：「真人 @ 指派的人明显不擅长」这类活会落成
+     * `dispatch_state='proposed'` 停在任务板里，群里原先**一点提示都没有** ——
+     * 真人只看到管家一句「请补人」，任务却静静躺在任务板。
+     *
+     * 这里读的和任务板是**同一行 DB**（`employee/taskPendingDispatch`），
+     * 批准 / 驳回也走**同一个** `employee/taskDispatchReview`（revision CAS）。
+     * 所以两处不需要任何同步机制：谁先处理，另一处下次拉取就消失。
+     * transport 未实现（员工侧复用本组件）→ 整条不渲染。
+     */
+    const [pendingDispatch, setPendingDispatch] = useState<TeamTaskWire[]>([])
+    /** 正在处理的草案 id（按钮转圈 + 防双击）。 */
+    const [dispatchBusy, setDispatchBusy] = useState<string | null>(null)
+    /** 处理失败提示（revision 冲突 = 别人刚处理过等）。 */
+    const [dispatchError, setDispatchError] = useState<string | null>(null)
+    /** 驳回中的草案 id（展开内联输入框写原因；不用 window.prompt —— 桌面端 WebView 不支持）。 */
+    const [rejectingId, setRejectingId] = useState<string | null>(null)
+    /** 建人确认中的草案 id（建员工是持久写入，必须先点一次确认，不搞一键建人）。 */
+    const [creatingId, setCreatingId] = useState<string | null>(null)
+    const [rejectNote, setRejectNote] = useState('')
+    const reloadPendingDispatch = useCallback(async (): Promise<void> => {
+        if (transport.pendingDispatch === undefined) return
+        try {
+            setPendingDispatch(await transport.pendingDispatch(teamId))
+        } catch {
+            // 拉取失败只是这条看不到；绝不能因此打断聊天（待确认条属可见性增强）。
+        }
+    }, [transport, teamId])
+    // 首屏拉一次；之后靠「群消息条数变化」+ 20s 轮询（任务板那边也可能处理掉）。
+    useEffect(() => {
+        void reloadPendingDispatch()
+    }, [reloadPendingDispatch, chat.messages.length])
+    useEffect(() => {
+        if (transport.pendingDispatch === undefined) return
+        const t = window.setInterval(() => { void reloadPendingDispatch() }, 20_000)
+        return () => window.clearInterval(t)
+    }, [transport, reloadPendingDispatch])
+    const reviewDispatch = useCallback(
+        async (task: TeamTaskWire, decision: 'approve' | 'reject', note?: string): Promise<void> => {
+            if (transport.dispatchReview === undefined) return
+            setDispatchBusy(task.id)
+            try {
+                await transport.dispatchReview({
+                    id: task.id,
+                    expectedRevision: task.revision,
+                    decision,
+                    ...(note === undefined ? {} : { note }),
+                })
+                setRejectingId(null)
+                setRejectNote('')
+            } catch (err) {
+                // 失败必须说清楚（revision 冲突 = 别人刚处理过，刷新即消失）。
+                setDispatchError(err instanceof Error ? err.message : String(err))
+            } finally {
+                setDispatchBusy(null)
+                void reloadPendingDispatch()
+            }
+        },
+        [transport, reloadPendingDispatch],
+    )
+    /**
+     * 待确认派发「建个人来干」：后端按任务标题预填岗位（H5/前端 → workspace-write），
+     * 建人入群、改派、直接开工。**持久写入**，所以按钮先展开一行确认再执行。
+     * 建完由后端在群里播报「已确认派发，请开工」，这里只负责把这条待确认刷新掉。
+     */
+    const createAssignee = useCallback(
+        async (task: TeamTaskWire): Promise<void> => {
+            if (transport.dispatchCreateAssignee === undefined) return
+            setDispatchBusy(task.id)
+            try {
+                await transport.dispatchCreateAssignee({ id: task.id, expectedRevision: task.revision })
+                setCreatingId(null)
+                setDispatchError(null)
+            } catch (err) {
+                setDispatchError(err instanceof Error ? err.message : String(err))
+            } finally {
+                setDispatchBusy(null)
+                void reloadPendingDispatch()
+            }
+        },
+        [transport, reloadPendingDispatch],
+    )
     const messagesRef = useRef(chat.messages)
     messagesRef.current = chat.messages
     /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。
@@ -1206,6 +1288,123 @@ export function TeamChat(props: TeamChatProps) {
                     <ChatPaneIconSplit />
                 </button>
             </div>
+            {/* 待确认派发条（2026-12-01）：@ 指派的人明显不擅长时，任务会落成
+                `dispatch_state='proposed'`。这条与任务板**读同一行、走同一个
+                taskDispatchReview(revision CAS)** —— 谁先处理，另一处刷新即消失，
+                不需要额外的状态同步。transport 不支持时不渲染（员工侧复用本组件）。 */}
+            {view === 'chat' && pendingDispatch.length > 0 && (
+                <div className={styles.pdBar}>
+                    <div className={styles.pdHead}>
+                        <span className={styles.pdTitle}>待确认派发 · {pendingDispatch.length}</span>
+                        <span className={styles.pdSub}>与任务板同步；这里定了那边就消失</span>
+                    </div>
+                    {dispatchError !== null && (
+                        <button type="button" className={styles.pdError} onClick={() => setDispatchError(null)}>
+                            {dispatchError}（点此关闭）
+                        </button>
+                    )}
+                    {pendingDispatch.map((t) => {
+                        const ownerName = t.ownerId === null ? '未指定' : (members?.find((m) => m.id === t.ownerId)?.name ?? '成员')
+                        const busy = dispatchBusy === t.id
+                        return (
+                            <div key={t.id} className={styles.pdItem}>
+                                <div className={styles.pdItemMain}>
+                                    <div className={styles.pdItemTitle} title={t.title}>{t.title}</div>
+                                    <div className={styles.pdItemMeta}>
+                                        拟派给 {ownerName} · 职责描述与任务不匹配，尚未叫醒他
+                                    </div>
+                                </div>
+                                {rejectingId === t.id ? (
+                                    <div className={styles.pdRejectRow}>
+                                        <input
+                                            className={styles.pdRejectInput}
+                                            value={rejectNote}
+                                            autoFocus
+                                            placeholder="驳回原因（会原样告诉派活的人，别只写「不批」）"
+                                            onChange={(e) => setRejectNote(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' && rejectNote.trim() !== '' && !busy) void reviewDispatch(t, 'reject', rejectNote.trim())
+                                                if (e.key === 'Escape') { setRejectingId(null); setRejectNote('') }
+                                            }}
+                                        />
+                                        <button
+                                            type="button"
+                                            className={styles.pdBtn}
+                                            disabled={busy || rejectNote.trim() === ''}
+                                            onClick={() => void reviewDispatch(t, 'reject', rejectNote.trim())}
+                                        >
+                                            {busy ? '提交中…' : '确认驳回'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={styles.pdBtnGhost}
+                                            disabled={busy}
+                                            onClick={() => { setRejectingId(null); setRejectNote('') }}
+                                        >
+                                            取消
+                                        </button>
+                                    </div>
+                                ) : creatingId === t.id ? (
+                                    /* 建人确认（持久写入必须先说清后果）：岗位由任务内容预填，
+                                       沙箱固定可读写 —— 只读岗位正是这次派不动的根因。 */
+                                    <div className={styles.pdRejectRow}>
+                                        <span className={styles.pdConfirmText}>
+                                            按任务预填岗位建一名可读写员工，加入本群并直接开工？
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className={styles.pdBtn}
+                                            disabled={busy}
+                                            onClick={() => void createAssignee(t)}
+                                        >
+                                            {busy ? '创建中…' : '确认建人'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={styles.pdBtnGhost}
+                                            disabled={busy}
+                                            onClick={() => setCreatingId(null)}
+                                        >
+                                            取消
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <div className={styles.pdActs}>
+                                        <button type="button" className={styles.pdBtn} disabled={busy} onClick={() => void reviewDispatch(t, 'approve')}>
+                                            {busy ? '处理中…' : '仍派给他'}
+                                        </button>
+                                        {/* 换人不在这里造第二套 UI：直接进任务详情页改派（同一个 taskReassign）。 */}
+                                        {onOpenTask !== undefined && (
+                                            <button type="button" className={styles.pdBtnGhost} onClick={() => onOpenTask(t.id, t.title)}>
+                                                换人
+                                            </button>
+                                        )}
+                                        {transport.dispatchCreateAssignee !== undefined && (
+                                            <button
+                                                type="button"
+                                                className={styles.pdBtnGhost}
+                                                disabled={busy}
+                                                title="按任务内容新建一名能读写文件的员工，加入本群并直接承接这条任务"
+                                                onClick={() => { setCreatingId(t.id); setRejectingId(null) }}
+                                            >
+                                                建人
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            className={styles.pdBtnGhost}
+                                            disabled={busy}
+                                            onClick={() => { setRejectingId(t.id); setRejectNote('') }}
+                                        >
+                                            驳回
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+                        )
+                    })}
+                </div>
+            )}
             {view === 'chain' ? (
                 /* 推理链路（2026-11-04 平铺版）：上段 = 全员会话条目按时间归并的**一条**链路
                    （不按人分组，条目带员工名徽标）；下段 = 推理过程原文聚合。 */

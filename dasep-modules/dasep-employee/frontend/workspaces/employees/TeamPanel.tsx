@@ -75,6 +75,11 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
       queue: (id) => rpc.teamChatQueue(id).then((r) => r.groups),
       // 「本次任务拆分」卡片的数据源：按播报消息带的 taskIds 批量取最新状态
       taskStatus: (ids) => rpc.taskListByIds(ids),
+      // 待确认派发（2026-12-01）：与任务板同源同接口，两处谁先处理另一处刷新即消失。
+      pendingDispatch: (teamId) => rpc.taskPendingDispatch(teamId),
+      dispatchReview: (input) => rpc.taskDispatchReview(input.id, input.expectedRevision, input.decision, input.note),
+      // 待确认里「建个人来干」：按任务预填岗位建人 → 入群 → 改派开工。
+      dispatchCreateAssignee: (input) => rpc.taskDispatchCreateAssignee(input.id, input.expectedRevision),
       // 群聊推理链路（2026-11-04）：各成员群会话的投喂/回复镜像，链路 tab 数据源
       // 群聊推理链路（2026-11-04，2026-11-08 补历史轮次）：先拿会话列表，
       // 再对每个 sessionId 回放 DSH 逐事件日志 → 7 类条目齐全（请求底座/模型调用/工具结果等）。

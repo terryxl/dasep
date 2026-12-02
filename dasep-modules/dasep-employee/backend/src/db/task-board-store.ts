@@ -47,7 +47,7 @@ const TASK_LIMIT = 256
  * 原注释保留：created_at/updated_at 显式写入，不依赖 SQLite 秒级默认值。
  */
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, result_summary, pending_nudge_at, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, created_at, updated_at, activity_at, state_changed_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, result_summary, pending_nudge_at, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, assign_source, created_at, updated_at, activity_at, state_changed_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -115,6 +115,11 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
                 ? r.dispatch_state
                 : null,
         createdAt: Number(r.created_at),
+        // 2026-12-01 指派来源（存量行 NULL = 未知，按「不许拒接」处理）。
+        assignSource:
+            r.assign_source === 'human-direct' || r.assign_source === 'human-board' || r.assign_source === 'employee'
+                ? r.assign_source
+                : null,
         askState: r.ask_state === 'waiting' ? 'waiting' : null,
         askQuestion: r.ask_question == null ? null : String(r.ask_question),
         askedAt: r.asked_at == null ? null : Number(r.asked_at),
@@ -329,11 +334,16 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 input.delegatedFromOwnerId !== undefined && UUID_RE.test(input.delegatedFromOwnerId)
                     ? input.delegatedFromOwnerId
                     : null
+            // 2026-12-01 指派来源：只认三个合法值，脏参数一律落 NULL（= 未知，按不许拒接处理）。
+            const assignSource =
+                input.assignSource === 'human-direct' || input.assignSource === 'human-board' || input.assignSource === 'employee'
+                    ? input.assignSource
+                    : null
             try {
                 await db.exec(
-                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, created_at, updated_at, activity_at, state_changed_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, delegateKind, parentTaskId, delegatedFromOwnerId, createdAt, createdAt, createdAt, createdAt],
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, assign_source, created_at, updated_at, activity_at, state_changed_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, delegateKind, parentTaskId, delegatedFromOwnerId, assignSource, createdAt, createdAt, createdAt, createdAt],
                 )
             } catch (err) {
                 logCatch(log(), { ...WHERE, fn: 'create' }, err, { sourceKey })
@@ -534,11 +544,17 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             return casUpdate(id, expectedRevision, sql, [id, expectedRevision], '不允许释放（须 in_progress）')
         },
 
-        async reassign(id, expectedRevision, newOwnerId) {
+        async reassign(id, expectedRevision, newOwnerId, assignSource) {
             assertValidTaskId(id)
             assertValidTaskId(newOwnerId)
             // 与 claim 同一条判据：目标必须是在职员工（停用的人接手 = 投喂直接被拒，任务静默停住）。
             await assertOwnerClaimable(newOwnerId)
+            // 2026-12-01：换人同时刷新「指派来源」—— 拒接闸门按它决定能不能改派。
+            // 不传（旧调用方）→ 保持原值，绝不悄悄把来源抹成 NULL 让真人指派的活变可拒。
+            const src =
+                assignSource === 'human-direct' || assignSource === 'human-board' || assignSource === 'employee'
+                    ? assignSource
+                    : null
             // in_progress 换人 = 交接：`claimed_at` 从这里重新计时（不重置的话新人一接手就可能
             // 判 overdue 被回收 —— 他还没动手就先背了前任的账）。pending 没开工，claimed_at 本就是 NULL。
             // 等待态一并清掉：那条求助问的是**前任**卡在哪，对新负责人没有意义；
@@ -546,6 +562,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // 待验收（submitted）由 WHERE 拒掉：活已经交完，换执行人没有意义，要先打回。
             const sql =
                 'UPDATE dasep_task SET owner_id = ?, ' +
+                'assign_source = COALESCE(?, assign_source), ' +
                 "claimed_at = CASE WHEN status = 'in_progress' THEN strftime('%s','now') * 1000 ELSE claimed_at END, " +
                 'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, ' +
                 "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000 " +
@@ -555,7 +572,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 id,
                 expectedRevision,
                 sql,
-                [newOwnerId, id, expectedRevision],
+                [newOwnerId, src, id, expectedRevision],
                 '不允许改派（已完成 / 已叫停 / 待验收的任务不能换负责人）',
             )
         },
@@ -660,11 +677,15 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             return rows.map(rowToTask)
         },
 
-        async listPendingDispatch(limit) {
+        async listPendingDispatch(limit, teamId) {
             const n = typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 100
+            // 2026-12-01：可选团队过滤（群聊待确认条按当前团队拉取）。不带 → 全库（任务板角标口径）。
+            const scoped = typeof teamId === 'string' && teamId.trim() !== ''
             const rows = await db.query<Record<string, unknown>>(
-                `SELECT ${TASK_COLS} FROM dasep_task WHERE dispatch_state = 'proposed' AND status = 'pending' AND cancelled_at IS NULL ORDER BY created_at ASC LIMIT ?`,
-                [n],
+                `SELECT ${TASK_COLS} FROM dasep_task WHERE dispatch_state = 'proposed' AND status = 'pending' AND cancelled_at IS NULL` +
+                    (scoped ? ' AND team_id = ?' : '') +
+                    ' ORDER BY created_at ASC LIMIT ?',
+                scoped ? [teamId, n] : [n],
             )
             return rows.map(rowToTask)
         },

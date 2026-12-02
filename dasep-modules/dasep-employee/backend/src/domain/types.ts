@@ -683,6 +683,15 @@ export interface TeamTask {
     parentTaskId: string | null
     /** 最近一次转派前的负责人（forward 用；UI 标「由 X 转交」）。 */
     delegatedFromOwnerId: string | null
+    /**
+     * 指派来源（2026-12-01）：决定「员工说接不了」时能不能拒接改派。
+     *
+     * - `human-direct`：真人在群聊里 @ 指派（明确授权）；
+     * - `human-board`：真人在任务板/任务详情里指派；
+     * - `employee`：管家或数字员工用 `task_assign` 派下来的；
+     * - `null`：存量任务（改列之前建的），按「不许拒接」处理 —— 历史数据不动，口径从宽。
+     */
+    assignSource: 'human-direct' | 'human-board' | 'employee' | null
     createdAt: number
     updatedAt: number
     /**
@@ -742,6 +751,13 @@ export interface TeamTaskInput {
     originKey?: string
     /** 转派/协办标记（2026-11-22）：assist 子任务 / forward 转派任务。 */
     delegateKind?: 'forward' | 'assist'
+    /**
+     * 指派来源（2026-12-01）：谁把这条活派给 owner 的。
+     *
+     * 决定拒接语义 —— 真人指派（群聊 @ / 任务板）必须执行；只有管家/数字员工派的
+     * （`'employee'`）才允许员工说「接不了」并改派。不传 = NULL（存量/未知，按不许拒接处理）。
+     */
+    assignSource?: 'human-direct' | 'human-board' | 'employee'
     /** 协办子任务指向的原任务 id（assist 用）。 */
     parentTaskId?: string
     /** 转派前的负责人（forward 用，记录「由谁转交」）。 */
@@ -1004,7 +1020,13 @@ export interface ITaskBoardStore {
      *   ③ 待验收（`review_state='submitted'`）**拒绝**改派：活已经交完了，换执行人没有意义。
      *      要换就先打回（打回本身会清交付态、刷新计时），再改派。
      */
-    reassign(id: string, expectedRevision: number, newOwnerId: string): Promise<TeamTask>
+    reassign(
+        id: string,
+        expectedRevision: number,
+        newOwnerId: string,
+        /** 新的指派来源（2026-12-01）；不传 = 保持原值（旧调用方语义不变）。 */
+        assignSource?: 'human-direct' | 'human-board' | 'employee',
+    ): Promise<TeamTask>
     /**
      * F5（2026-10-31）SLA 回收：release 回 pending 的同时记一笔回收（reclaim_count+1、
      * last_reclaimed_at=now、last_reclaim_owner_id=原负责人），供冷却与升级判定使用。
@@ -1052,7 +1074,14 @@ export interface ITaskBoardStore {
      * 这就是「派发确认」那道闸前排队的一队任务 —— 真人看完点头才变成可认领。
      * 按 created_at 升序（不是 submitted_at）：先提的应该先被看到。
      */
-    listPendingDispatch(limit?: number): Promise<TeamTask[]>
+    /**
+     * 待真人确认派发的任务（`dispatch_state='proposed'`）。
+     *
+     * @param limit 上限（缺省 100，封顶 200）
+     * @param teamId 只取该团队（2026-12-01：群聊侧的待确认条要按当前团队拉，
+     *   否则 A 群里会显示 B 群待派的活）
+     */
+    listPendingDispatch(limit?: number, teamId?: string): Promise<TeamTask[]>
     /**
      * 批准派发（CAS）：`proposed` → `approved`，**status 一动不动**（仍是 pending）。
      *
