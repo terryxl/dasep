@@ -20,11 +20,11 @@
 import type { EmployeeChatKind, EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask, IEmployeeRoutineStore } from './domain/index.ts'
 import type { IEmployeeSessionStore } from './domain/index.ts'
 import { EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE, checkRoutineManageArgs, type RoutineManageArgs } from './collab-contract.js'
-import { askUserQuestion, validateFrequency, type UserQuestionItem } from '@dasep-ai/common'
+import { askUserQuestion, didUserChooseCreateEmployee, validateFrequency, type UserQuestionItem } from '@dasep-ai/common'
 import type { Frequency, Validity } from '@dasep-ai/common'
 // 2026-12-01：派活预填草案 + 只读判据收敛到 domain 公共件（拒接回收链路也用同一份，避免漂移）。
 import { draftAssigneeForTask } from './domain/assignee-draft.ts'
-import { isReadonlySandbox } from './domain/employee-sandbox.ts'
+import { isReadonlySandbox, readonlyAssigneeHits } from './domain/employee-sandbox.ts'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
     EMPLOYEE_LEAD_TOOL_IDS,
@@ -186,8 +186,7 @@ export interface EmployeeCollabToolsDeps {
         preview(business: string, employeeId?: string): Promise<import('./domain/team-provision/contract.ts').TeamDraft>
         commit(draft: unknown): Promise<import('./domain/team-provision/contract.ts').TeamProvisionResult>
     }
-    /** 2026-12-01：交付小结含【待确认】时转结构化补问（可选，未装配则只播报）。 */
-    docConfirm?: (input: { taskId: string; teamId: string; question: string }) => void | Promise<void>
+    // 2026-12-03：交付小结里的「待确认」不再转结构化补问，故不装配 docConfirm。
     /**
      * 2026-12-01：往现有团队创建员工（不新建团队）。工具层只做参数归一与真人确认，
      * 落库/名字占用/技能过滤统一由 index.ts 装配的 provisionEmployeesIntoTeam 负责。
@@ -245,7 +244,6 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         teams: deps.teams,
         employees: deps.employees,
         mailbox: deps.mailbox,
-        ...(deps.docConfirm === undefined ? {} : { docConfirm: deps.docConfirm }),
     }
     /** 求助/答复的窄依赖（见 employee-task-ask.ts：RPC 与 tick 用的是同一个实现）。 */
     const askDeps: TaskAskDeps = {
@@ -254,7 +252,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         teams: deps.teams,
         employees: deps.employees,
         mailbox: deps.mailbox,
-        // 员工会话直投给真人答复用；工具侧（Lead 答复）走 mailbox，这里可以不给。
+        // 求助/答复（含 Lead 侧）统一走任务会话；不提供时不会降级进员工私聊，只会如实报未送达。
         ...(deps.sessions === undefined
             ? {}
             : { sendToTaskChat: (employeeId: string, taskId: string, text: string) => deps.sessions!.sendTaskChat(employeeId, taskId, text) }),
@@ -355,6 +353,47 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         'routine_manage',
     ])
 
+    /**
+     * 2026-12-02：建团队工具的「当前已在团队会话」守卫（补人误建群的根因修复）。
+     *
+     * 事故复盘：用户在「云栖软件交付团队」群里要一名前端，管家却调 `team_provision_commit`
+     * 新建了「H5 静态官网首页开发团队」群（另有 `team_form` 建出「官网前端交付组-2」）。
+     * 根因是建群工具只看「调用者是不是 Lead」，不看「当前会话是不是已经在某个团队里」——
+     * 而补人本该走 `employee_create`（加入当前群），不是再建一个群。
+     *
+     * 判据（会话维度真源 = sessionStore）：
+     *   · chatKind='team' → sessionKey 就是 teamId；
+     *   · chatKind='task' → sessionKey 是 taskId，反查 task.teamId；
+     *   · chat/test（管家单聊 / 试聊）→ 返回 null，允许从零建团队（一句话建团队的合法入口）。
+     * 查不到团队时返回 null（fail-open：不因 store 抖动挡住合法建团队）。
+     */
+    async function currentTeamOf(exec: CollabToolExec): Promise<{ id: string; name: string } | null> {
+        const dim = await sessionDimOf(exec)
+        if (dim === null) return null
+        let teamId: string | null = null
+        if (dim.chatKind === 'team' && dim.sessionKey !== '') {
+            teamId = dim.sessionKey
+        } else if (dim.chatKind === 'task' && dim.sessionKey !== '') {
+            const task = await deps.taskBoard.get(dim.sessionKey)
+            teamId = task?.teamId ?? null
+        }
+        if (teamId === null) return null
+        const team = await deps.teams.get(teamId)
+        return team === undefined ? null : { id: team.id, name: team.name }
+    }
+
+    /**
+     * 群聊/任务会话里禁止新建团队群：引导改用 `employee_create` 补人进当前群。
+     * 返回 null = 放行（单聊/试聊从零建团队，或查不到团队上下文）。
+     */
+    async function newTeamBlockInChat(exec: CollabToolExec, toolName: string): Promise<string | null> {
+        const team = await currentTeamOf(exec)
+        if (team === null) return null
+        return `当前会话已经在团队「${team.name}」里，不能用 ${toolName} 再建一个团队群。` +
+            `要给本群补岗位：用 employee_create 创建员工并加入当前群（写代码的岗位 sandboxMode 传 workspace-write），` +
+            `再用 task_assign 把活派给他。只有从零组建一个全新团队（管家单聊里说「帮我建个团队」）才用 team_provision_preview / team_provision_commit。`
+    }
+
     /* ── 2026-12-01：派活找不到人 → 弹成员选择框 / 创建新员工 ──────────────────────
      * 复用既有 ask_user_question 链路（DSH 进程内 pending → 前端 QuestionOverlay），
      * 不新建 UI。问询超时压到 50s，小于工具 timeoutMs 60s，避免问询把整轮拖死。
@@ -368,7 +407,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
     type ProvisionedEmployee = import('./domain/team-provision/contract.ts').TeamProvisionEmployeeResult
     type AssigneeChoice =
         | { kind: 'existing'; employee: EmployeeDetail }
-        | { kind: 'create'; draft: EmployeeDraftInput }
+        | { kind: 'create'; draft: EmployeeDraftInput; /** 用户已在别处明确拍板建人，不必再问一次 */ trusted?: boolean }
         | { kind: 'skip' }
         | { kind: 'unavailable' }
 
@@ -418,11 +457,28 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         reason?: string,
     ): Promise<AssigneeChoice> {
         if (candidates.length === 0 && deps.employeeProvision === undefined) return { kind: 'unavailable' }
-        const options: UserQuestionItem['options'] = candidates.map((e) => ({
+        const sid = collabSessionIdOf(exec.agent)
+        // 真人已经拍板建人 → 直接复用结论（trusted=跳过二次确认，但仍会播报岗位/沙箱）。
+        if (didUserChooseCreateEmployee(sid)) {
+            log().info('task_assign 复用真人已拍板的建人选择，不再重复弹框', {
+                where: `${WHERE.file}#askAssigneeChoice`,
+                fields: { teamId: team.id, titles },
+            })
+            return { kind: 'create', draft: draftAssigneeForTask(titles, team.name, ''), trusted: true }
+        }
+        // 2026-12-04：候选本来就是团队成员（memberIds 过滤出来的），旧文案「加入团队…可承接」
+        // 既说错身份，又对只读员工也写「可承接本次任务」——和标题「请改选可写成员」自相矛盾。
+        // 可写成员排前面，只读岗位沉底并如实说明只能接审查/问答类。
+        const ordered = [...candidates].sort(
+            (a, b) => Number(isReadonlySandbox(a)) - Number(isReadonlySandbox(b)),
+        )
+        const options: UserQuestionItem['options'] = ordered.map((e) => ({
             // 只读员工也能被选中，但必须标出来 —— 否则真人换了半天又选回一个写不了代码的人。
             // label 仍以 name 开头，下面 startsWith(e.name) 的命中逻辑不变。
             label: `${e.name}（${e.role}${isReadonlySandbox(e) ? ' · 只读不可写' : ''}）`,
-            description: `加入团队「${team.name}」，可承接本次任务`,
+            description: isReadonlySandbox(e)
+                ? '团队现有成员 · 只读岗位，写不出代码/文件，仅适合审查、核查、问答类任务'
+                : '团队现有成员 · 可写，能承接写代码/产出文件的任务',
         }))
         options.push({ label: CREATE_EMPLOYEE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群' })
         options.push({ label: SKIP_ASSIGNEE_LABEL, description: '保持当前分配，由我自己处理' })
@@ -430,13 +486,16 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             id: 'choose-assignee',
             question: reason ?? `任务「${titles[0] ?? '未命名任务'}」没有可用执行人，请选负责人：`,
             header: '选择负责人',
-            detail: `${reason ?? ''} 团队「${team.name}」可选成员：${candidates.map((e) => e.name).join('、') || '（暂无其他成员）'}。选「${CREATE_EMPLOYEE_LABEL}」会先让你确认岗位与权限，再创建并加入本群。`.trim(),
+            detail: `${reason ?? ''} 团队「${team.name}」可选成员：${ordered.map((e) => e.name).join('、') || '（暂无其他成员）'}。选「${CREATE_EMPLOYEE_LABEL}」会先让你确认岗位与权限，再创建并加入本群。`.trim(),
             options,
         }
         const answer = await askUserQuestion({
-            sessionId: collabSessionIdOf(exec.agent),
+            sessionId: sid,
             ...(exec.callId === undefined ? {} : { callId: exec.callId }),
             timeoutMs: USER_ASK_TIMEOUT_MS,
+            // 同会话已有挂起问询（模型自己问的 / 后端 chooser 挂的）→ 不再叠第二张卡，
+            // 否则前端只显示第一条，另一条必定超时（用户实测「选过了还弹、没建成」）。
+            ifIdle: true,
             questions: [q],
         })
         const picked = answer?.answers.find((a) => a.id === q.id)
@@ -448,6 +507,38 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         }
         const hit = candidates.find((e) => label.startsWith(e.name))
         return hit === undefined ? { kind: 'skip' } : { kind: 'existing', employee: hit }
+    }
+
+    /** 真正落库 + 入群：二次确认后 / 用户已在别处拍板（trusted）共用同一条写入与审计。 */
+    async function provisionDraft(
+        emp: EmployeeDetail,
+        team: TeamRow,
+        draft: EmployeeDraftInput,
+    ): Promise<{ ok: true; employee: ProvisionedEmployee } | { ok: false; reason: string }> {
+        const provision = deps.employeeProvision
+        if (provision === undefined) return { ok: false, reason: '当前没有装配创建员工能力，请联系管理员。' }
+        try {
+            const rows = await provision.create({ teamId: team.id, employees: [draft] })
+            const created = rows[0]
+            if (created === undefined) return { ok: false, reason: '创建员工未返回有效结果' }
+            auditLog({
+                actorKind: 'employee',
+                employeeId: emp.id,
+                userId,
+                teamId: team.id,
+                action: 'employee/create-and-join',
+                target: created.name,
+                detailJson: JSON.stringify({ employeeId: created.id, name: created.name, sandboxMode: draft.sandboxMode }),
+            })
+            log().info('员工已创建并加入当前团队', {
+                where: `${WHERE.file}#provisionDraft`,
+                fields: { teamId: team.id, employeeId: created.id, name: created.name, sandboxMode: draft.sandboxMode },
+            })
+            return { ok: true, employee: created }
+        } catch (err) {
+            logCatch(log(), { ...WHERE, fn: 'provisionDraft' }, err, { teamId: team.id, name: draft.name })
+            return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+        }
     }
 
     /** 创建员工前再确认一次岗位/权限（持久写入必须有真人确认），确认后落库并加入本群。 */
@@ -473,34 +564,14 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             sessionId: collabSessionIdOf(exec.agent),
             ...(exec.callId === undefined ? {} : { callId: exec.callId }),
             timeoutMs: USER_ASK_TIMEOUT_MS,
+            ifIdle: true,
             questions: [q],
         })
         const picked = answer?.answers.find((a) => a.id === q.id)
         if (answer === null || picked === undefined || !picked.selected.includes(CONFIRM_CREATE_LABEL)) {
             return { ok: false, reason: '用户未确认创建员工' }
         }
-        try {
-            const rows = await provision.create({ teamId: team.id, employees: [draft] })
-            const created = rows[0]
-            if (created === undefined) return { ok: false, reason: '创建员工未返回有效结果' }
-            auditLog({
-                actorKind: 'employee',
-                employeeId: emp.id,
-                userId,
-                teamId: team.id,
-                action: 'employee/create-and-join',
-                target: created.name,
-                detailJson: JSON.stringify({ employeeId: created.id, name: created.name, sandboxMode: draft.sandboxMode }),
-            })
-            log().info('员工已创建并加入当前团队', {
-                where: `${WHERE.file}#confirmAndCreateEmployee`,
-                fields: { teamId: team.id, employeeId: created.id, name: created.name },
-            })
-            return { ok: true, employee: created }
-        } catch (err) {
-            logCatch(log(), { ...WHERE, fn: 'confirmAndCreateEmployee' }, err, { teamId: team.id, name: draft.name })
-            return { ok: false, reason: err instanceof Error ? err.message : String(err) }
-        }
+        return provisionDraft(emp, team, draft)
     }
 
     /** 员工所属团队（员工型成员行）。 */
@@ -509,7 +580,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         return all.filter((t) => t.members.some((m) => m.memberType === 'employee' && m.employeeId === employeeId))
     }
 
-    /** 按名字解析收件同事（全库 active 员工精确匹配；同名取第一个，名字全局唯一由 roster 保证）。 */
+    /** 按名字解析收件同事（全库 active 员工精确匹配；2026-12-02 起员工名允许重名，同名取第一个）。 */
     async function resolveTeammate(name: string): Promise<EmployeeDetail | undefined> {
         const all = await deps.employees.list()
         return all.find((e) => e.name === name && e.status === 'active' && e.id !== undefined)
@@ -1213,8 +1284,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         {
             name: 'team_form',
             description:
-                '【仅团队 Lead】为目标组建团队：按语义标签/职责关键词/当前负载自动挑最合适的在职员工，' +
-                '建群、拉人并在团队聊天室播报分工。普通员工调用会被拒绝（需要加人请在聊天室 @ Lead 或联系真人）。',
+                '【仅团队 Lead，且只在管家单聊里从零组建团队时用】为目标组建团队：按语义标签/职责关键词/当前负载自动挑最合适的在职员工，' +
+                '建群、拉人并在团队聊天室播报分工。**当前已在某个团队群/任务会话里时禁止调用**：缺岗位请用 employee_create 把新员工加入当前群，' +
+                '再用 task_assign 派活（team_form 会另建一个群，员工进不了当前群）。普通员工调用会被拒绝（需要加人请在聊天室 @ Lead 或联系真人）。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -1240,6 +1312,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (emp.kind !== 'lead') {
                     return toolError('只有团队 Lead 可以组建团队。你当前是普通员工，需要加人请在团队聊天室 @ Lead 说明，或请真人调整团队。')
                 }
+                // 2026-12-02：已在团队群/任务会话里 → 不许再建群，补人走 employee_create。
+                const blocked = await newTeamBlockInChat(exec, 'team_form')
+                if (blocked !== null) return toolError(blocked)
                 const parsed = checkTeamFormArgs((rawArgs ?? {}) as Record<string, unknown>)
                 if (!parsed.ok) return toolError(parsed.error)
                 const { goal, teamName, maxMembers, workspacePath } = parsed.value
@@ -1285,9 +1360,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         {
             name: 'team_provision_preview',
             description:
-                '【仅团队管家 Lead】根据用户的一句业务描述，生成数字员工团队草案：团队名、岗位清单、' +
+                '【仅团队管家 Lead，且只在管家单聊里从零组建团队时用】根据用户的一句业务描述，生成数字员工团队草案：团队名、岗位清单、' +
                 '每个员工的人设 / 技能 / 能力白名单 / 权限档。只生成草案，**不会创建任何员工或团队**。' +
-                '把草案复述给真人并等待明确确认；确认后才能调用 team_provision_commit。',
+                '把草案复述给真人并等待明确确认；确认后才能调用 team_provision_commit。' +
+                '**当前已在某个团队群/任务会话里时禁止调用**：给本群补岗位请用 employee_create（加入当前群），不要用本工具另建团队群。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -1305,6 +1381,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
                 if (emp.kind !== 'lead') return toolError('只有团队管家（Lead）可以创建团队。')
                 if (deps.teamProvision === undefined) return toolError('团队构建能力未装配，请在桌面客户端的管家聊天窗口操作。')
+                // 2026-12-02：已在团队群/任务会话里 → 不许再建群，补人走 employee_create。
+                const blocked = await newTeamBlockInChat(exec, 'team_provision_preview')
+                if (blocked !== null) return toolError(blocked)
                 const args = (rawArgs ?? {}) as Record<string, unknown>
                 const business = typeof args.business === 'string' ? args.business.trim() : ''
                 if (business === '') return toolError('参数 business 必须为非空字符串：请给出业务描述。')
@@ -1331,8 +1410,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         {
             name: 'team_provision_commit',
             description:
-                '【仅团队管家 Lead】提交已由真人确认过的团队草案，一次性创建员工、绑定技能与能力白名单、' +
-                '创建团队群并把员工与内置管家拉进群。**调用前必须已用 team_provision_preview 出过草案并得到真人明确确认。**',
+                '【仅团队管家 Lead，且只在管家单聊里从零组建团队时用】提交已由真人确认过的团队草案，一次性创建员工、绑定技能与能力白名单、' +
+                '创建团队群并把员工与内置管家拉进群。**调用前必须已用 team_provision_preview 出过草案并得到真人明确确认。**' +
+                '**当前已在某个团队群/任务会话里时禁止调用**：给本群补岗位请用 employee_create（加入当前群），本工具会另建一个群。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -1348,6 +1428,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 if (emp === null) return toolError('本会话不是数字员工会话，无法使用协作工具。')
                 if (emp.kind !== 'lead') return toolError('只有团队管家（Lead）可以创建团队。')
                 if (deps.teamProvision === undefined) return toolError('团队构建能力未装配，请在桌面客户端的管家聊天窗口操作。')
+                // 2026-12-02：已在团队群/任务会话里 → 不许再建群，补人走 employee_create。
+                const blocked = await newTeamBlockInChat(exec, 'team_provision_commit')
+                if (blocked !== null) return toolError(blocked)
                 const args = (rawArgs ?? {}) as Record<string, unknown>
                 const draft = args.draft
                 if (draft === null || typeof draft !== 'object' || Array.isArray(draft)) {
@@ -1454,6 +1537,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     // 2026-11-26 用户口径：一次派 ≥2 条时，任务板里是一条父任务 + N 个子任务。
                     // goal 就是那条父任务的标题（真人那句话要达成什么），不填则回落「首条标题 等 N 项」。
                     goal: { type: 'string', description: '可选（派 2 条以上建议填）：本批任务合起来要达成的目标，会成为任务板上的父任务标题' },
+                    // 2026-12-03：群聊 # 历史任务引用；只作材料溯源，不构成执行依赖。
+                    sourceTaskIds: {
+                        type: 'array',
+                        description: '可选：本批任务依据的历史任务 id（群聊引用材料时系统会明确要求原样填写）。只作来源标记，不是前置依赖；非法 id 会被丢弃。',
+                        items: { type: 'string' },
+                    },
                 },
                 required: ['tasks'],
                 additionalProperties: false,
@@ -1530,7 +1619,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const memberIds = new Set<string>(
                     team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
                 )
-                // 2026-12-01 前置选人：自派 / 花名册里根本没有这个人 / 命中只读岗位 → 弹成员选择框。
+                // 2026-12-01 前置选人：自派 / 花名册里根本没有这个人 / 派给只读岗位干写活 → 弹成员选择框。
                 // 必须放在建容器之前：选人失败直接退回，不让空容器占住 sourceKey 造成死结。
                 const roster = await deps.employees.list()
                 const candidates = roster.filter(
@@ -1543,16 +1632,16 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         return name !== emp.name.trim() && roster.every((e) => e.name !== name || e.status !== 'active')
                     })
                     .map((t) => t.assignee.trim())
-                // 在册但不胜任（2026-12-01）：只读沙箱员工写不出代码/文件，派给它只会得到一句
-                // 纯文本「接不了」然后任务永久 in_progress（实证：H5 实现派给「代码合入核查员」）。
-                const readonlyNames = parsed.value.tasks
-                    .filter((t) => {
-                        const name = t.assignee.trim()
-                        if (name === emp.name.trim() || missingNames.includes(name)) return false
-                        const hit = roster.find((e) => e.name === name && e.status === 'active')
-                        return hit !== undefined && isReadonlySandbox(hit)
-                    })
-                    .map((t) => t.assignee.trim())
+                // 2026-12-04：只读岗位**干写代码/产文件的活**才拦。审查/核查类（如
+                // 「H5 前端代码合入风险审查」）派给只读核查岗是合理分工，不该弹框否掉；
+                // 也不能整批一刀切 —— 逐条命中，改派时只改命中的那几条，保住其余分工。
+                const readonlyHits = readonlyAssigneeHits(parsed.value.tasks, {
+                    selfName: emp.name,
+                    missingNames,
+                    lookup: (name) => roster.find((e) => e.name === name && e.status === 'active'),
+                })
+                const readonlyNames = [...new Set(readonlyHits.map((h) => h.name))]
+                const readonlyIndices = new Set(readonlyHits.map((h) => h.index))
                 const needsChooser =
                     (selfAssigned && candidates.length > 0) ||
                     (missingNames.length > 0 && (candidates.length > 0 || deps.employeeProvision !== undefined)) ||
@@ -1561,13 +1650,13 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     const choice = await askAssigneeChoice(
                         exec, team, candidates, parsed.value.tasks.map((t) => t.title),
                         readonlyNames.length > 0
-                            ? `任务需要写代码/文件，但「${readonlyNames.join('、')}」是只读岗位（无法承接），请改选可写成员或创建新员工：`
+                            ? `这些任务需要写代码/文件，但「${readonlyNames.join('、')}」是只读岗位（写不出文件），请改选可写成员或创建新员工：`
                             : undefined,
                     )
                     const applyTo = (name: string): void => {
-                        for (const t of parsed.value.tasks) {
+                        for (const [index, t] of parsed.value.tasks.entries()) {
                             const current = t.assignee.trim()
-                            if (current === emp.name.trim() || missingNames.includes(current) || readonlyNames.includes(current)) t.assignee = name
+                            if (current === emp.name.trim() || missingNames.includes(current) || readonlyIndices.has(index)) t.assignee = name
                         }
                     }
                     if (choice.kind === 'existing') {
@@ -1577,7 +1666,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             fields: { teamId: team.id, leadId: emp.id, assignee: choice.employee.name },
                         })
                     } else if (choice.kind === 'create') {
-                        const created = await confirmAndCreateEmployee(exec, emp, team, choice.draft)
+                        // trusted = 真人已在模型自己的问询里拍板建人：直接落库，不再弹第二张确认卡。
+                        const created = choice.trusted === true
+                            ? await provisionDraft(emp, team, choice.draft)
+                            : await confirmAndCreateEmployee(exec, emp, team, choice.draft)
                         if (!created.ok) {
                             return `没有可用执行人，且创建员工未成功：${created.reason}。本次未派发，也没有留下空任务。`
                         }
@@ -1585,7 +1677,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         memberIds.add(created.employee.id)
                         log().info('task_assign 经成员选择框创建新员工并派活', {
                             where: `${WHERE.file}#tool:task_assign()`,
-                            fields: { teamId: team.id, leadId: emp.id, employeeId: created.employee.id, name: created.employee.name },
+                            fields: {
+                                teamId: team.id, leadId: emp.id, employeeId: created.employee.id,
+                                name: created.employee.name, trusted: choice.trusted === true,
+                            },
                         })
                     }
                     // skip / unavailable：落回下面的旧拦截或逐条失败文案，让 Lead 自己纠正。
@@ -1603,7 +1698,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         return `这 ${parsed.value.tasks.length} 条任务你都填了自己（${emp.name}）。你是团队 Lead，执行活要派给团队里擅长该项的员工；团队里可用成员：${others.map((e) => e.name).join('、')}。请改成这些同事的名字重新 task_assign（「文档由你编写」不构成自派理由）。只有团队确实无其他在职成员时才允许自派。`
                     }
                 }
-                const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' | 'awaiting-approval' }[] = []
+                const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' | 'awaiting-approval' | 'unassigned' }[] = []
                 const failures: { assignee: string; title: string; reason: string }[] = []
                 const pulled: string[] = []
                 // 派发确认闸（2026-11-01，2026-11-09 默认改关）：整批统一口径 —— 播报与返回文案都要据此改口，
@@ -1628,6 +1723,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             // 落库幂等键：同会话同批只建一次，DSH 重启后仍生效（不像进程内 Map）。
                             sourceKey: containerKey,
                             assignSource: 'employee' as const,
+                            ...(parsed.value.sourceTaskIds === undefined || parsed.value.sourceTaskIds.length === 0 ? {} : { sourceRefTaskIds: parsed.value.sourceTaskIds }),
                             ...(origin ?? {}),
                         })
                         // 并发竞态：create 撞唯一索引回查到既有容器（已带 container stage）→ 直接复用，
@@ -1659,7 +1755,40 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 for (const item of parsed.value.tasks) {
                     const assignee = await resolveTeammate(item.assignee)
                     if (assignee === undefined) {
-                        failures.push({ assignee: item.assignee, title: item.title, reason: `找不到名为「${item.assignee}」的在职员工` })
+                        // 方案 A（2026-12-03）：匹配不到在职执行人时，任务**仍落库**为未指派/待认领，
+                        // 不再静默丢弃；挂到汇总容器下，等 Lead 在任务板改派成员或新建员工后再接。
+                        const intended = item.assignee.trim()
+                        try {
+                            const descNote = `原定承接：${intended}；当前团队无在职成员可承接，任务待指派（可在任务板改派成员，或新建员工后认领）。`
+                            const task = await deps.taskBoard.create({
+                                teamId: team.id,
+                                title: item.title,
+                                description: [item.description ?? '', descNote].filter(Boolean).join('\n'),
+                                ownerId: null,
+                                assignSource: 'employee' as const,
+                                ...(parsed.value.sourceTaskIds === undefined || parsed.value.sourceTaskIds.length === 0 ? {} : { sourceRefTaskIds: parsed.value.sourceTaskIds }),
+                                ...(containerTask === undefined ? {} : { parentTaskId: containerTask.id }),
+                                sourceKey: `assign:${assignBatchKey({ sid, goal: '', tasks: [{ title: item.title, assignee: intended }] }).slice('assign:'.length)}`,
+                                ...(origin ?? {}),
+                            })
+                            auditLog({
+                                actorKind: 'employee',
+                                employeeId: emp.id,
+                                userId,
+                                teamId: team.id,
+                                action: 'task/assign-tool',
+                                target: task.id,
+                                detailJson: JSON.stringify({ taskId: task.id, title: task.title, assignee: intended, unassigned: true }),
+                            })
+                            done.push({ id: task.id, title: task.title, assignee: intended, notified: 'unassigned' })
+                            log().info('task_assign 无在职执行人，任务落库为待指派', {
+                                where: `${WHERE.file}#tool:task_assign()`,
+                                fields: { teamId: team.id, leadId: emp.id, title: item.title, intended },
+                            })
+                        } catch (err) {
+                            logCatch(log(), { ...WHERE, fn: 'tool:task_assign' }, err, { assignee: intended, title: item.title })
+                            failures.push({ assignee: intended, title: item.title, reason: err instanceof Error ? err.message : String(err) })
+                        }
                         continue
                     }
                     // Lead 自派闸门（2026-12-01）：主路径提示词已要求不自派，但模型仍可能把自己填进
@@ -1735,6 +1864,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             // 2026-12-01：这是**数字员工（管家）派的活** —— 员工有拒接权
                             // （「接不了」会回收并弹成员选择），真人派的则必须执行。见 assign_source。
                             assignSource: 'employee' as const,
+                            ...(parsed.value.sourceTaskIds === undefined || parsed.value.sourceTaskIds.length === 0 ? {} : { sourceRefTaskIds: parsed.value.sourceTaskIds }),
                             // 挂到汇总容器下（2026-11-26）：任务板按 parentTaskId 分组、父行可展开。
                             ...(containerTask === undefined ? {} : { parentTaskId: containerTask.id }),
                             // 每条任务也落幂等键（2026-11-30）：同会话 + 同标题 + 同负责人只建一条。
@@ -1840,7 +1970,7 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         : `\n（任务板会把这一批汇总成一条父任务「${containerTask.title}」（taskId ${containerTask.id}），上面 ${done.length} 条是它的子任务；子任务全部结束后父任务自动收口，不用你手工关。）`
                 const head = done.length > 0
                     ? `${reviewGate ? `已在团队「${team.name}」提出 ${done.length} 个任务，等真人确认派发` : `已在团队「${team.name}」派发 ${done.length} 个任务`}：\n${done
-                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified === true ? '' : t.notified === 'deferred' ? '，⏳ 串行依赖，前置完成后自动启动' : t.notified === 'awaiting-approval' ? '，⏳ 待真人确认派发（确认后自动开工，不用你重派）' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
+                        .map((t) => `- ${t.title} → ${t.assignee}（taskId ${t.id}${t.notified === true ? '' : t.notified === 'deferred' ? '，⏳ 串行依赖，前置完成后自动启动' : t.notified === 'awaiting-approval' ? '，⏳ 待真人确认派发（确认后自动开工，不用你重派）' : t.notified === 'unassigned' ? '，⏳ 待指派：暂无在职成员承接，可在任务板改派或新建员工后认领' : '，⚠️ 任务会话投喂失败，对方可能没收到，可用 teammate_message 补一条'}）`)
                         .join('\n')}${pulled.length > 0 ? `\n已拉进团队：${pulled.join('、')}` : ''}${chatNote}${containerNote}${
                             done.length >= 2
                                 ? // 串并行口径要让 Lead 一眼看到：任务板不会替你推断顺序，它只按 blockedBy 执行。

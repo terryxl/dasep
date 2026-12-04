@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { createRpcClient } from '../services/client.ts'
 import { CodeBlock } from '../components/chat/markdown/CodeBlock.tsx'
 import { MarkdownText } from '../components/chat/markdown/MarkdownText.tsx'
+import { ICONS } from '../../components/icons.tsx'
 import css from './split.module.scss'
 import { IMAGE_EXT, TEXT_EXT, extOf, type SplitTarget } from './types.ts'
+import type { LocalDirEntry } from '../services/list-local-dir.ts'
 
 /**
  * 右侧「分屏预览」的**正文**——独立组件、按需懒加载。
@@ -43,12 +45,15 @@ export default function SplitPane({
   target,
   refreshToken = 0,
   onTextReady,
+  onOpenTarget,
 }: {
   target: SplitTarget | null
   /** 外部（顶栏「刷新」按钮）递增这个值即可重新加载内容。 */
   refreshToken?: number
   /** 文件文本就绪回调：非文本/图片/超限 → null。横条「复制」按钮据此复制内容。 */
   onTextReady?: (text: string | null) => void
+  /** 在分屏内打开新目标（目录下点子目录 / 文件）；分屏层注入。 */
+  onOpenTarget?: (target: SplitTarget) => void
 }) {
   const [loading, setLoading] = useState(false)
   const [file, setFile] = useState<FileState | null>(null)
@@ -163,6 +168,8 @@ export default function SplitPane({
           </div>
         ) : target.kind === 'file' ? (
           <FileView state={file} line={target.line} textRef={textRef} onOpenSystem={openWithSystemApp} />
+        ) : target.kind === 'folder' ? (
+          <DirView path={target.path} refreshToken={refreshToken} onOpenTarget={onOpenTarget} />
         ) : (
           <>
             {loading && <div className={css.loading}>加载中…</div>}
@@ -249,6 +256,69 @@ function FileView({
       <button type="button" className={css.textBtn} onClick={onOpenSystem}>
         用默认应用打开
       </button>
+    </div>
+  )
+}
+
+/** 目录浏览视图：列一层目录，点子目录进入、点文件在分屏内打开。 */
+function DirView({
+  path,
+  refreshToken,
+  onOpenTarget,
+}: {
+  path: string
+  refreshToken: number
+  onOpenTarget?: (target: SplitTarget) => void
+}) {
+  const [entries, setEntries] = useState<LocalDirEntry[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    setEntries(null)
+    setError(null)
+    rpc
+      .listLocalDir(path)
+      .then((res) => {
+        if (!alive) return
+        if (!res.ok) {
+          setError(res.error ?? '读取目录失败')
+          setEntries([])
+          return
+        }
+        setEntries(res.entries.filter((e) => !e.hidden))
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setError(err instanceof Error ? err.message : String(err))
+        setEntries([])
+      })
+    return () => { alive = false }
+  }, [path, refreshToken])
+
+  const open = (e: LocalDirEntry): void => {
+    onOpenTarget?.(e.isDir ? { kind: 'folder', path: e.path } : { kind: 'file', path: e.path })
+  }
+
+  return (
+    <div className={css.body}>
+      <div className={css.dirPath} title={path}>{path}</div>
+      {error !== null && (
+        <div className={css.empty}>
+          <p className={css.emptyTitle}>读不到这个目录</p>
+          <p className={css.emptyHint}>{error}</p>
+        </div>
+      )}
+      {entries === null && <div className={css.loading}>读取中…</div>}
+      {entries !== null && entries.length === 0 && error === null && (
+        <div className={css.empty}><p className={css.emptyHint}>该目录下没有文件或子文件夹</p></div>
+      )}
+      {entries?.map((e) => (
+        <button key={e.path} type="button" className={css.dirRow} onClick={() => open(e)}>
+          <span className={css.dirRowIcon}>{ICONS[e.isDir ? 'folder' : 'filetext']}</span>
+          <span className={css.dirRowName}>{e.name}</span>
+        </button>
+      ))}
     </div>
   )
 }

@@ -154,7 +154,7 @@ export default function TaskPublishPage({ rpc, onBack, onPublished }: {
                 ))}
               </optgroup>
               <optgroup label="数字员工">
-                {(employees ?? []).map((e) => (
+                {(employees ?? []).filter((e) => e.status === 'active').map((e) => (
                   <option key={e.id} value={`emp:${e.id}`}>{e.name}（直接派发）</option>
                 ))}
               </optgroup>

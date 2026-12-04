@@ -15,6 +15,7 @@ const rpc = createRpcClient()
 
 /**
  * 分屏「横条」：结构 = [tab tab tab …] [目录 / 刷新 / 复制 / 系统打开 / 全屏]。
+ * 「目录」按钮对文件 tab = 打开所在目录并选中文件，对目录 tab = 直接进入该目录（2026-12-03）。
  *
  * 高度 35px，与聊天标题栏同高：两列的底边线因此在同一水平线上，看起来是一条贯穿整窗的分隔线。
  * tab 条占满剩余宽度并横向滚动；全屏按钮贴最右（展开/收起按钮在宿主标题栏与最左 tab 上）。
@@ -42,9 +43,9 @@ export default function SplitPaneBar({
   full: boolean
   onToggleFull: () => void
 }) {
-  /** 文件 tab → 资源管理器定位到该文件；不做任何失败提示（与壳 Chat 页一致，只留痕）。 */
+  /** 文件 tab → 资源管理器定位到该文件；目录 tab → 直接进入该目录。不做失败提示（与壳 Chat 页一致，只留痕）。 */
   const revealActive = (): void => {
-    if (target === null || target.kind !== 'file') return
+    if (target === null || (target.kind !== 'file' && target.kind !== 'folder')) return
     void rpc.revealPath(target.path).catch(() => undefined)
   }
 
@@ -57,7 +58,7 @@ export default function SplitPaneBar({
     }
     const bridge = (window as unknown as { __dasepOpenExternalSystem?: (u: string) => Promise<boolean> })
       .__dasepOpenExternalSystem
-    if (typeof bridge === 'function') void bridge(target.url)
+    if (target.kind === 'url' && typeof bridge === 'function') void bridge(target.url)
   }
 
   return (
@@ -92,12 +93,12 @@ export default function SplitPaneBar({
         })}
       </div>
       <div className={css.paneActions}>
-        {target !== null && target.kind === 'file' && (
+        {target !== null && (target.kind === 'file' || target.kind === 'folder') && (
           <button
             type="button"
             className={css.paneBtn}
-            title="打开所在目录"
-            aria-label="打开所在目录"
+            title={target.kind === 'file' ? '打开所在目录' : '打开此目录'}
+            aria-label={target.kind === 'file' ? '打开所在目录' : '打开此目录'}
             onClick={revealActive}
           >
             <ChatPaneIconFolder />
@@ -127,9 +128,9 @@ export default function SplitPaneBar({
         <button
           type="button"
           className={css.paneBtn}
-          title={target !== null && target.kind === 'file' ? '用默认应用打开' : '在系统浏览器打开'}
+          title={target === null || target.kind === 'folder' ? '不可用' : target.kind === 'file' ? '用默认应用打开' : '在系统浏览器打开'}
           aria-label="在系统打开"
-          disabled={target === null}
+          disabled={target === null || target.kind === 'folder'}
           onClick={openSystem}
         >
           <ChatPaneIconExternal />

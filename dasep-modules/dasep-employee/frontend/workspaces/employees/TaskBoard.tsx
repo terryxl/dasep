@@ -11,7 +11,7 @@
  * 表头与数据行共用同一套类与列模板 → 各行各列严格对齐（此前每行独立算列宽导致错位）；
  * 子任务缩进放在名称列**内部**，不挤占列宽。
  *
- * 「对话 / 查看」只有**主任务**显示：子任务由 Lead 协调，不单独开会话与详情页；
+ * 「查看」主子任务都可进详情页；「对话」只有**主任务**显示：子任务不单独开会话；
  * 「产物 / 删除」主子任务都有。
  *
  * 取数与过滤（tab / 搜索 / 群聊·员工）在 TaskBoardPanel：一次拉全群聊任务，
@@ -26,7 +26,7 @@ import type { EmployeeDetail, PurgePreview, TeamDetail } from '@domain/index'
 import type { EmployeeApprovalWire, MailboxDeadLetterWire, RoutineWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskPager from './TaskPager'
-import { TASK_PHASE_LABEL, taskPhase } from './task-status'
+import { TASK_PHASE_LABEL, taskPhase, taskStatusTip } from './task-status'
 import styles from './employees.module.scss'
 
 /**
@@ -35,7 +35,7 @@ import styles from './employees.module.scss'
  * 为什么不在这里自己判 `reviewState`：看板 / 详情 / 侧栏 / 审计四处各判一次，必然改一处漏三处，
  * 同一条任务在四个地方说四种话（待验收显示成「进行中」就是那么来的）。
  */
-export function statusOf(t: TeamTaskWire): { label: string; cls: string } {
+export function statusOf(t: TeamTaskWire): { label: string; cls: string; tip: string } {
   const phase = taskPhase(t)
   const cls =
     phase === 'submitted'
@@ -49,7 +49,7 @@ export function statusOf(t: TeamTaskWire): { label: string; cls: string } {
           : phase === 'in_progress' || phase === 'rework'
             ? styles.badgeActive
             : styles.badgeDisabled
-  return { label: TASK_PHASE_LABEL[phase], cls }
+  return { label: TASK_PHASE_LABEL[phase], cls, tip: taskStatusTip(t) }
 }
 
 /** 开始时间 = 认领开工时刻；没认领过回落创建时刻（发布即开始计时）。 */
@@ -661,7 +661,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           {endAt(t) === null ? '—' : fmtTimeShort(endAt(t)!)}
         </span>
         <span className={styles.taskCellStatus}>
-          <span className={st.cls} title={t.reviewNote ?? undefined}>{st.label}</span>
+          <span className={st.cls} title={st.tip}>{st.label}</span>
         </span>
         <span className={styles.taskCellOps}>
           {t.dispatchState === 'proposed' && (
@@ -729,11 +729,10 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
               对话
             </button>
           )}
-          {isMain && (
-            <button type="button" className={styles.chatSend} title="查看任务详情与执行轴" onClick={() => onViewTask(t.id, t.title)}>
-              查看
-            </button>
-          )}
+          {/* 「查看」主子任务都可进详情页；「对话」仍是主任务专属（子任务不单独开会话）。 */}
+          <button type="button" className={styles.chatSend} title="查看任务详情与执行轴" onClick={() => onViewTask(t.id, t.title)}>
+            查看
+          </button>
           <button type="button" className={styles.chatSend} title="查看任务产物（工作空间里开工后新写出的文件）" onClick={() => onTaskArtifacts(t.id, t.title)}>
             产物
           </button>

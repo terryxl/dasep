@@ -147,6 +147,27 @@ export interface CapabilityFit {
  * 保守口径：任务归不出来（「重试一下」）或员工没写职责/标签 → 放行。误拦只是多点一次
  * 「仍派给他」；漏拦还有「员工说接不了 → 拒接回收」兜底。
  */
+/**
+ * 2026-12-04：Lead 意图派活的「找错人」判据（比 capabilityFit 更严）。
+ *
+ * 任务要的是实现类交付（前端 / 后端 / 设计 / 数据），而被点名的人只有文档 / 测试 /
+ * 核查 / 协调等支撑能力 → 判为可能找错人。任一侧归不出来就放行（保守）。
+ * capabilityFit 在「根据文档开发 H5」这类句子上会被「文档」误导成对口，故单独收口。
+ */
+const IMPLEMENTER_DOMAINS: readonly CapabilityDomain[] = ['frontend', 'backend', 'design', 'data']
+
+export function isImplementationMismatch(
+    goal: string,
+    candidate: { capabilityTags: readonly string[]; role: string | null },
+): boolean {
+    const required = classifyGoal(goal)
+    const owned = classifyEmployee(candidate)
+    if (required.length === 0 || owned.length === 0) return false
+    if (!required.some((d) => IMPLEMENTER_DOMAINS.includes(d))) return false
+    if (owned.some((d) => IMPLEMENTER_DOMAINS.includes(d))) return false
+    return true
+}
+
 export function capabilityFit(
     goal: string,
     candidate: { capabilityTags: readonly string[]; role: string | null },

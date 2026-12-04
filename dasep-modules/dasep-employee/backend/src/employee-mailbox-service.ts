@@ -42,6 +42,25 @@ function retryBackoffMs(prevAttempts: number): number {
     return Math.min(MAILBOX_RETRY_BASE_MS * 2 ** prevAttempts, MAILBOX_RETRY_CAP_MS)
 }
 
+/**
+ * 2026-12-04 隔离闸门：这些前缀都是团队群聊/任务协作上下文，**不得**在崩溃恢复时
+ * 降级投进员工个人主线。历史 queued 消息命中即标记已投递（丢弃），绝不走 `deliver()`。
+ */
+export function isForbiddenPrivatePayload(text: string): boolean {
+    const t = typeof text === 'string' ? text.trim() : ''
+    if (t === '') return false
+    return (
+        t.startsWith('[团队讨论·') ||
+        t.includes('【真人已拍板·无需再拆派】') ||
+        t.startsWith('[求助·等你答复]') ||
+        t.startsWith('[答复·') ||
+        t.startsWith('[任务意图·') ||
+        t.startsWith('[任务收口·系统]') ||
+        t.startsWith('[授权请求·系统]') ||
+        t.startsWith('[任务改派·系统]')
+    )
+}
+
 /** 员工间消息投递结果（wire 形状）。 */
 export interface EmployeeMailboxSendResult {
     accepted: true
@@ -55,16 +74,14 @@ export interface EmployeeMailboxSendResult {
 export interface EmployeeMailboxService {
     /**
      * 员工间消息。**可选 teamId**（2026-11-27）：传入 = 群内协作 —— 写一条群时间线消息 +
-     * 用群维度会话唤醒对方（回复回群）；不传 = 保持旧行为，投递到收件员工单聊主线。
-     * 只有 `teammate_message` 走群路径，其余调用点（RPC / 求助 / 答复 / 叫停通知）不传、零回归。
+     * 用群维度会话唤醒对方（回复回群）；不传 = 显式一对一留言，投递到收件员工单聊主线。
+     * 2026-12-04：团队/任务上下文（求助、答复、选择框回执、意图）一律不再走这里进私聊。
      */
     send(fromId: string, toId: string, message: string, teamId?: string): Promise<EmployeeMailboxSendResult>
     /** S15b：任务派发 → 收件员工会话（kind='task'，payload 含任务信息）；from 须 active 员工 UUID（发起方，通常团队 Lead）。 */
     dispatchTask(toId: string, fromId: string, task: { id: string; title: string; teamId?: string }): Promise<EmployeeMailboxSendResult>
     /** S19：会议轮次提醒 → 收件员工会话（kind='notice'）；投递文案含议题与轮次。 */
     notifyMeeting(toId: string, fromId: string, meeting: { id: string; title: string; agenda: string; round: number }): Promise<EmployeeMailboxSendResult>
-    /** S21：团队聊天室真人消息 → 团队成员员工（kind='notice'，提醒参与讨论；原文随 payload 落盘）。 */
-    notifyTeamChat(toId: string, fromId: string, message: string): Promise<EmployeeMailboxSendResult>
     /** S26b：聊天室无 @ 真人消息 → 投喂团队 Lead（mailbox kind='task'；Lead 分析判定任务/讨论）。
      *  投喂成功即登记 Lead 意图（awaiting，带原文），host 捕获器收到回复后置 pending。 */
     notifyTaskIntent(input: {
@@ -103,7 +120,7 @@ export function createEmployeeMailboxService(deps: {
      *
      * 为什么放在这里而不是让工具自己查：员工被 @ 进来时**没有机会先调工具**——
      * 它拿到的第一条消息就是派发文案。此前这条文案只有任务标题，员工完全不知道群里
-     * 前文说了什么（`notifyTeamChat` 全仓零调用，群消息对员工是单向投喂口）。
+     * 前文说了什么（团队上下文只经群/任务会话投喂，绝不落个人私聊）。
      * 摘要随消息落 payload，恢复重投时也能原样带上。未注入 → 退化为旧行为（无摘要）。
      */
     chat?: IChatMessageStore
@@ -376,21 +393,6 @@ export function createEmployeeMailboxService(deps: {
             return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
         },
 
-        async notifyTeamChat(toId, fromId, message): Promise<EmployeeMailboxSendResult> {
-            const text = typeof message === 'string' ? message.trim() : ''
-            if (text === '') throw new Error('投递消息不能为空')
-            const [from, to] = [await requireActiveEmployee(fromId), await requireActiveEmployee(toId)]
-            const body = `[团队讨论·${from.name}] ${text}`
-            const msg = await deps.mailbox.enqueue({
-                mailbox: to.id,
-                sender: from.id,
-                kind: 'notice',
-                payload: JSON.stringify({ text: body }),
-            })
-            const delivered = await deliver(msg.id, to.id, body)
-            return { accepted: true, messageId: msg.id, delivered, queued: !delivered }
-        },
-
         async notifyTaskIntent({ toLeadId, fromId, teamId, originalText, senderName, reassign: reassignIn, kind: kindIn }): Promise<EmployeeMailboxSendResult & { sessionId: string | null }> {
             const text = typeof originalText === 'string' ? originalText.trim() : ''
             if (text === '') throw new Error('投递消息不能为空')
@@ -534,15 +536,22 @@ export function createEmployeeMailboxService(deps: {
                     let taskTitle: string | undefined
                     let fromName: string | undefined
                     let digest = ''
+                    let teamId = ''
+                    let originalText = ''
                     try {
-                        const payload = JSON.parse(m.payload) as { taskId?: unknown; taskTitle?: unknown; fromName?: unknown; digest?: unknown }
+                        const payload = JSON.parse(m.payload) as {
+                            taskId?: unknown; taskTitle?: unknown; fromName?: unknown; digest?: unknown
+                            teamId?: unknown; text?: unknown
+                        }
                         taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined
                         taskTitle = typeof payload.taskTitle === 'string' ? payload.taskTitle : undefined
                         fromName = typeof payload.fromName === 'string' ? payload.fromName : undefined
                         digest = typeof payload.digest === 'string' ? payload.digest : ''
+                        teamId = typeof payload.teamId === 'string' ? payload.teamId.trim() : ''
+                        originalText = typeof payload.text === 'string' ? payload.text : ''
                     } catch (err) {
                         taskId = undefined
-                        log().warn('recoverPending 任务消息 payload 解析失败（降级按个人会话定位）', {
+                        log().warn('recoverPending 任务消息 payload 解析失败（不投私聊）', {
                             where: `${WHERE.file}#recoverPending`,
                             messageId: m.id,
                             error: String(err),
@@ -556,10 +565,15 @@ export function createEmployeeMailboxService(deps: {
                             ? head
                             : `${head}\n\n[团队最近讨论，供你了解背景；需要全文用 team_chat_read]\n${digest}`
                         await attemptDeliver(() => deliverTask(m.id, m.mailbox, taskId, body))
+                    } else if (teamId !== '') {
+                        // Lead 意图没有 taskId 但有 teamId：恢复也必须落群维度会话，不能降级个人主线。
+                        const body = originalText !== '' ? originalText : '（任务会话定位失败，已按群维度重投）'
+                        log().warn('recoverPending 任务消息 taskId 缺失，按群维度会话重投（不进私聊）', { messageId: m.id })
+                        await attemptDeliver(() => deliverTeam(m.id, m.mailbox, teamId, body))
                     } else {
-                        // taskId 解析失败：无法定位任务会话，但消息绝不能丢 —— 降级投主线并告警（便于取证）。
-                        log().warn('recoverPending 任务消息 taskId 缺失，降级投主线', { messageId: m.id })
-                        await attemptDeliver(() => deliver(m.id, m.mailbox, '（任务会话定位失败）'))
+                        // 2026-12-04：没有 taskId 也没有 teamId 的任务上下文，宁可丢也不进私聊。
+                        log().warn('recoverPending 任务消息定位信息缺失，按隔离规则丢弃（不投私聊）', { messageId: m.id })
+                        await deps.mailbox.markDelivered(m.id)
                     }
                     continue
                 }
@@ -580,6 +594,16 @@ export function createEmployeeMailboxService(deps: {
                         messageId: m.id,
                         error: String(err),
                     })
+                }
+                // 2026-12-04 隔离：历史团队/任务 payload 即使还在 queued，也绝不重投员工私聊。
+                if (isForbiddenPrivatePayload(text)) {
+                    log().warn('recoverPending 团队/任务历史消息拒绝重投私聊（按隔离规则丢弃）', {
+                        where: `${WHERE.file}#recoverPending`,
+                        messageId: m.id,
+                        mailbox: m.mailbox,
+                    })
+                    await deps.mailbox.markDelivered(m.id)
+                    continue
                 }
                 // 兜底：payload 异常/空文本也投出去（避免不可恢复消息永久卡队列）。
                 const body = text !== '' ? text : '（消息体缺失，恢复投递）'

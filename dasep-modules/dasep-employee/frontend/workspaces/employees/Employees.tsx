@@ -39,6 +39,7 @@ import type { EmpTabRow } from './Sidebar'
 import { useEmployeeActivity } from './useEmployeeActivity'
 import { errText, usePins, type EmpSettingTarget } from './shared'
 import { startPendingWatch } from '../../lib/pending-watch'
+import { consumePendingTaskRefSend } from './taskRef'
 import styles from './employees.module.scss'
 
 // ── 拆分组件：全部懒加载（Vite 自动分包，弹窗/面板打开时才拉取）──
@@ -118,6 +119,7 @@ export default function Employees() {
   const [pendingAsk, setPendingAsk] = useState(0)
   // 会话窗口：单聊员工 id / 选中群聊 id / 审计报告（三者互斥占据右侧区域）
   const [chatFor, setChatFor] = useState<string | null>(null)
+  const [chatInitialSend, setChatInitialSend] = useState<string | undefined>(undefined)
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null)
   /** 右侧独立页（会议室 / IM绑定 / 任务板；null = 不占右侧区域）。 */
   const [page, setPage] = useState<SidePage | null>(null)
@@ -717,6 +719,13 @@ export default function Employees() {
             employee={chatEmp}
             rpc={rpc}
             onRenameEmployee={chatEmp !== null ? () => setRenameFor(chatEmp) : undefined}
+            onOpenEmployee={(id) => {
+              setChatInitialSend(consumePendingTaskRefSend(id))
+              openChatPanel(id)
+            }}
+            initialSend={chatInitialSend}
+            onInitialSendConsumed={() => setChatInitialSend(undefined)}
+            onOpenTask={openTaskDetail}
           />
         </Suspense>
       )}
@@ -803,6 +812,7 @@ export default function Employees() {
               rpc={rpc}
               taskId={taskChat.taskId}
               onClose={() => setTaskChat(null)}
+              onOpenTask={openTaskDetail}
             />
           </Suspense>
         ) : (

@@ -212,6 +212,8 @@ export const EMPLOYEE_METHODS = {
   // 派发确认（2026-11-01）：待派发列表 + 批准/驳回（注意别与上面的 taskDispatch 混淆：
   // 那个是「把已有任务投喂给某个员工」，这里是「人对着 Lead 的草案点头」）。
   taskPendingDispatch: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingDispatch`,
+  /** 输入框 # 历史任务（主任务，创建时间倒序，含分配者/执行者）。 */
+  taskRefs: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskRefs`,
   taskDispatchReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskDispatchReview`,
   /**
    * 待确认派发「建个人来干」（2026-12-01）：按任务标题预填岗位 → 建人入群 → 改派并开工。
@@ -377,6 +379,13 @@ export interface EmployeeChatSessionWire {
    * 缺省（老后端未返回）= undefined，前端按旧口径处理。
    */
   messageCount?: number
+  /**
+   * 最新一轮「后台自动注入 → 模型自动回复」的结束时间（ms；没有则 0）。
+   *
+   * 2026-12-04：真人没在聊天框说话，但 Lead 选择框回执等系统消息仍会触发自动回复，
+   * 推进会话 updatedAt → 侧栏误报未读绿点。前端据此把「最后一轮是自动的」当作已读。
+   */
+  lastAutoAt?: number
 }
 
 /** 重开会话返回值（对齐 backend EmployeeSessionRestartResult）。 */
@@ -502,6 +511,8 @@ export interface TeamTaskWire {
    * 独立列，不再被 `taskProgress` 覆盖；`null` = 尚未交付或老库数据。
    */
   resultSummary: string | null
+  /** 2026-12-03：群聊 # 历史任务引用的材料溯源 id（不是执行依赖）。 */
+  sourceRefTaskIds?: string[]
   /**
    * 派发确认态（2026-11-01；null = 无需确认 / 已放行）。
    * `proposed` 时 `status` 仍是 `pending` —— 「待派发」看这个字段，不要看 status。
@@ -686,6 +697,8 @@ export interface TeamChatRunningWire {
   isLead: boolean
   /** 该员工名下的待办队列条数（忙碌期间纯 @ 的新需求入队；0 = 没有排队）。 */
   queued: number
+  /** 员工权威名（2026-12-02）：新建员工即时派活时前端 members 尚未刷新，占位行用它显示真名。 */
+  employeeName?: string
 }
 
 /** teamChatFollowup 结果 wire（对齐 backend，2026-10-30）。queued=false = 未找到运行会话（前端回落常规发送）。 */
@@ -1058,6 +1071,8 @@ export function useEmployeeRpc() {
        *  群里派的/任务会话派的/旧数据一律不进单聊列表。 */
       taskListByOwner: (ownerId: string, opts?: { originChatEmployeeId?: string }) =>
         rpc.call<TeamTaskWire[]>(EMPLOYEE_METHODS.taskList, { args: { ownerId, ...opts } }),
+      taskRefs: (scope: { teamId: string } | { employeeId: string }, query?: string) =>
+        rpc.call<import('../taskRef').TaskRefOption[]>(EMPLOYEE_METHODS.taskRefs, { args: { ...scope, ...(query === undefined || query === '' ? {} : { query }) } }),
       taskUpdate: (id: string, expectedRevision: number, patch: { title?: string; description?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskUpdate, { args: { id, expectedRevision, patch } }),
       taskClaim: (id: string, expectedRevision: number, employeeId: string) =>

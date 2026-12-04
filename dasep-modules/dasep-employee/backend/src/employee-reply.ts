@@ -66,6 +66,34 @@ export function isLeadProgressMonologue(text: string): boolean {
     return !/(已派|已分|已完成|分工清单|派完|完成分派)/.test(t)
 }
 
+/**
+ * 同一轮模型输出在多个 step 里各说一段时，回写群聊前合并成一条的方法（2026-12-04）。
+ *
+ * 为什么按 step 分段而不是逐 delta 拼：每个 step 的 `text-delta` 是一整段完整话，
+ * 直接首尾相接会出现 `...state.Now I have...` 这种糊在一起的正文。空段直接丢掉，
+ * 避免某个 step 只有工具调用/推理时留下多余空行。
+ * 纯函数放这里（而不是 assembly 里），便于单测锁定「N 段 → 1 条」口径。
+ */
+export function joinReplyStepParts(parts: readonly string[]): string {
+  return parts
+    .map((p) => (typeof p === 'string' ? p.trimEnd() : ''))
+    .filter((p) => p !== '')
+    .join('\n\n')
+}
+
+/**
+ * 把一个 step 内的流式 text-delta / reasoning-delta 累加到**该 step 自己的那一段**。
+ *
+ * 2026-12-04 踩坑：每个 delta 单独 push 成一段，join 时每个字/词都被 `\n\n` 拆行，
+ * 群里出现一列逐行碎片。step 边界由 `assistant-stream` 的 start 帧决定，
+ * chunk 帧只负责往当前段尾部追加。
+ */
+export function appendReplyStepDelta(parts: string[], delta: string): void {
+  if (typeof delta !== 'string' || delta === '') return
+  if (parts.length === 0) parts.push(delta)
+  else parts[parts.length - 1] += delta
+}
+
 /** 状态标记 message 的截断线（终态文案给个可读上限，防止原始错误 JSON 刷屏）。 */
 const STATUS_MESSAGE_MAX_CHARS = 200
 

@@ -35,7 +35,9 @@ import { DASEP_TOOLS_CHANNEL, businessApprovalPolicy, getDefaultLogger, logCatch
 //   里没有软链），而 DSH 以 file:// 直读源码，包内 `../src/...` 与跨包 `../../dasep-component/...`
 //   同样可解析（同 host/dasep-auto-tool-profile.ts 的写法）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from '../../dasep-component/src/chat-view/services/stat-local-file.ts'
-import { stat } from 'node:fs/promises'
+import { DASEP_LOCAL_METHOD_LIST_LOCAL_DIR, type ListLocalDirResult, type LocalDirEntry } from '../../dasep-component/src/chat-view/services/list-local-dir.ts'
+import { stat, readdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { getApprovalTaskStore } from './dasep-approval-store.ts'
 
 /**
@@ -144,6 +146,34 @@ const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<u
         mtimeMs: 0,
         error: error instanceof Error ? error.message : String(error),
       } satisfies StatLocalFileResult
+    }
+  },
+  /**
+   * `fs/listLocalDir`：列一个本地目录的直接子项（目录 + 文件，带 isDir）。
+   * 供分屏「目录浏览」视图用；只列一层，不递归。
+   */
+  [DASEP_LOCAL_METHOD_LIST_LOCAL_DIR]: async (args: Record<string, unknown>): Promise<ListLocalDirResult> => {
+    const path = typeof args?.path === 'string' ? args.path.trim() : ''
+    if (!path) {
+      return { ok: false, path, entries: [], error: 'path 为空' }
+    }
+    try {
+      const dirents = await readdir(path, { withFileTypes: true })
+      const entries: LocalDirEntry[] = dirents.map((d) => ({
+        name: d.name,
+        path: join(path, d.name),
+        isDir: d.isDirectory(),
+        hidden: d.name.startsWith('.'),
+      }))
+      entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
+      return { ok: true, path, entries } satisfies ListLocalDirResult
+    } catch (error) {
+      return {
+        ok: false,
+        path,
+        entries: [],
+        error: error instanceof Error ? error.message : String(error),
+      } satisfies ListLocalDirResult
     }
   },
 }

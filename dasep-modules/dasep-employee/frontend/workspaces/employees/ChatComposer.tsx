@@ -28,6 +28,15 @@ import {
   hitPasteSlotAt, syncPasteCaret, PASTE_BUBBLE_INSET,
 } from '@dasep-ai/component'
 import styles from './employees.module.scss'
+import {
+  findTaskRefSpans,
+  registerTaskRef,
+  groupTaskRefs,
+  filterTaskRefGroups,
+  registeredTaskRefTokens,
+  type TaskRefOption,
+} from './taskRef'
+import { shouldOpenTaskRefMenu } from './taskRefMenu.model'
 
 /** 引用条里的一格（纯展示，不含编码信息）。 */
 export interface ComposerQuoteItem {
@@ -116,6 +125,8 @@ export interface ChatComposerProps {
   followups?: ReadonlyArray<ComposerFollowupItem>
   /** `@` 提及候选（传了才启用弹层；空数组 = 有 @ 也没人可选）。 */
   mentionItems?: ReadonlyArray<ComposerMentionItem>
+  /** `#` 历史任务加载器（传了才启用；群聊=本群主任务，单聊=当前员工任务）。 */
+  loadTaskRefs?: (query: string) => Promise<ReadonlyArray<TaskRefOption>>
   /**
    * 把光标移到正文末尾并聚焦（2026-11-26）：每变一次触发一次。
    * 用途 = 外层「点员工名字 @TA」把 `@名字 ` 追加进来后，光标要落在末尾，
@@ -153,7 +164,7 @@ export function ChatComposer(props: ChatComposerProps) {
   const {
     value, onChange, onSend, placeholder, disabled, sendDisabled,
     busy, onStop, onPickFiles, onPasteFiles, attachmentsSlot, attachRailHeight, quote, followups, mentionItems,
-    caretToEndToken,
+    loadTaskRefs, caretToEndToken,
     onFoldedChange,
     overlay,
   } = props
@@ -238,6 +249,77 @@ export function ChatComposer(props: ChatComposerProps) {
   /** 选中候选后要把光标摆到的位置（受控组件：等 value 落定再放）。 */
   const pendingCaretRef = useRef<number | null>(null)
 
+  /** 正在输入的 # 历史任务 token；与 @ 弹层互斥。 */
+  const [hash, setHash] = useState<{ start: number; end: number; query: string } | null>(null)
+  const [hashIndex, setHashIndex] = useState(0)
+  const [hashItems, setHashItems] = useState<ReadonlyArray<TaskRefOption>>([])
+  const [hashLoading, setHashLoading] = useState(false)
+  const [hashError, setHashError] = useState<string | null>(null)
+  /** 已折叠的主任务 id 集合（主子两级：点主任务行前的箭头收起/展开其子任务）。 */
+  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(new Set())
+  const taskRefSpans = useMemo(() => findTaskRefSpans(value), [value])
+
+  const detectHash = (text: string, caret: number): { start: number; end: number; query: string } | null => {
+    if (loadTaskRefs === undefined) return null
+    // 2026-12-03：查询允许带空格（「#H5 静态」），但已选中的标签不能再被认成「正在输入 #」——
+    // 否则选中后受控 textarea 紧跟的 onChange/onSelect 会让弹层自己弹回来，还把整段标签
+    // 当 query 去加载（「正在加载历史任务…」）。判定见 taskRefMenu.model.ts。
+    return shouldOpenTaskRefMenu(text, caret, registeredTaskRefTokens())
+  }
+
+  const taskLoaderRef = useRef(loadTaskRefs)
+  taskLoaderRef.current = loadTaskRefs
+  const hashQuery = hash?.query ?? null
+  useEffect(() => {
+    if (hashQuery === null || taskLoaderRef.current === undefined) return
+    let alive = true
+    setHashLoading(true)
+    setHashError(null)
+    void taskLoaderRef.current(hashQuery).then((items) => {
+      if (alive) setHashItems(items)
+    }).catch((err: unknown) => {
+      if (alive) {
+        setHashItems([])
+        setHashError(err instanceof Error ? err.message : String(err))
+      }
+    }).finally(() => { if (alive) setHashLoading(false) })
+    return () => { alive = false }
+  }, [hashQuery])
+
+  /** 扁平分组后的主子树（主任务按最新时间排，子任务归到名下）。 */
+  const hashGroups = useMemo(() => groupTaskRefs(hashItems), [hashItems])
+  /** 按查询过滤后的可见序列：主 + 未折叠的子任务，键盘上下/回车在这个序列上走。 */
+  const hashFiltered = useMemo(() => {
+    const q = hash?.query.trim().toLowerCase() ?? ''
+    return filterTaskRefGroups(hashGroups, q, collapsedIds)
+  }, [hashGroups, hash?.query, collapsedIds])
+  const hashCandidates = hashFiltered.flat
+  const hashActive = hashCandidates.length === 0 ? 0 : Math.min(hashIndex, hashCandidates.length - 1)
+  /** flat 序列里各任务的下标（高亮定位用）。 */
+  const flatIndexById = useMemo(() => new Map(hashCandidates.map((r, i) => [r.id, i])), [hashCandidates])
+
+  const toggleHashGroup = (id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const pickTaskRef = (task: TaskRefOption) => {
+    if (hash === null) return
+    const token = registerTaskRef(task)
+    const before = value.slice(0, hash.start)
+    const after = value.slice(hash.end)
+    const inserted = `${token} `
+    onChange(`${before}${inserted}${after}`)
+    pendingCaretRef.current = before.length + inserted.length
+    setHash(null)
+    setHashIndex(0)
+    setCollapsedIds(new Set())
+  }
+
   /**
    * 从光标往前扫：最近一个 `@` 与光标之间**不含空白** = 正在 @ 人。
    * 没配 mentionItems 时恒为 null（会议室等不传就完全不启用）。
@@ -270,6 +352,7 @@ export function ChatComposer(props: ChatComposerProps) {
     onChange(`${before}${inserted}${after}`)
     pendingCaretRef.current = before.length + inserted.length
     setAt(null)
+    setHash(null)
     setAtIndex(0)
   }
 
@@ -300,6 +383,21 @@ export function ChatComposer(props: ChatComposerProps) {
   const activeIndex = candidates.length === 0 ? 0 : Math.min(atIndex, candidates.length - 1)
   /** 有附件横条：给它让出实测高度，并把输入盒上两角改直角 → 与横条连成一块。 */
   const attachOn = attachRailHeight !== undefined && attachRailHeight > 0
+  const mirrorContent = useMemo(() => {
+    const out: ReactNode[] = []
+    let cursor = 0
+    for (const span of taskRefSpans) {
+      if (span.start > cursor) out.push(<PasteMirrorContent key={`p-${cursor}`} text={value.slice(cursor, span.start)} items={folds.items} />)
+      out.push(
+        <span key={`t-${span.start}`} className={styles.chatTaskMark}>
+          {span.token}
+        </span>,
+      )
+      cursor = span.end
+    }
+    if (cursor < value.length || taskRefSpans.length === 0) out.push(<PasteMirrorContent key={`p-${cursor}`} text={value.slice(cursor)} items={folds.items} />)
+    return out
+  }, [taskRefSpans, value, folds.items])
 
   return (
     <div
@@ -308,6 +406,80 @@ export function ChatComposer(props: ChatComposerProps) {
       style={attachOn ? { marginTop: attachRailHeight } : undefined}
     >
       {attachmentsSlot}
+      {/* # 历史任务：主子两级，主任务按最新时间排序，主任务行可折叠子任务。 */}
+      {hash !== null && (
+        <div className={styles.chatMentionMenu} role="listbox" aria-label="# 历史任务">
+          <div className={styles.chatMentionHead}>{ICONS['filecheck']}历史任务（主任务 · 最新优先）</div>
+          {hashLoading ? (
+            <div className={styles.chatMentionEmpty}>正在加载历史任务…</div>
+          ) : hashError !== null ? (
+            <div className={styles.chatMentionEmpty}>加载失败：{hashError}</div>
+          ) : hashFiltered.groups.length === 0 ? (
+            <div className={styles.chatMentionEmpty}>没有匹配的历史任务</div>
+          ) : (
+            hashFiltered.groups.map((g) => {
+              const rootIdx = flatIndexById.get(g.task.id) ?? -1
+              const rootOn = rootIdx === hashActive
+              const collapsed = collapsedIds.has(g.task.id)
+              return (
+                <div key={g.task.id}>
+                  <div className={rootOn ? `${styles.chatMentionItem} ${styles.chatMentionItemOn}` : styles.chatMentionItem}>
+                    {g.children.length > 0 ? (
+                      <button
+                        type="button"
+                        aria-label={collapsed ? '展开子任务' : '收起子任务'}
+                        className={styles.chatMentionArrow}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          toggleHashGroup(g.task.id)
+                        }}
+                      >
+                        {collapsed ? '▸' : '▾'}
+                      </button>
+                    ) : (
+                      <span className={styles.chatMentionArrow} />
+                    )}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={rootOn}
+                      className={styles.chatMentionSelect}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setHashIndex(rootIdx)}
+                      onClick={() => pickTaskRef(g.task)}
+                      title={`分配者：${g.task.assignerName} → 执行者：${g.task.assigneeName}`}
+                    >
+                      <span className={styles.chatMentionName}>{g.task.title}</span>
+                      <span className={styles.chatMentionHint}>{g.task.assignerName} → {g.task.assigneeName}</span>
+                    </button>
+                  </div>
+                  {!collapsed && g.children.map((child) => {
+                    const cIdx = flatIndexById.get(child.id) ?? -1
+                    const cOn = cIdx === hashActive
+                    return (
+                      <button
+                        key={child.id}
+                        type="button"
+                        role="option"
+                        aria-selected={cOn}
+                        className={cOn ? `${styles.chatMentionItem} ${styles.chatMentionItemOn} ${styles.chatMentionChild}` : `${styles.chatMentionItem} ${styles.chatMentionChild}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onMouseEnter={() => setHashIndex(cIdx)}
+                        onClick={() => pickTaskRef(child)}
+                        title={`分配者：${child.assignerName} → 执行者：${child.assigneeName}`}
+                      >
+                        <span className={styles.chatMentionName}>{child.title}</span>
+                        <span className={styles.chatMentionHint}>{child.assignerName} → {child.assigneeName}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )
+            })
+          )}
+        </div>
+      )}
       {/* @ 提及弹层：贴在输入盒上沿往外弹（在 .chatComposer 之外，避免被圆角/overflow 裁掉） */}
       {at !== null && (
         <div className={styles.chatMentionMenu} role="listbox" aria-label="@ 数字员工">
@@ -414,7 +586,7 @@ export function ChatComposer(props: ChatComposerProps) {
             {/* 镜像层：文字透明，只画粘贴占位气泡（v5 内联 —— 气泡与正文同行）；
                 字体/内边距/行高逐项对齐 .chatInput，滚动随 textarea 同步 */}
             <div className={styles.chatInputMirror} data-paste-mirror="1" aria-hidden="true" ref={mirrorRef}>
-              <PasteMirrorContent text={value} items={folds.items} />
+              {mirrorContent}
             </div>
             <textarea
             ref={areaRef}
@@ -428,16 +600,21 @@ export function ChatComposer(props: ChatComposerProps) {
               e.currentTarget.style.caretColor = ''
               const next = e.target.value
               onChange(next)
-              // 输入变化即重算 @ token，并把高亮复位到第一条
-              setAt(detectAt(next, e.target.selectionStart))
+              // 输入变化即重算触发符，@ 与 # 互斥。
+              const nextAt = detectAt(next, e.target.selectionStart)
+              setAt(nextAt)
+              setHash(nextAt === null ? detectHash(next, e.target.selectionStart) : null)
               setAtIndex(0)
+              setHashIndex(0)
             }}
             // 光标移动 / 点击也重算（ArrowLeft 走进已有 @ token 时同样要弹）
             onSelect={(e) => {
-              setAt(detectAt(e.currentTarget.value, e.currentTarget.selectionStart))
+              const nextAt = detectAt(e.currentTarget.value, e.currentTarget.selectionStart)
+              setAt(nextAt)
+              setHash(nextAt === null ? detectHash(e.currentTarget.value, e.currentTarget.selectionStart) : null)
               syncPasteCaret(e.currentTarget, pasteSpans)
             }}
-            onBlur={() => window.setTimeout(() => setAt(null), 120)}
+            onBlur={() => window.setTimeout(() => { setAt(null); setHash(null) }, 120)}
             onClick={(e) => {
               // 点击占位气泡（按鼠标坐标命中气泡矩形）→ 原位展开全文；点别处不展开
               const el = e.currentTarget
@@ -470,6 +647,30 @@ export function ChatComposer(props: ChatComposerProps) {
               if (files.length > 0 && onPasteFiles?.(files) === true) e.preventDefault()
             }}
             onKeyDown={(e) => {
+              // # 历史任务弹层键盘优先；与 @ 互斥。
+              if (hash !== null && hashCandidates.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setHashIndex((i) => (i + 1) % hashCandidates.length)
+                  return
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setHashIndex((i) => (i - 1 + hashCandidates.length) % hashCandidates.length)
+                  return
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault()
+                  const hit = hashCandidates[hashActive]
+                  if (hit !== undefined) pickTaskRef(hit)
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setHash(null)
+                  return
+                }
+              }
               // 弹层开着时键盘归弹层：↑/↓ 选、Enter 选中、Esc 关闭（此时 Enter 不发送）
               if (at !== null && candidates.length > 0) {
                 if (e.key === 'ArrowDown') {

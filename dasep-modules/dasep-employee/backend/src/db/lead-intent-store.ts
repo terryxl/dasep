@@ -69,6 +69,12 @@ export interface ILeadIntentStore {
     releaseClaim(intentId: string): Promise<void>
     /** P3/U2：置 failed 终态（毒丸兜底；旧库 CHECK 不含 failed 时 UPDATE 被拒也无妨，takePending 已排除）。 */
     markFailed(intentId: string): Promise<void>
+    /**
+     * 2026-12-02：chooser 选择框闭环后把意图收口为 done 并记下落成任务。
+     * 讨论分支原本 markDone 过（status=done），超时分支已 markFailed（status=failed）——
+     * 两处都要能从任意终态改成 done（幂等），否则按 status 统计会把「已派活」误判成失败。
+     */
+    markSettledByChooser(intentId: string, taskId: string): Promise<boolean>
     /** P3/U3：巡检——取 awaiting 且超过 ts 毫秒未判定的意图（Lead 不回复兜底）。maxAttempts 缺省 3。 */
     listAwaitingOlderThan(ts: number, limit?: number, maxAttempts?: number): Promise<LeadIntent[]>
     /** 会话尚未收到 Lead 回复的 awaiting 清单（真机/调试用）。 */
@@ -200,6 +206,17 @@ export function createLeadIntentStore(db: IAppDb): ILeadIntentStore {
             await db.exec("UPDATE dasep_lead_intent SET status = 'done' WHERE id = ? AND status = 'pending'", [intentId])
             const row = await get(intentId)
             return row !== undefined && row.status === 'done'
+        },
+
+        async markSettledByChooser(intentId, taskId) {
+            // 幂等：讨论分支已 done / 超时分支已 failed，都要能收口成 done；
+            // reassign_task_id 记录选择框现场建的任务（原来只有「改派意图」才写，现扩展为「意图最终落成任务」）。
+            await db.exec(
+                "UPDATE dasep_lead_intent SET status = 'done', reassign_task_id = ? WHERE id = ?",
+                [taskId, intentId],
+            )
+            const row = await get(intentId)
+            return row !== undefined && row.status === 'done' && row.reassignTaskId === taskId
         },
 
         async listAwaitingOlderThan(ts: number, limit = 50, maxAttempts = 3) {

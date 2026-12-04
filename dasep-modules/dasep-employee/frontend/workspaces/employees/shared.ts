@@ -114,6 +114,18 @@ export function fmtTime(ts: number): string {
  */
 export const UNAVAILABLE_RECEIPT_MARK = '本条消息未派发'
 
+/**
+ * 系统消息发送方（后端 `employee-identity.ts` 的 SYSTEM_USER_ID / 各处 SYSTEM_SENDER_ID 同值）。
+ * 闭环通知、助理回执、看板/授权/工单调度等系统侧发言都挂这个零 UUID，不是任何在册员工；
+ * 前端据此渲染成中性系统通知，不套员工头像、不进 @ / 设置等员工交互。
+ */
+export const SYSTEM_SENDER_ID = 'user:00000000-0000-4000-8000-000000000000'
+
+/** 判断一条聊天消息是否为系统侧发言（非员工、非真人）。 */
+export function isSystemMessage(senderKind: string, senderId: string): boolean {
+  return senderKind === 'human' && senderId === SYSTEM_SENDER_ID
+}
+
 /** 从「目标不可用」回执里取回原文（取不到 → 空串，按钮不渲染）。 */
 export function extractUnavailableOriginal(receipt: string): string {
   if (typeof receipt !== 'string' || !receipt.includes(UNAVAILABLE_RECEIPT_MARK)) return ''

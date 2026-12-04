@@ -34,7 +34,53 @@ interface PendingEntry {
 const pending = new Map<string, PendingEntry>()
 /** 无 UI 会话登记表（数字员工模块可 markHeadlessUserQuestionSession 登记）。 */
 const headlessSessions = new Set<string>()
+/**
+ * 最近一次「用户真实作答」（超时 / 跳过不记，按 sessionId 覆盖）。
+ * 2026-12-02：模型问询与后端确定性 chooser 会问同一件事（如「建前端员工」），
+ * 用户答过一次后，后续工具应复用这个结论，不再弹第二张卡。
+ */
+interface AnswerRecord {
+    view: UserQuestionAskView
+    answer: UserQuestionAnswer
+    at: number
+}
+const lastAnswers = new Map<string, AnswerRecord>()
 let seq = 0
+
+/** 该会话是否已有挂起问询（同 scope 同时只答一张卡，防两个 chooser 互相顶掉）。 */
+export function hasPendingUserQuestion(sessionId: string): boolean {
+    if (sessionId === '') return false
+    for (const entry of pending.values()) {
+        if (entry.view.sessionId === sessionId) return true
+    }
+    return false
+}
+
+/** 最近一次用户真实作答（默认 5 分钟内）；超时 / 跳过不记，避免把「没答」当成拍板。 */
+export function lastUserQuestionAnswer(sessionId: string, withinMs = 5 * 60_000): AnswerRecord | null {
+    const rec = lastAnswers.get(sessionId)
+    if (rec === undefined || Date.now() - rec.at > withinMs) return null
+    return rec
+}
+
+/**
+ * 用户刚在问询里明确拍板「建员工 / 补岗位」吗（唯一判据，供 Lead chooser 与 task_assign 共用）。
+ * 只认「人力资源」类问询 + 明确含新建/创建语义的选项，避免把别的回答误当成建人授权。
+ */
+export function didUserChooseCreateEmployee(sessionId: string, withinMs = 5 * 60_000): boolean {
+    const rec = lastUserQuestionAnswer(sessionId, withinMs)
+    if (rec === null) return false
+    // 2026-12-04：模型问询常把「创建前端员工」写在**选项 label / custom**里，
+    // 题干却只写「怎么安排执行人？」——只看题干会漏判，真人点了创建却没建出人。
+    const aboutAssignee = rec.view.questions.some((q) =>
+        /员工|岗位|人力|负责人|assignee|工程师/i.test(
+            `${q.question ?? ''} ${q.header ?? ''} ${(q.options ?? []).map((o) => o.label).join(' ')} ${(q.options ?? []).map((o) => o.description ?? '').join(' ')}`,
+        ))
+    if (!aboutAssignee) return false
+    return rec.answer.answers.some((a) =>
+        a.selected.some((label) => /(新建|创建|招募|补充|补录).{0,12}(员工|岗位|同事|工程师)/.test(label))
+        || /(创建|新建|补录).{0,8}(员工|岗位)/.test(a.custom ?? ''))
+}
 
 /** 登记 / 注销「这个会话没有聊天窗」，超时窗口自动放宽到 30 分钟。 */
 export function markHeadlessUserQuestionSession(sessionId: string, on = true): void {
@@ -61,7 +107,12 @@ export function askUserQuestion(input: {
     callId?: string
     signal?: AbortSignal
     timeoutMs?: number
+    /** true = 同会话已有挂起问询时直接返回 null（不再挂第二张卡，避免用户答了这张、那张超时）。 */
+    ifIdle?: boolean
 }): Promise<UserQuestionAnswer | null> {
+    if (input.ifIdle === true && hasPendingUserQuestion(input.sessionId)) {
+        return Promise.resolve(null)
+    }
     const questions = [...input.questions]
     const timeoutMs =
         input.timeoutMs ??
@@ -132,6 +183,11 @@ export function respondUserQuestion(
     }
     if (sessionId !== undefined && sessionId !== '' && entry.view.sessionId !== sessionId) {
         return { ok: false, consumed: false, reason: 'session-mismatch', error: '该询问不属于当前会话' }
+    }
+    // 只有真实作答才记：超时 settle 进来的是 skippedUserQuestionAnswer（selected 全空），
+    // 不能被后续工具当成「用户已经拍板」而跳过确认。
+    if (answer !== null && answer.answers.some((a) => a.selected.length > 0)) {
+        lastAnswers.set(entry.view.sessionId, { view: entry.view, answer, at: Date.now() })
     }
     entry.settle(answer ?? skippedUserQuestionAnswer(entry.view.questions))
     return { ok: true, consumed: true }

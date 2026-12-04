@@ -33,16 +33,15 @@ export interface TaskAskDeps {
     chat: Pick<IChatMessageStore, 'send'>
     teams: Pick<ITeamStore, 'get'>
     employees: Pick<IEmployeeStore, 'get'>
-    /** 员工间消息：把问题投给 Lead、把答复投回员工。 */
+    /** 显式的一对一员工留言通道；求助/答复属于任务上下文，禁止再走这里进个人主线。 */
     mailbox: {
         send(fromId: string, toId: string, message: string): Promise<{ delivered: boolean }>
     }
     /**
-     * 真人 → 员工任务会话直投。
+     * 任务会话直投（2026-12-04 隔离口径）：求助投 Lead、答复投负责人、真人答复、超时兜底
+     * 统一走这里。任务会话与员工个人私聊完全隔离，不共享上下文/工作空间/历史。
      *
-     * 真人不是员工，走 `mailbox.send` 会被 `requireActiveEmployee` 拒掉（发件人查不到），
-     * 所以真人侧答复必须走会话直投（与验收打回同一条路）。
-     * 未注入 → 真人答复只播报不发消息（工具/UI 会明确说「未送达」，不伪装成功）。
+     * 未注入 → 不降级投私聊：求助降级等真人，答复只在群里播报并如实说「未送达」。
      */
     sendToTaskChat?: (employeeId: string, taskId: string, text: string) => Promise<unknown>
 }
@@ -145,9 +144,12 @@ export async function askForHelp(
     try {
         const lead = await deps.employees.get(leadId)
         leadName = lead?.name ?? null
-        const r = await deps.mailbox.send(
-            asker.id,
+        if (deps.sendToTaskChat === undefined) {
+            throw new Error('sendToTaskChat 未装配：求助不得投进员工私聊')
+        }
+        await deps.sendToTaskChat(
             leadId,
+            asked.id,
             `[求助·等你答复] 任务「${asked.title}」（taskId ${asked.id}）我卡住了：\n${question}\n\n` +
                 '请用 task_answer 回答（任务已挂起，SLA 暂停；你也可以用 task_update 直接改任务要求）。',
         )
@@ -157,7 +159,7 @@ export async function askForHelp(
             { kind: 'employee', id: asker.id, name: asker.name },
             `@${leadName ?? 'Lead'} ${asker.name} 在任务「${asked.title}」上卡住了：${question}\n（任务已挂起等答复，SLA 暂停计时）`,
         )
-        return { askedTo: 'lead', leadName, delivered: r.delivered }
+        return { askedTo: 'lead', leadName, delivered: true }
     } catch (err) {
         // 投不出去（Lead 刚被停用 / 会话服务没就绪）→ 降级给真人。
         // 不降级的话任务会静默停在 waiting：角标不亮、群聊没声音，谁也不知道有活卡着。
@@ -201,8 +203,8 @@ function answerBody(task: TeamTask, answer: string, byName: string, revised: boo
  * 是事实，消息晚一点送到不影响这个事实；反过来会造出「员工已经收到指示、任务却还挂着等人」
  * 的错位（SLA 继续暂停，没人催，直到超时兜底把它唤醒）。
  *
- * `by.kind` 决定投递通道：Lead 用员工间消息（mailbox），真人用会话直投（`sendToTaskChat`）——
- * 真人没有员工身份，走 mailbox 会被「发件人不存在」拒掉。
+ * 投递通道统一是 `sendToTaskChat`（任务会话）：无论 Lead 还是真人都**不再走员工间消息**，
+ * 否则任务上下文会落进员工个人私聊，和群聊/任务工作空间串味。
  *
  * **答复即改任务（2026-11-01）**：`revisedDescription` 给了且与当前说明不同 → 先 `update` 再答复。
  * 两处顺序不可换：答复正文要贴新版说明，而「员工已按新要求做、任务板上还写着旧要求」会在验收时
@@ -249,13 +251,15 @@ export async function answerAsk(
     let notified = false
     if (ownerId !== null) {
         try {
-            if (by.kind === 'lead' && by.employeeId !== null) {
-                // delivered=false 也算发出去了：消息已落盘，恢复循环会重投，不算「没通知」。
-                await deps.mailbox.send(by.employeeId, ownerId, body)
-                notified = true
-            } else if (deps.sendToTaskChat !== undefined) {
+            if (deps.sendToTaskChat !== undefined) {
                 await deps.sendToTaskChat(ownerId, restored.id, body)
                 notified = true
+            } else {
+                log().warn('答复不投私聊：sendToTaskChat 未装配（只播报，如实报未送达）', {
+                    where: `${WHERE.file}#answerAsk()`,
+                    taskId: restored.id,
+                    employeeId: ownerId,
+                })
             }
         } catch (err) {
             // 送达失败最佳努力：任务已恢复执行，消息晚到/不到由恢复循环重投，不算没通知。

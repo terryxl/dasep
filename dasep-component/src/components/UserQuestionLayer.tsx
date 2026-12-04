@@ -49,8 +49,8 @@ export default function UserQuestionLayer({ scopes, ...overlay }: UserQuestionLa
         <QuestionOverlay
             {...overlay}
             request={pending}
-            onAnswer={(answer) => submitUserQuestion(pending.id, answer)}
-            onSkip={() => skipUserQuestion(pending.id)}
+            onAnswer={(answer) => submitUserQuestion(pending.id, answer, pending.sessionId)}
+            onSkip={() => skipUserQuestion(pending.id, pending.sessionId)}
         />
     )
 }

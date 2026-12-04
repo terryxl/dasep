@@ -262,12 +262,13 @@ export default function Sidebar({
           /* 员工行：头像 + 名字 / 描述 + 员工「…」弹层 */
           const emp = row.emp
           const showDots = hoverId === `emp:${emp.id}` || menuFor === `emp:${emp.id}`
+          const empDisabled = emp.status !== 'active'
           // 头像：员工自选（avatar 字段）优先；未设置/未命中 → 「市场 · 数字员工」同名模板映射；再未命中走默认蓝人形
           const avatar = avatarById(emp.avatar) ?? employeeAvatar(emp.name)
           return (
             <div
               key={`emp:${emp.id}`}
-              className={rowCls(chatFor === emp.id, showDots)}
+              className={rowCls(chatFor === emp.id, showDots) + (empDisabled ? ` ${styles.empRowDisabled}` : '')}
               role="button"
               tabIndex={0}
               onClick={() => onOpenChat(emp.id)}
@@ -288,6 +289,7 @@ export default function Sidebar({
                 <span className={styles.empName} title={employeeDisplayName(emp)}>
                   {employeeDisplayName(emp)}
                 </span>
+                {empDisabled && <span className={styles.empDisabledTag}>停用</span>}
                 {/* 同上：常驻渲染，避免 hover 时撑高行导致跳动 */}
                 <button
                   type="button"

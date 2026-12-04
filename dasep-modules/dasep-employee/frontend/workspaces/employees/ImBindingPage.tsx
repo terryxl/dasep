@@ -70,9 +70,9 @@ export default function ImBindingPage({ teams, employees, rpc }: {
                 ))}
               </optgroup>
             ) : null}
-            {employees.length > 0 ? (
+            {employees.some((e) => e.status === 'active') ? (
               <optgroup label="员工">
-                {employees.map((e) => (
+                {employees.filter((e) => e.status === 'active').map((e) => (
                   <option key={e.id} value={`employee:${e.id}`}>
                     {employeeDisplayName(e, e.id)}
                   </option>

@@ -36,15 +36,17 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, addDraftAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry, type SplitWorkspaceApi } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteInfo, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
 import { useEmployeeComposerDraft } from '../composerDraft'
+import { encodeTaskRefs } from '../taskRef'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
-import { employeeDisplayName, extractUnavailableOriginal, UNAVAILABLE_RECEIPT_MARK, useLeadProxyEnabled } from '../shared'
+import { employeeDisplayName, extractUnavailableOriginal, isSystemMessage, UNAVAILABLE_RECEIPT_MARK, useLeadProxyEnabled } from '../shared'
+import { classifyIntent } from '@domain/index'
 import { COPY_METADATA_TIP, writeClipboard } from '../lib/messageMetadata'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
@@ -249,11 +251,13 @@ function leadStageText(run: TeamChatRunningWire, messages: readonly TeamChatMess
     return `已接手${scope} · 处理中 ${fmtElapsed(elapsed)}`
 }
 
-/** 乐观唤醒预测的目标（单命中才有意义；多目标会被后端拦截，不预测）。 */
+/** 乐观唤醒预测的目标（点名唯一命中 / 无 @ 默认投管家时才有意义；多目标会被后端拦截，不预测）。 */
 interface OptimisticWake {
     employeeId: string
     /** 预测时刻（毫秒）：回复晚于它 / 超时 / running 登记到位 → 撤掉乐观行。 */
     at: number
+    /** 预测目标是管家（无 @ 主路径）→ 占位行走 leadStageText 的「已接手…」文案，不是「准备中…」。 */
+    isLead?: boolean
 }
 
 /**
@@ -263,14 +267,20 @@ interface OptimisticWake {
  *   ① 显式 `@名字/@昵称`（正文任意位置）；② 句首裸称呼（昵称/名字，只认前面几个字，
  *   句中提及忽略）；③ 引用块的发送者命中成员表。
  *
- * 只在**唯一命中**时返回目标 —— 多目标会被后端多目标拦截（谁都不派），预测了反而说谎；
- * 无命中（大概率投 Lead / Router）返回空数组，占位行等后端 running 登记再出，不瞎猜。
+ * 2026-12-02 补第 ④ 条：前三步全不中时，按后端 `resolveNoMentionDispatch` 同口径预测——
+ * 后端非严格模式只有「纯问候」零唤醒，其余一律投管家（严格模式全部投管家），
+ * 唯一成员则直接判给他。所以无命中且不是纯寒暄时，直接预测管家 / 唯一成员，
+ * 让「已接手」占位行在发送瞬间就画出来，不再等后端 5 秒 running 登记（用户实报）。
+ * 纯寒暄不预测：后端这条路径零唤醒，画了占位就是 45 秒假「处理中」。
+ *
+ * 多目标一律返回 null —— 后端会拦截（谁都不派），预测了反而说谎。
  * 注意 `body` 必须是**剥掉引用块后的正文**（与后端 mentionBody 同口径，摘录里的名字不参与）。
  */
 function predictWakeTarget(
     body: string,
     quotes: readonly QuoteRef[],
     members: readonly { id: string; name: string; nickname?: string | null; avatar?: string | null }[],
+    leadId: string | null,
 ): OptimisticWake | null {
     if (members.length === 0) return null
     /** 别名（名字 + 昵称）→ 成员 id；最长名优先（与后端 parseMentions 同口径）。 */
@@ -316,8 +326,20 @@ function predictWakeTarget(
             if (hit !== undefined) hits.add(hit.id)
         }
     }
-    // 多目标 = 后端会拦截（谁都不派），不做预测；空 = 交给后端登记
-    if (hits.size !== 1) return null
+    // 多目标 = 后端会拦截（谁都不派），不做预测
+    if (hits.size > 1) return null
+    // ④ 前三步全不中：按后端无 @ 主路径预测（纯寒暄零唤醒，绝不画占位）
+    if (hits.size === 0) {
+        // 引用块带历史上下文 + 一句「继续/重试」≠ 纯寒暄：后端 classifyIntent 看整段文本，
+        // 前端剥了引用只剩空指令，所以用 quotes 非空兜底，与后端 casual:false 对齐。
+        const pureGreeting = quotes.length === 0 && classifyIntent(body).intent === 'greeting'
+        if (pureGreeting) return null
+        if (members.length === 1) return { employeeId: members[0]!.id, at: Date.now() }
+        if (leadId !== null && members.some((m) => m.id === leadId)) {
+            return { employeeId: leadId, at: Date.now(), isLead: true }
+        }
+        return null
+    }
     return { employeeId: [...hits][0]!, at: Date.now() }
 }
 
@@ -340,6 +362,11 @@ export interface TeamChatProps {
         outside?: boolean
     }>
     /**
+     * 本群管家 employeeId（2026-12-02）：无 @ 的主路径消息后端固定投管家，
+     * 传了它才能在发送瞬间画出「已接手」占位行，不等后端 5 秒 running 登记。
+     */
+    leadId?: string | null
+    /**
      * 外部注入引用（2026-10-31）：聊天窗口头部「任务列表 → 引用回复」把任务压成引用条。
      * token 变一次注入一次；key 去重（同任务重复点不叠加）。
      */
@@ -360,6 +387,17 @@ export interface TeamChatProps {
      * 未注入 = 不渲染这颗按钮（组件可被其他宿主复用，不留点了没反应的入口）。
      */
     onOpenEmployeeSettings?: (employeeId: string) => void
+    /**
+     * 成员/团队发生变化（2026-12-02）：新建员工被即时派活、拉人入群后，后端 members 已更新
+     * 但本页 members 快照还是旧的。running 里出现查不到的 employeeId 时回调一次，
+     * 父级 reload 左栏名单 / 群人数 / @ 弹层。未注入 = 不自动刷新。
+     */
+    onMembersChanged?: () => void
+    /**
+     * 分屏 API 向上暴露（2026-12-02）：父级头部「工作目录 / 产物」按钮据此在右侧分屏打开目录。
+     * 未注入 = 父级不主动开分屏（组件自用的文件 / 网址打开不受影响）。
+     */
+    onSplitApi?: (api: SplitWorkspaceApi) => void
 }
 
 function timeLabel(at: number): string {
@@ -382,20 +420,53 @@ function SenderAvatar({ avatarId, name }: { avatarId: string | null; name: strin
     )
 }
 
+/** 系统通知头像：中性灰底 + 信息 glyph，不按名字哈希成员工配色，避免被看成一个数字员工。 */
+function SystemAvatar(): ReactNode {
+    return (
+        <span
+            className={`${shared.chatAvatar} ${shared.empAvatarSolid}`}
+            style={{ background: 'linear-gradient(135deg,#94a3b8,#64748b)' }}
+            aria-hidden="true"
+        >
+            {ICONS['info']}
+        </span>
+    )
+}
+
 /**
  * 推理过程折叠条组件已移除（2026-11-04）：对话时间线不再渲染 `<reasoning>` 消息
  * （客户不该看到思考过程），这些消息只在「推理链路」tab 里聚合展示。
  */
 
 export function TeamChat(props: TeamChatProps) {
-    const { teamId, sender, transport, title, members, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings } = props
+    const { teamId, sender, transport, title, members, leadId, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings, onMembersChanged, onSplitApi } = props
     const chat = useTeamChat(teamId, sender, transport)
+
+    /**
+     * 新建员工被即时派活 → running 里出现 members 查不到的 employeeId → 回调父级 reload。
+     * 这是 chooser 建人闭环的必要补充：send() 的 onMembersChanged 在 RPC 返回时就跑了，
+     * 但 chooser 是 send 之后异步建人+派活的，那一下刷新早了一步，左栏人数/@弹层停在旧快照。
+     * 用 Set 去重：同一个新 id 只触发一次，避免每次轮询都 reload。
+     */
+    const onMembersChangedRef = useRef(onMembersChanged)
+    onMembersChangedRef.current = onMembersChanged
+    const refreshedMembersRef = useRef<Set<string>>(new Set())
+    useEffect(() => {
+      if (onMembersChangedRef.current === undefined) return
+      const known = new Set((members ?? []).map((m) => m.id))
+      const unknown = chat.running.filter((r) => !known.has(r.employeeId) && !refreshedMembersRef.current.has(r.employeeId))
+      if (unknown.length === 0) return
+      for (const r of unknown) refreshedMembersRef.current.add(r.employeeId)
+      onMembersChangedRef.current?.()
+    }, [chat.running, members])
     /**
      * 右侧分屏（与主程序 Chat 页 / 员工单聊共用同一个公共 hook）：
      * 展开态、多 tab、宽度、全屏、刷新、复制、window 上的 `__dasepOpenInSplit`
      * 与 `__dasepOpenFileInSplit` 钩子注册全在里面；本页只渲染 `<SplitLayout>` 与开关按钮。
      */
     const split = useSplitWorkspace()
+    // 向上暴露分屏 API：父级头部按钮据此在右侧分屏打开工作目录（openTab 为稳定回调）。
+    useEffect(() => { onSplitApi?.(split) }, []) // eslint-disable-line react-hooks/exhaustive-deps
     // 模型任务中途询问确认：群聊没有稳定的 DSH sessionId，用 teamId + 运行中员工的
     // sessionId 一起做归属匹配；'global' 兜底显示无归属问询（本地 requestAsk 也走这里）。
     // 接入逻辑（轮询 / 挑选 / 提交 / 跳过）由共用 UserQuestionLayer 负责，本页只给 scopes。
@@ -456,6 +527,7 @@ export function TeamChat(props: TeamChatProps) {
         const t = window.setInterval(() => { void reloadPendingDispatch() }, 20_000)
         return () => window.clearInterval(t)
     }, [transport, reloadPendingDispatch])
+
     const reviewDispatch = useCallback(
         async (task: TeamTaskWire, decision: 'approve' | 'reject', note?: string): Promise<void> => {
             if (transport.dispatchReview === undefined) return
@@ -503,6 +575,12 @@ export function TeamChat(props: TeamChatProps) {
     )
     const messagesRef = useRef(chat.messages)
     messagesRef.current = chat.messages
+    /** 可勾选/可删除的消息：推理过程、compacted 静默状态消息不进选择范围（隐形消息不该被顺手删）。 */
+    const selectableIds = useCallback((): string[] => {
+        return messagesRef.current
+            .filter((m) => !REASONING_RE.test(m.content) && parseAgentStatus(m.content)?.kind !== 'compacted')
+            .map((m) => m.id)
+    }, [])
     /** 进入多选：预选该消息所在整轮（点删除 ≠ 直接删）。
      *  推理过程消息不在预选范围（2026-11-04：它们已不在对话时间线渲染，隐形消息不该被顺手删掉）；
      *  Agent 终态标记现在是可见回复卡片（2026-11-26），和普通消息一样可勾选/可删除 ——
@@ -510,13 +588,9 @@ export function TeamChat(props: TeamChatProps) {
     const enterSelect = useCallback((id: string) => {
         setSelMode(true)
         const turn = collectTurnIds(messagesRef.current, id)
-        const visible = new Set(
-            messagesRef.current
-                .filter((m) => !REASONING_RE.test(m.content) && parseAgentStatus(m.content)?.kind !== 'compacted')
-                .map((m) => m.id),
-        )
+        const visible = new Set(selectableIds())
         setSelIds(new Set(turn.filter((i) => visible.has(i) || i === id)))
-    }, [])
+    }, [selectableIds])
     /** 多选模式下切换单条选中。 */
     const toggleSel = useCallback((id: string) => {
         setSelIds((prev) => {
@@ -526,6 +600,15 @@ export function TeamChat(props: TeamChatProps) {
             return next
         })
     }, [])
+    /** 全选 / 取消全选：只覆盖当前可见可勾选的消息。 */
+    const allSelected = selectableIds().length > 0 && selectableIds().every((id) => selIds.has(id))
+    const toggleAll = useCallback(() => {
+        const ids = selectableIds()
+        setSelIds((prev) => {
+            const all = ids.length > 0 && ids.every((id) => prev.has(id))
+            return all ? new Set<string>() : new Set(ids)
+        })
+    }, [selectableIds])
     /** 退出多选（清空选中 + 关确认窗）。 */
     const exitSelect = useCallback(() => {
         setSelMode(false)
@@ -854,6 +937,11 @@ export function TeamChat(props: TeamChatProps) {
      */
     const quoteCardOf = (q: QuoteInfo, key: string) => {
         const label = q.sourceLabel ?? (q.role === 'ai' ? '成员' : '我')
+        // 任务引用（# 历史任务）：data 里带 taskId；点击直达任务详情页，而不是跳消息。
+        const refData = q.data as { kind?: string; taskId?: string; title?: string } | null
+        const taskRef = refData !== null && refData.kind === 'task-ref' && typeof refData.taskId === 'string'
+            ? refData
+            : null
         // 多选模式下行点击 = 切换选中，别让卡片跳转和它抢同一个点击
         const canJump = !selMode && q.messageId !== null && q.messageId !== ''
         const inner = (
@@ -866,6 +954,20 @@ export function TeamChat(props: TeamChatProps) {
                 {q.truncated && <span className={styles.tmQuoteMore}>原消息较长，此处仅保留首尾摘要</span>}
             </>
         )
+        if (taskRef !== null && onOpenTask !== undefined) {
+            return (
+                <button
+                    key={key}
+                    type="button"
+                    className={styles.tmQuote}
+                    data-tip="查看任务详情"
+                    aria-label="查看任务详情"
+                    onClick={() => onOpenTask(taskRef.taskId!, taskRef.title ?? '')}
+                >
+                    {inner}
+                </button>
+            )
+        }
         if (!canJump) {
             return (
                 <div key={key} className={`${styles.tmQuote} ${styles.tmQuoteStatic}`}>
@@ -1065,25 +1167,47 @@ export function TeamChat(props: TeamChatProps) {
         if (text === '' && att.length === 0) return
         const attBlock = attachmentLines(att)
         const raw = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
-        const body = encodeQuotes(quotes, raw)
+        const body = encodeQuotes(quotes, encodeTaskRefs(raw))
         // 发送前先预测（正文剥引用块，与后端 mentionBody 同口径）；命中即画占位，零等待。
-        const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [])
+        // 历史任务引用只作上下文，不再凭引用 owner 画「准备中」——否则多 owner / 不同 owner
+        // 时前端和后端路由会各说各话。
+        const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [], leadId ?? null)
         if (wake !== null) setOptimisticRuns((cur) => [...cur.filter((o) => o.employeeId !== wake.employeeId), wake])
         // 2026-11-25：点发送就立刻清空输入框 + 时间线出真人消息（useTeamChat 乐观行），
         // 不等后端路由/投喂跑完；失败才把正文还回输入框，避免「以为没发出去又发一遍」。
+        // 2026-12-02：引用条 / 附件横条与正文**同一时刻**清（对齐主程序 Chat 页 onSend 里
+        // `setQuotes([])` 的口径）。原来挂在 send().then(ok) 里，后端路由/落板/投喂秒级延迟
+        // 甚至挂起时，消息已在时间线、输入盒上沿的引用条与附件 chip 却还挂着（用户实报）。
         const draftBefore = composed ?? chat.draft
+        const quotesBefore = quotes
         chat.setDraft('')
+        setQuotes([])
+        attachments.clear()
         void chat.send(body).then((ok) => {
             if (ok) {
-                setQuotes([])
-                attachments.clear()
                 // 投喂登记即时可见：send 返回时后端已完成落板/投喂（runningTurns 已登记），
                 // 立刻刷新 running 让真实占位行接管乐观行（不等 3s 心跳）。
                 chat.refreshRunning()
             } else {
-                // 发送失败：后端根本没派活，正文还给输入框，乐观行/唤醒占位行都撤，
-                // 否则对着空气「准备中」。
+                // 发送失败：后端根本没派活，正文 / 引用 / 附件都还给输入框，乐观行/唤醒占位行都撤，
+                // 否则对着空气「准备中」。附件条目写回同桶：clear 已 revoke 预览 blob，
+                // 故不带 previewUrl（chip 仍显示文件名；群聊附件本就只转文本行、不上传，无 File 依赖）。
                 chat.setDraft(draftBefore)
+                setQuotes(quotesBefore)
+                if (att.length > 0) {
+                    addDraftAttachments(
+                        `team:${teamId}`,
+                        att.map((it) => ({
+                            id: it.id,
+                            name: it.name,
+                            size: it.size,
+                            mediaType: it.mediaType,
+                            status: it.status,
+                            ...(it.hostPath !== undefined ? { hostPath: it.hostPath } : {}),
+                            ...(it.error !== undefined ? { error: it.error } : {}),
+                        })),
+                    )
+                }
                 if (wake !== null) setOptimisticRuns((cur) => cur.filter((o) => o.employeeId !== wake.employeeId))
             }
         })
@@ -1099,7 +1223,7 @@ export function TeamChat(props: TeamChatProps) {
         const now = Date.now()
         const extra = optimisticRuns
             .filter((o) => !realIds.has(o.employeeId) && now - o.at < 45_000)
-            .map((o): TeamChatRunningWire => ({ teamId, employeeId: o.employeeId, sessionId: '', startedAt: o.at, isLead: false, queued: 0 }))
+            .map((o): TeamChatRunningWire => ({ teamId, employeeId: o.employeeId, sessionId: '', startedAt: o.at, isLead: o.isLead === true, queued: 0 }))
         return extra.length === 0 ? pendingRuns : [...pendingRuns, ...extra]
     }, [pendingRuns, optimisticRuns, teamId])
 
@@ -1613,6 +1737,8 @@ export function TeamChat(props: TeamChatProps) {
                        数字员工 = @ 悬浮 + 复制/引用/元数据/设置/删除按钮 + 描述副标题；
                        真人/助理 = 同布局但只有复制/引用/删除（无 @/元数据/设置/描述）。 */
                     const isEmp = m.senderKind === 'employee'
+                    // 系统侧发言（闭环通知 / 助理回执 / 看板调度…）挂系统零 UUID，不是在册员工 → 中性通知样式。
+                    const isSys = !isEmp && isSystemMessage(m.senderKind, m.senderId)
                     const storedName = m.senderName !== '' ? m.senderName : '成员'
                     // 员工消息显示名实时解析：员工改名后历史消息也显示当前名字（快照名仅回落）。
                     const name = isEmp ? (nameById.get(m.senderId) ?? storedName) : storedName
@@ -1648,7 +1774,7 @@ export function TeamChat(props: TeamChatProps) {
                                     <SenderAvatar avatarId={avId} name={name} />
                                 </span>
                             ) : (
-                                <span className={msg.aiAvatar}><SenderAvatar avatarId={avId} name={name} /></span>
+                                <span className={msg.aiAvatar}>{isSys ? <SystemAvatar /> : <SenderAvatar avatarId={avId} name={name} />}</span>
                             )}
                             <div className={msg.aiMain}>
                                 <div className={msg.aiHead}>
@@ -1663,6 +1789,13 @@ export function TeamChat(props: TeamChatProps) {
                                             onClick={() => { if (!selMode) mention(name) }}
                                         >
                                             {nick !== null ? nick.trim() : name}
+                                        </span>
+                                    ) : isSys ? (
+                                        <span className={styles.tmPlainName}>
+                                            系统通知
+                                            {name !== '' && name !== '系统通知' && (
+                                                <span className={styles.tmSysSub}>（{name}）</span>
+                                            )}
                                         </span>
                                     ) : (
                                         <span className={styles.tmPlainName}>{name}</span>
@@ -1828,7 +1961,11 @@ export function TeamChat(props: TeamChatProps) {
                     员工回复落地后先保留（收尾）等内容渲染完 + 贴底再消失。 */}
                 {(pendingShown ? waitRows : drainRows).map((r) => {
                     const mem = (members ?? []).find((m) => m.id === r.employeeId)
-                    const name = mem?.name ?? '成员'
+                    // 2026-12-02：新建员工被即时派活时 members 快照未刷新，查不到会显示「成员」。
+                    // running wire 带后端查到的权威名，优先用它；乐观行（无 employeeName）仍走成员表。
+                    const name = r.employeeName?.trim() !== '' && r.employeeName !== undefined
+                        ? r.employeeName
+                        : (mem?.name ?? '成员')
                     const nick = mem?.nickname ?? null
                     const avId = mem?.avatar ?? null
                     return (
@@ -1918,7 +2055,18 @@ export function TeamChat(props: TeamChatProps) {
                     右红色胶囊「删除」、最右 ✕ 关闭。挂在输入盒上方（不遮挡输入）。 */}
                 {selMode && (
                     <div className={msg.selBarStatic}>
-                        <span className={msg.selCount}>已选 <b>{selIds.size}</b> 条</span>
+                        <div className={msg.selAll}>
+                        <button
+                            type="button"
+                            className={msg.selAllBox}
+                            aria-label={allSelected ? '取消全选' : '全选'}
+                            onClick={toggleAll}
+                        >
+                            <SelBox on={allSelected} />
+                        </button>
+                        <span className={msg.selAllLabel} onClick={toggleAll}>全选</span>
+                    </div>
+                    <span className={msg.selCount}>已选 <b>{selIds.size}</b> 条</span>
                         <div className={msg.selActions}>
                             <button
                                 type="button"
@@ -1944,6 +2092,14 @@ export function TeamChat(props: TeamChatProps) {
                 **多选删除时整块收起**（2026-11-02）：输入区让位给「已选 N 条 / 取消 / 删除」操作条，
                 与主程序对话窗口、员工单聊一致。 */}
             {!selMode && (
+            <>
+            {/* 2026-12-02：问询卡不再 absolute 悬浮盖住消息区，改成文档流卡片插在消息流与
+                输入盒之间 —— 卡片多高，上面的聊天内容就被撑上去多少（真人不丢上下文）。 */}
+            <UserQuestionLayer
+                placement="inline"
+                className={styles.askFlow}
+                scopes={[teamId, ...chat.running.map((r) => r.sessionId), 'global']}
+            />
             <ChatComposer
                 value={chat.draft}
                 onChange={chat.setDraft}
@@ -1970,16 +2126,15 @@ export function TeamChat(props: TeamChatProps) {
                 quote={quoteItems}
                 // 输入 @ 弹数字员工层（本群聊成员），选中即写入 `@名字 `
                 mentionItems={mentionItems}
+                loadTaskRefs={transport.taskRefs === undefined ? undefined : (query) => transport.taskRefs!(teamId, query)}
                 overlay={
-                    <>
-                        <UserQuestionLayer scopes={[teamId, ...chat.running.map((r) => r.sessionId), 'global']} />
-                        <ApprovalAskLayer
-                            scopes={chat.running.map((r) => r.sessionId)}
-                            proxyEnabled={leadProxyEnabled}
-                        />
-                    </>
+                    <ApprovalAskLayer
+                        scopes={chat.running.map((r) => r.sessionId)}
+                        proxyEnabled={leadProxyEnabled}
+                    />
                 }
             />
+            </>
             )}
             </div>
             {/* 确认删除弹窗（2026-11-01，对齐主程序 ConfirmDialog）：fixed 蒙层不受容器 overflow 裁剪 */}

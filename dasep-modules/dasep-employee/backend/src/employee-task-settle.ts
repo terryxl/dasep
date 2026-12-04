@@ -16,7 +16,7 @@ import { getDefaultLogger, logCatch } from '@dasep-ai/common'
 import { SYSTEM_USER_ID } from './employee-identity.ts'
 // 汇总容器收口（2026-11-26）：子任务全部终态时，父容器自动完成。
 import { isContainerTask } from './domain/task-container.ts'
-import { hasChatBody, stripReasoningBlocks } from './chat-reasoning.ts'
+import { stripReasoningBlocks } from './chat-reasoning.ts'
 
 /** 日志器（惰性取，避免顶层缓存 console 兜底导致不落盘）。 */
 const log = () => getDefaultLogger('dasep-employee.task')
@@ -55,11 +55,7 @@ export interface TaskSettleDeps {
             kind?: 'task' | 'collect' | 'approval'
         }): Promise<unknown>
     }
-    /**
-     * 2026-12-01：交付小结里出现【待确认】时，把「只写在文本里」的占位升级为结构化补问。
-     * 可选装配：工单运行时没起来时不影响交付播报。
-     */
-    docConfirm?: (input: { taskId: string; teamId: string; question: string }) => void | Promise<void>
+    // 2026-12-03：交付小结里的「待确认」不再触发结构化补问（见 announceSubmitted）。
 }
 
 /** 播报失败一律吞掉：任务板状态已经落库了，聊天室少一条消息不该让它看起来没完成。 */
@@ -138,25 +134,8 @@ export async function announceSubmitted(
     // L9（2026-11-09）：带上 task id。一句「已交付任务「X」」在有多条同名任务/一串子任务时
     // 没人分得清是哪条 —— 管家与真人都要能凭这句话直接回任务板定位。
     await say(deps, task, employee, `${mention}${employee.name} 已交付任务「${task.title}」${tail}（待验收｜任务 ${task.id}）`)
-    // 2026-12-01：交付里写「含 N 处【待确认】」却没有人能点、没有记录可查，闭环就断了。
-    // 这里落成结构化补问（同一任务幂等），答复只补信息、不建工单。
-    if (deps.docConfirm !== undefined && hasChatBody(clean) && /【待确认】|待确认|未确认/.test(clean)) {
-        try {
-            const count = (clean.match(/【待确认】|待确认|未确认/g) ?? []).length
-            const question = [
-                `任务「${task.title}」（${task.id}）的交付小结里还有 ${count} 处【待确认】／未确认信息：`,
-                clean.length > 600 ? `${clean.slice(0, 600)}…` : clean,
-                '',
-                '请直接回复补充结果；回复「跳过」表示暂不补充。答复只记录信息，不会重新派活。',
-            ].join('\n')
-            await deps.docConfirm({ taskId: task.id, teamId: task.teamId, question })
-        } catch (err) {
-            log().warn('交付材料待确认转结构化问询失败（不影响交付）', {
-                where: `${WHERE.file}#announceSubmitted()`,
-                fields: { taskId: task.id, error: String(err) },
-            })
-        }
-    }
+    // 2026-12-03：这里原本会把小结里的「待确认」转成 ticket-ask，并以「待确认」伪身份发进群聊。
+    // 用户口径：交付只播报一次，不再额外提醒/补问；确认继续走任务板与其它既有通道。
     log().info('员工交付已播报（任务转入待验收）', {
         where: `${WHERE.file}#announceSubmitted()`,
         fields: { taskId: task.id, teamId: task.teamId, employeeId: employee.id, hasSummary: summary.trim() !== '' },

@@ -5,12 +5,16 @@
  */
 
 /**
- * 分屏要展示的目标：外链网页 或 本地文件。
+ * 分屏要展示的目标：外链网页 / 本地文件 / 本地目录。
  *
  * - `url`：模型回复里的网址（`http(s)://…`）。
  * - `file`：模型回复里的本地文件（`E:\…\a.md`、`src/main.ts`），`line` 来自 `#L24` 这类链接。
+ * - `folder`：本地目录（头部「产物/工作目录」入口打开，分屏内浏览该目录下的文件 / 子目录）。
  */
-export type SplitTarget = { kind: 'url'; url: string } | { kind: 'file'; path: string; line?: number }
+export type SplitTarget =
+    | { kind: 'url'; url: string }
+    | { kind: 'file'; path: string; line?: number }
+    | { kind: 'folder'; path: string }
 
 /** 一个分屏 tab：`id` 稳定（React key / 激活判定），`target` 决定渲染内容。 */
 export interface SplitTab {
@@ -39,14 +43,15 @@ export function baseNameOf(path: string): string {
   return path.split(/[\\/]/).pop() ?? path
 }
 
-/** tab 去重键：网址按完整 url，文件按路径（大小写不敏感，Windows 风格）。 */
+/** tab 去重键：网址按完整 url，文件 / 目录按路径（大小写不敏感，Windows 风格）。 */
 export function splitTabKeyOf(t: SplitTarget): string {
-  return t.kind === 'url' ? `url:${t.url}` : `file:${t.path.toLowerCase()}`
+  if (t.kind === 'url') return `url:${t.url}`
+  return `${t.kind}:${t.path.toLowerCase()}`
 }
 
-/** tab 上显示的名字：文件 = 文件名；网址 = 域名（解析失败退回原串）。 */
+/** tab 上显示的名字：文件 / 目录 = 文件名；网址 = 域名（解析失败退回原串）。 */
 export function splitTabLabel(t: SplitTarget): string {
-  if (t.kind === 'file') return baseNameOf(t.path)
+  if (t.kind !== 'url') return baseNameOf(t.path)
   try {
     return new URL(t.url).host
   } catch {
@@ -56,5 +61,5 @@ export function splitTabLabel(t: SplitTarget): string {
 
 /** tab 悬浮提示：完整路径 / 完整地址。 */
 export function splitTabTitle(t: SplitTarget): string {
-  return t.kind === 'file' ? t.path : t.url
+  return t.kind === 'url' ? t.url : t.path
 }

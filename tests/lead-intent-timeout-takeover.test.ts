@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  findSettledTaskId,
+  isLeadAssignedOwner,
+  createLeadIntentAssigneeChooser,
+  type LeadIntentAssigneeChooserDeps,
+} from '../dasep-modules/dasep-employee/backend/dist/lead-intent-assignee-chooser.js'
+import { buildEmployeeIdentitySection } from '../dasep-modules/dasep-employee/backend/dist/domain/employee-prompt.js'
+
+// ── 问题 1：超时巡检前复查「本轮是否已产出任务」 ──────────────────────────
+test('超时巡检：意图创建后窗口内的任务 → 判定已产出，取最新一条 id', () => {
+  const tasks = [
+    { id: 'old', createdAt: 1000 },
+    { id: 't1', createdAt: 2000 },
+    { id: 't2', createdAt: 3500 },
+  ]
+  assert.equal(findSettledTaskId(tasks, 1500), 't2')
+})
+
+test('超时巡检：只有意图创建之前的任务 → 不算已判定', () => {
+  assert.equal(findSettledTaskId([{ id: 'old', createdAt: 900 }], 1500), null)
+})
+
+test('超时巡检：超出 30 分钟窗口的任务不算（别把后续轮次的任务误算成本轮）', () => {
+  const late = 1500 + 31 * 60 * 1000
+  assert.equal(findSettledTaskId([{ id: 'late', createdAt: late }], 1500), null)
+})
+
+test('超时巡检：空列表 / 非法时间戳 → null', () => {
+  assert.equal(findSettledTaskId([], 1500), null)
+  assert.equal(findSettledTaskId([{ id: 'nan', createdAt: Number.NaN }], 1500), null)
+})
+
+// ── 问题 3：Lead 绝不能作为任务 owner ────────────────────────────────────
+test('isLeadAssignedOwner：完全相等才拦，空值/不等放行', () => {
+  assert.equal(isLeadAssignedOwner('lead-1', 'lead-1'), true)
+  assert.equal(isLeadAssignedOwner('lead-1', 'worker-1'), false)
+  assert.equal(isLeadAssignedOwner(null, 'lead-1'), false)
+  assert.equal(isLeadAssignedOwner(undefined, 'lead-1'), false)
+  assert.equal(isLeadAssignedOwner('', ''), false)
+  assert.equal(isLeadAssignedOwner('lead-1', null), false)
+})
+
+// ── chooser 集成：超时 / 未答绝不把任务派回管家自己 ───────────────────────
+type Candidate = { id: string; name: string; role: string; readonly: boolean }
+
+function harness(opts: {
+  answer?: unknown
+  candidates?: Candidate[]
+  leadEmployeeId?: string
+} = {}) {
+  const calls = { createTask: 0, claim: 0, dispatch: 0, settled: 0, messages: [] as string[] }
+  const candidates: Candidate[] = opts.candidates ?? [
+    { id: 'worker-1', name: '前端开发工程师', role: '前端开发', readonly: false },
+  ]
+  const deps: LeadIntentAssigneeChooserDeps = {
+    listCandidates: async () => candidates,
+    teamName: async () => '云栖软件交付团队',
+    teamLeadId: async () => 'lead-1',
+    sendMessage: async (_teamId, content) => {
+      calls.messages.push(content)
+      return {}
+    },
+    createTask: async (input) => {
+      calls.createTask += 1
+      return { id: 'task-new', title: input.title, revision: 1, status: 'pending', ownerId: input.ownerId }
+    },
+    claimTask: async () => {
+      calls.claim += 1
+    },
+    dispatchTask: async () => {
+      calls.dispatch += 1
+    },
+    ask: async () => (opts.answer === undefined ? null : opts.answer) as never,
+    settleIntent: async () => {
+      calls.settled += 1
+      return true
+    },
+    log: () => undefined,
+  }
+  const chooser = createLeadIntentAssigneeChooser(deps)
+  const event = {
+    teamId: 'team-1',
+    leadEmployeeId: opts.leadEmployeeId ?? 'lead-1',
+    goal: '根据工作空间下的文档，开发H5 网页',
+    intentId: 'intent-1',
+    senderName: '真人',
+    trigger: 'timeout' as const,
+  }
+  return { chooser, event, calls }
+}
+
+test('问询超时/未作答 → 不建任务、不派活，只播报「未创建任何任务」', async () => {
+  const h = harness({ answer: null })
+  await h.chooser(h.event)
+  assert.equal(h.calls.createTask, 0, '绝不能再 handOff 给管家建单')
+  assert.equal(h.calls.claim, 0)
+  assert.equal(h.calls.dispatch, 0)
+  assert.ok(h.calls.messages.some((m) => m.includes('未创建任何任务')))
+})
+
+test('即使候选里混进 Lead 本人，选中也拒绝落单（handOff 入口硬拦）', async () => {
+  const h = harness({
+    candidates: [{ id: 'lead-1', name: '管家', role: '团队管家', readonly: false }],
+    answer: { answers: [{ id: 'lead-intent-assignee', selected: ['管家（团队管家）'] }] },
+  })
+  await h.chooser(h.event)
+  assert.equal(h.calls.createTask, 0)
+  assert.equal(h.calls.claim, 0)
+  assert.ok(h.calls.messages.some((m) => m.includes('不能指派给团队管家')))
+})
+
+test('真人选正常成员 → 仍照常建单派活（不回归）', async () => {
+  const h = harness({
+    answer: { answers: [{ id: 'lead-intent-assignee', selected: ['前端开发工程师（前端开发）'] }] },
+  })
+  await h.chooser(h.event)
+  assert.equal(h.calls.createTask, 1)
+  assert.equal(h.calls.claim, 1)
+  assert.equal(h.calls.dispatch, 1)
+  assert.equal(h.calls.settled, 1)
+  assert.ok(h.calls.messages.some((m) => m.includes('已按你的选择创建任务')))
+})
+
+// ── 运行时提示词：Lead 身份段不再鼓励「替真人干活」 ──────────────────────
+test('Lead 身份段：不自己读文档/写代码，且不含旧「替真人干活」措辞', () => {
+  const lead = buildEmployeeIdentitySection(
+    { id: 'lead-1', name: '管家', kind: 'lead', nickname: '', role: '团队管家', persona: '' } as never,
+    {},
+  )
+  assert.match(lead.text, /不自己读文档/)
+  assert.match(lead.text, /不写代码/)
+  assert.doesNotMatch(lead.text, /替真人干活/)
+
+  const worker = buildEmployeeIdentitySection(
+    { id: 'w-1', name: '前端开发工程师', kind: 'worker', nickname: '', role: '前端开发', persona: '' } as never,
+    {},
+  )
+  assert.match(worker.text, /替真人干活/)
+})

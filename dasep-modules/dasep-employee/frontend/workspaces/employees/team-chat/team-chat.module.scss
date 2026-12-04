@@ -130,6 +130,14 @@
   white-space: nowrap;
 }
 
+/* 系统通知主名后带的功能子标签（如闭环 / 助理 / 看板调度），弱化避免被读成员工角色。 */
+.tmSysSub {
+  margin-left: 4px;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 /* 左侧正文：无边框无背景，正常显示文本（与单聊去气泡后的观感一致；纯文本保留换行）。
    字号/行高对齐「新建任务」对话窗口（17px / 1.65）。 */
 .tmText {
@@ -784,4 +792,12 @@
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--text-2, #c7cdd8);
+}
+
+/* 2026-12-02：问询卡走 inline 文档流（不 absolute 盖消息区）——宽度与输入盒对齐，
+   高度把上面的消息流撑上去。双类选择器提高特异性，压过公共 .inline 的 1180px 限宽。 */
+.askFlow.askFlow {
+  width: 100%;
+  margin: 8px 0;
+  max-height: min(48vh, 460px);
 }

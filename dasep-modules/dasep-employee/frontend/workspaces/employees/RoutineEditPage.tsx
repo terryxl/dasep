@@ -133,7 +133,7 @@ export default function RoutineEditPage({ rpc, employees, edit, presetEmployeeId
               onChange={(e) => setDraft({ ...draft, employeeId: e.target.value })}
             >
               {draft.employeeId === '' && <option value="">选择数字员工…</option>}
-              {employees.map((e) => (
+              {employees.filter((e) => e.status === 'active').map((e) => (
                 <option key={e.id} value={e.id}>{empLabel(e)}</option>
               ))}
             </select>

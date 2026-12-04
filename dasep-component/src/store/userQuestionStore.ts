@@ -59,6 +59,10 @@ interface LocalEntry {
 /** 快拍：有挂起问询（模型在等人）或本页回合在跑时用；其余情况轮询完全停止（见文件头）。
  * 2026-11-14 用户口径：800ms 太密，放宽到 2s —— 问询卡最坏 2s 才弹出，可接受。 */
 const POLL_ACTIVE_MS = 2_000
+/** 空闲慢拍：页面挂载着、但没有回合在跑时，不硬停（确定性选人/建人卡在回合结束后才挂出，
+ * 硬停就拉不到）。2026-12-03：从 15s 降到 3s —— 选择框在回合结束后才挂出，15s 慢拍容易
+ * 在 60s 问询窗口内只补到一两拍，人来不及看到；3s 兼顾可见性与空闲流量。 */
+const POLL_IDLE_MS = 3_000
 const DEFAULT_TIMEOUT_MS = 5 * 60_000
 
 const listeners = new Set<() => void>()
@@ -153,14 +157,10 @@ function ensurePolling(): void {
             stopPolling()
             return
         }
-        // 门禁判停：既没有挂起问询（模型在等人）、也没有页面回报「回合在跑」⇒ 停轮询。
-        // 挂载 / 订阅 / setUserQuestionWorking(true) 都会立即补拍一拍并重启，存量不丢；
-        // 而问题只能由运行中的回合产生，空闲期不可能凭空冒出新问询（同审批条哲学）。
-        if (snapshot.length === 0 && !workingHint) {
-            stopPolling()
-            return
-        }
-        timer = setTimeout(() => void run(), POLL_ACTIVE_MS)
+        // 门禁判档：回合在跑 / 已有挂起问询 → 2s 快拍；页面挂着但空闲 → 15s 慢拍（确定性
+        // 选人卡在回合结束后才挂出，硬停会拉不到）；无挂载者才彻底停轮询。
+        const interval = snapshot.length === 0 && !workingHint ? POLL_IDLE_MS : POLL_ACTIVE_MS
+        timer = setTimeout(() => void run(), interval)
     }
     void run()
 }

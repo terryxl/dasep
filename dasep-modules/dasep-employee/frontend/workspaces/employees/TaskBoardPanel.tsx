@@ -214,6 +214,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
             type="button"
             className={tab === 'active' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
             onClick={() => setTab('active')}
+            title="还没结束的活：进行中（员工在干）、待认领（没人接）、返工中（打回后重做）。已交付等人点头的在「待验收」，没人点头的草案在「待派发」。"
           >
             进行中任务
           </button>
@@ -244,6 +245,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
             type="button"
             className={tab === 'history' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
             onClick={() => setTab('history')}
+            title="已结束的活：已完成（真完成）、已叫停（真人主动停）、已转死信（自动重试耗尽，需人工介入）。每种各有独立状态标签，不会把叫停/死信说成完成。"
           >
             历史任务
           </button>
@@ -284,7 +286,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
             ))}
           </optgroup>
           <optgroup label="数字员工">
-            {(employees ?? []).map((e) => (
+            {(employees ?? []).filter((e) => e.status === 'active').map((e) => (
               <option key={e.id} value={`emp:${e.id}`}>{e.name}</option>
             ))}
           </optgroup>

@@ -35,6 +35,7 @@ import type { AskAnswer, AskRequest, AskRespondResult } from '../../components/Q
 import { DASEP_TOOLS_CHANNEL, getDefaultLogger, DASEP_TOOLS_METHODS, type DasepLogEntry, type DasepLogWriteResult, type GetLogLevelResult, type RevealPathResult, type UploadDayLogsResult, type ReadAttachmentResult, type OpenFileAtLineResult, type ReadLocalFileResult, type SessionMetaRow, type MessageMetaRow, type SessionChatMode, type ApprovalAskView, type ApprovalRespondResult, type ApprovalTicketListResult, type ApprovalTicketRespondResult, type ApprovalTicketDeleteResult, type DshCancelRequest, type DshCancelValue, type DshFollowFrame, type DshFollowRequest, type DshJsonValue, type DshPage, type DshPageRequest, type DshPromptRequest, type DshPromptValue, type DshProjectionsRequest, type DshUpdateQueueRequest, type DshUpdateQueueValue, type PromptRecord, type SkillRecord, type ConnectorProfile, type ConnectorInstance, type ConnectorInstanceConfig, type PluginBundleInfo, type PluginInfo, type PluginRegistries, type PluginSpecInspection, type PluginInstallOutcome, type PluginChangeResult, type PluginInstallCancellation } from '@dasep-ai/common'
 // 桌面版本地方法契约（src 内，vite 解析根内；含运行时常量，见文件头说明）。
 import { DASEP_LOCAL_METHOD_STAT_LOCAL_FILE, type StatLocalFileResult } from './stat-local-file.ts'
+import { DASEP_LOCAL_METHOD_LIST_LOCAL_DIR, type ListLocalDirResult } from './list-local-dir.ts'
 import { errorFields } from './log.ts'
 /* ── 模块 channel 常量（第二步业务审批架构迁移）─────────────────────────────
  *
@@ -156,7 +157,6 @@ export function workspacePathKey(path: string): string {
   return path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
-/** 目录条目（vendor .../host/directory-picker/src/types.ts 的 DirectoryEntry）。 */
 export interface DirectoryEntry {
   /** 行内展示名（文件系统根的那一档面包屑放完整路径）。 */
   name: string
@@ -849,6 +849,8 @@ export interface DasepClient {
   readLocalFile(path: string): Promise<ReadLocalFileResult>
   /** 按宿主绝对路径 stat 一个本地文件（不读内容，FileLink 缓存命中后复核存在性用；桌面版本地方法）。 */
   statLocalFile(path: string): Promise<StatLocalFileResult>
+  /** 列一个本地目录的直接子项（目录 + 文件，带 isDir；桌面版本地方法，分屏目录浏览用）。 */
+  listLocalDir(path: string): Promise<ListLocalDirResult>
   /** 删除一个会话的全部元数据（会话元数据 + 该会话全部消息元数据）；删除会话时同步清理。 */
   deleteSessionMeta(sessionId: string): Promise<void>
   /**
@@ -1378,6 +1380,11 @@ export function createDasepClient(rpc?: DshRpcCaller): DasepClient {
     statLocalFile: (path: string) =>
       caller.call<StatLocalFileResult>(
         `${DASEP_TOOLS_CHANNEL}/${DASEP_LOCAL_METHOD_STAT_LOCAL_FILE}`,
+        { args: { path } },
+      ),
+    listLocalDir: (path: string) =>
+      caller.call<ListLocalDirResult>(
+        `${DASEP_TOOLS_CHANNEL}/${DASEP_LOCAL_METHOD_LIST_LOCAL_DIR}`,
         { args: { path } },
       ),
     deleteSessionMeta: async (sessionId: string) => {

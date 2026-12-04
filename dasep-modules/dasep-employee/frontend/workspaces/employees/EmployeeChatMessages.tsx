@@ -118,6 +118,8 @@ interface EmployeeChatMessagesProps {
   onMention?: (name: string) => void
   /** 引用回复 → 交给 ChatPanel 挂到输入盒上沿的引用条。 */
   onQuote?: (q: QuoteRef) => void
+  /** 任务引用卡点击 → 直达任务详情页。 */
+  onOpenTask?: (taskId: string, taskTitle: string) => void
   /** 从引用条点回原消息：按 seq（优先）/ messageId 定位并闪一下。 */
   jump?: QuoteJumpRequest | null
   /**
@@ -238,6 +240,7 @@ const MessageRow = memo(function MessageRow({
   onMention,
   onQuote,
   onJumpQuote,
+  onOpenTask,
   showThinking,
   phase,
   showEmptyReplyHint,
@@ -261,6 +264,8 @@ const MessageRow = memo(function MessageRow({
   onQuote?: (q: QuoteRef) => void
   /** 点气泡里的引用卡 → 跳回被引用的原消息（seq 优先、messageId 兜底）。 */
   onJumpQuote?: (t: { seq: number | null; messageId: string | null }) => void
+  /** 任务引用卡点击 → 直达任务详情页。 */
+  onOpenTask?: (taskId: string, taskTitle: string) => void
   showThinking: boolean
   /** 执行阶段（2026-11-14 关键节点状态，见组件 props 注释与 turnPhase.ts）；缺省回退「思考执行中…」。 */
   phase?: TurnPhase | null
@@ -401,6 +406,11 @@ const MessageRow = memo(function MessageRow({
    */
   const quoteCardOf = (q: QuoteInfo, key: string) => {
     const label = q.sourceLabel ?? (q.role === 'ai' ? executorName : '我')
+    // 任务引用（# 历史任务）：data 里带 taskId；点击直达任务详情页，而不是跳消息。
+    const refData = q.data as { kind?: string; taskId?: string; title?: string } | null
+    const taskRef = refData !== null && refData.kind === 'task-ref' && typeof refData.taskId === 'string'
+      ? refData
+      : null
     // 多选模式下行点击 = 切换选中，别让卡片跳转和它抢同一个点击；父级没给跳转能力就不装成可点
     const canJump = !selectionActive && onJumpQuote !== undefined &&
       (q.seq !== null || (q.messageId !== null && q.messageId !== ''))
@@ -414,6 +424,20 @@ const MessageRow = memo(function MessageRow({
         {q.truncated && <span className={styles.quoteCardMore}>原消息较长，此处仅保留首尾摘要</span>}
       </>
     )
+    if (taskRef !== null && onOpenTask !== undefined) {
+      return (
+        <button
+          key={key}
+          type="button"
+          className={styles.quoteCard}
+          data-tip="查看任务详情"
+          aria-label="查看任务详情"
+          onClick={() => onOpenTask(taskRef.taskId!, taskRef.title ?? '')}
+        >
+          {inner}
+        </button>
+      )
+    }
     if (!canJump) {
       return (
         <div key={key} className={`${styles.quoteCard} ${styles.quoteCardStatic}`}>
@@ -646,6 +670,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
     executorAvatar,
     onMention,
     onQuote,
+    onOpenTask,
     jump,
     onDelete,
   } = props
@@ -726,6 +751,17 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
       return next
     })
   }, [])
+
+  /** 全选 / 取消全选：覆盖当前时间线里的全部条目。 */
+  const selectableIds = useCallback((): string[] => messagesRef.current.map((m) => m.id), [])
+  const allSelected = selectableIds().length > 0 && selectableIds().every((id) => selIds.has(id))
+  const toggleAll = useCallback(() => {
+    const ids = selectableIds()
+    setSelIds((prev) => {
+      const all = ids.length > 0 && ids.every((id) => prev.has(id))
+      return all ? new Set<string>() : new Set(ids)
+    })
+  }, [selectableIds])
 
   /** 退出多选（清空选中）。 */
   const exitSelect = useCallback(() => {
@@ -1018,6 +1054,7 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
                 onMention={onMention}
                 onQuote={onQuote}
                 onJumpQuote={jumpQuote}
+                onOpenTask={onOpenTask}
                 showThinking={m.role === 'ai' && (working || turnRunning) && i === lastAiIndex}
                 phase={phase}
                 showEmptyReplyHint={m.role === 'ai' && m.text === '' && (i !== lastAiIndex || !(working || turnRunning))}
@@ -1062,6 +1099,17 @@ export default function EmployeeChatMessages(props: EmployeeChatMessagesProps) {
           右红色胶囊「删除」、最右 ✕ 关闭。 */}
       {selMode && (
         <div className={styles.selBar}>
+          <div className={styles.selAll}>
+            <button
+              type="button"
+              className={styles.selAllBox}
+              aria-label={allSelected ? '取消全选' : '全选'}
+              onClick={toggleAll}
+            >
+              <span className={allSelected ? `${styles.selBox} ${styles.selBoxOn}` : styles.selBox} aria-hidden="true" />
+            </button>
+            <span className={styles.selAllLabel} onClick={toggleAll}>全选</span>
+          </div>
           <span className={styles.selCount}>已选 <b>{selIds.size}</b> 条</span>
           <div className={styles.selActions}>
             <button

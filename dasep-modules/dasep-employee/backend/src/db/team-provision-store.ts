@@ -68,7 +68,7 @@ async function takenNames(db: IAppDb): Promise<Set<string>> {
   return set
 }
 
-/** 名字冲突自动加后缀（名字删除后也永久不可复用，所以历史占用同样算冲突）。 */
+/** 团队名冲突自动加后缀（团队名要唯一：workspace 路径按它生成，重名会撞目录）。 */
 function uniqueName(base: string, taken: Set<string>): string {
   const head = base.slice(0, 24)
   let name = head
@@ -80,6 +80,18 @@ function uniqueName(base: string, taken: Set<string>): string {
   }
   taken.add(name.toLowerCase())
   return name
+}
+
+/**
+ * 员工名允许重名（2026-12-02 用户口径）：只 trim + 截 24 字，绝不加「 2」后缀。
+ *
+ * 加后缀会直接炸派活链路：Lead/模型按草案名「前端开发工程师」去 task_assign，
+ * 而库里是「前端开发工程师 2」，名字对不上 → created:0 failed:2 → 模型误判
+ * 「花册里没有前端工程师」并发出矛盾播报。员工寻址走 employeeId（UUID），
+ * 重名不会错派；@ 裸称呼撞多个名字时由 parseMentions 多目标拦截兜底。
+ */
+function employeeDisplayName(raw: string): string {
+  return raw.trim().slice(0, 24)
 }
 
 export interface ProvisionTeamDeps {
@@ -113,7 +125,7 @@ async function prepareEmployeeRows(
   skillOwnedTools?: () => ReadonlySet<string>,
 ): Promise<{ rows: PreparedEmployeeRow[]; installedSkills: number; filteredSkills: number }> {
   const skills = await installedSkillNames(db)
-  const taken = await takenNames(db)
+  // 员工名不再查占用表（允许重名，见 employeeDisplayName）；团队名仍查，故 takenNames 保留在 provisionTeam。
   const usedAvatars = await db.query<{ avatar: string | null }>(
     'SELECT avatar FROM dasep_employee WHERE avatar IS NOT NULL',
   )
@@ -124,7 +136,7 @@ async function prepareEmployeeRows(
   const rows = employees.map((e, i): PreparedEmployeeRow => ({
     key: e.key,
     id: randomUUID(),
-    name: uniqueName(e.name, taken),
+    name: employeeDisplayName(e.name),
     role: e.role,
     persona: e.persona,
     sandboxMode: e.sandboxMode,

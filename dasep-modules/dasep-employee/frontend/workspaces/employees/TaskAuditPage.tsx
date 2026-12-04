@@ -272,7 +272,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
             <div className={styles.detailCard}>
               <div className={styles.detailTitleRow}>
                 <span className={styles.detailTitle}>{task.title}</span>
-                <span className={statusOf(task).cls}>{statusOf(task).label}</span>
+                <span className={statusOf(task).cls} title={statusOf(task).tip}>{statusOf(task).label}</span>
               </div>
               <div className={styles.detailGrid}>
                 <span className={styles.detailKey}>负责人</span>
@@ -378,7 +378,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
                     >
                       <span className={styles.taskChevron} aria-hidden="true">{open ? '▾' : '▸'}</span>
                       <span className={styles.timelineLaneTitle}>{isMain ? t.title : `↳ ${t.title}`}</span>
-                      <span className={statusOf(t).cls}>{statusOf(t).label}</span>
+                      <span className={statusOf(t).cls} title={statusOf(t).tip}>{statusOf(t).label}</span>
                       <span className={styles.chainLaneMeta}>
                         {u === undefined
                           ? (usageLoaded ? '无会话（未派发过）' : '用量读取中…')

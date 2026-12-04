@@ -50,10 +50,12 @@ export function projectRoster(
     nameClaims: readonly RosterNameClaim[],
 ): RosterProjection {
     const names = new Map(employees.map((e) => [e.id, e.name]))
+    // 停用员工不进 roster 投影：成员选择 / @ / 派单都只看得见在职员工。
+    const activeIds = new Set(employees.filter((e) => e.status === 'active').map((e) => e.id))
 
     const toMember = (t: { memberType: 'employee' | 'human'; employeeId: string | null; userId: string | null; teamRole: string | null }): RosterMember | undefined => {
         if (t.memberType === 'employee') {
-            if (t.employeeId === null) return undefined
+            if (t.employeeId === null || !activeIds.has(t.employeeId)) return undefined
             return { kind: 'employee', id: t.employeeId, name: names.get(t.employeeId) ?? t.employeeId, role: t.teamRole }
         }
         if (t.userId === null) return undefined
@@ -63,7 +65,7 @@ export function projectRoster(
     const teamsOut = teams.map((team) => {
         const members = team.members.map(toMember).filter((m): m is RosterMember => m !== undefined)
         let lead: RosterMember | null = null
-        if (team.leadEmployeeId !== null) {
+        if (team.leadEmployeeId !== null && activeIds.has(team.leadEmployeeId)) {
             lead = { kind: 'employee', id: team.leadEmployeeId, name: names.get(team.leadEmployeeId) ?? team.leadEmployeeId, role: null }
         }
         return {

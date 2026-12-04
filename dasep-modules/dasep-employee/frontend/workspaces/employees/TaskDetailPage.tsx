@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
 import { groupTasks } from './TaskBoard'
-import { TASK_PHASE_LABEL, taskPhase } from './task-status'
+import { TASK_PHASE_LABEL, taskPhase, taskStatusTip } from './task-status'
 import type { EmployeeApprovalWire, TeamTaskWire, TaskTimelineResultWire, TaskAttemptWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import styles from './employees.module.scss'
@@ -102,6 +102,8 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
 }) {
   const [task, setTask] = useState<TeamTaskWire | null>(null)
   const [subTasks, setSubTasks] = useState<TeamTaskWire[]>([])
+  /** 全量任务快照（用于把 sourceRefTaskIds 显示成标题，而不是裸 UUID）。 */
+  const [allTasks, setAllTasks] = useState<TeamTaskWire[]>([])
   /** 协办子任务的原任务标题（原任务不在全集时 null）。 */
   const [parentTitle, setParentTitle] = useState<string | null>(null)
   const [teams, setTeams] = useState<TeamDetail[]>([])
@@ -142,6 +144,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
       )
       const flat = all.flat()
       const found = flat.find((t) => t.id === taskId) ?? null
+      setAllTasks(flat)
       setTeams(teamList)
       setEmployees(empList)
       setTask(found)
@@ -484,7 +487,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
             <div className={styles.detailCard}>
               <div className={styles.detailTitleRow}>
                 <span className={styles.detailTitle}>{task.title}</span>
-                <span className={statusCls(task)}>
+                <span className={statusCls(task)} title={taskStatusTip(task)}>
                   {statusText(task)}
                 </span>
               </div>
@@ -506,6 +509,13 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                   <>
                     <span className={styles.detailKey}>交付小结</span>
                     <span>{task.resultSummary}</span>
+                  </>
+                )}
+                {/* 2026-12-03 材料溯源：群聊 # 引用的历史任务，不是执行依赖，单独一行可回溯。 */}
+                {(task.sourceRefTaskIds?.length ?? 0) > 0 && (
+                  <>
+                    <span className={styles.detailKey}>来源材料</span>
+                    <span>{task.sourceRefTaskIds!.map((id) => allTasks.find((t) => t.id === id)?.title ?? id.slice(0, 8)).join('、')}</span>
                   </>
                 )}
                 {task.checkpoint !== null && (
@@ -612,7 +622,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                   <>
                     <select className={styles.teamAddSelect} value={claimFor} onChange={(e) => setClaimFor(e.target.value)}>
                       <option value="">认领给…</option>
-                      {employees.map((e) => (
+                      {employees.filter((e) => e.status === 'active').map((e) => (
                         <option key={e.id} value={e.id}>{e.name}</option>
                       ))}
                     </select>
@@ -621,7 +631,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                     </button>
                     <select className={styles.teamAddSelect} value={dispatchFor} onChange={(e) => setDispatchFor(e.target.value)}>
                       <option value="">派发给…</option>
-                      {employees.map((e) => (
+                      {employees.filter((e) => e.status === 'active').map((e) => (
                         <option key={e.id} value={e.id}>{e.name}</option>
                       ))}
                     </select>
@@ -640,7 +650,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                     <select className={styles.teamAddSelect} value={reassignFor} onChange={(e) => setReassignFor(e.target.value)}>
                       <option value="">改派给…</option>
                       {employees
-                        .filter((e) => e.id !== task.ownerId)
+                        .filter((e) => e.status === 'active' && e.id !== task.ownerId)
                         .filter(
                           (e) =>
                             team === undefined ||

@@ -418,6 +418,11 @@ export interface TaskAssignArgs {
      * 「<首条标题> 等 N 项」。单条派发不用填 —— 它自己就是一个任务，不必套一层壳。
      */
     goal?: string
+    /**
+     * 2026-12-03：本批任务依据的「历史任务引用」id（群聊 # 引用）。
+     * 只作材料溯源，不是执行依赖；store 会校验同团队 UUID。
+     */
+    sourceTaskIds?: string[]
 }
 
 /** 单次最多派几个任务（防一次调用把任务板刷满，也防 Lead 幻觉展开成几十条）。 */
@@ -437,6 +442,11 @@ export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: num
     const teamName = typeof args.teamName === 'string' && args.teamName.trim() !== '' ? args.teamName.trim() : undefined
     // 父任务标题（2026-11-26）：可选，缺省由调用方按「首条标题 等 N 项」兜底。
     const goal = typeof args.goal === 'string' && args.goal.trim() !== '' ? args.goal.trim() : undefined
+    // 材料溯源 id：只收合法 UUID，脏值静默丢弃（不让模型幻觉 id 把整批派发搞挂）。
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const sourceTaskIds = Array.isArray(args.sourceTaskIds)
+        ? [...new Set(args.sourceTaskIds.filter((x): x is string => typeof x === 'string' && uuidRe.test(x)))]
+        : undefined
     const raw = args.tasks
     if (!Array.isArray(raw) || raw.length === 0) {
         return {
@@ -460,7 +470,7 @@ export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: num
         const after = typeof rec.after === 'string' && rec.after.trim() !== '' ? rec.after.trim() : undefined
         tasks.push({ assignee: assignee.value, title: title.value, description, after })
     }
-    return { ok: true, value: { teamName, tasks, goal } }
+    return { ok: true, value: { teamName, tasks, goal, sourceTaskIds } }
 }
 
 /** team_task_status 入参：teamName 可选；includeCompleted 可选；limit 可选（1..80，默认 40）。 */
@@ -650,8 +660,9 @@ export function buildCollabProtocolSection(info: CollabInfo): { title: string; t
           '①有人布置目标时：先用 team_task_status 看板上已有什么（避免重复派活），再用 task_assign 把活拆成具体任务派给**具体的人**（一次可派多个，每项写清 assignee 与可验收的 title）；' +
           '②派完在团队聊天室（team_chat_say）用一段话播报分工，让真人看得见谁在做什么；' +
           '③有人问进度/要叫停时：先 team_task_status 看真实状态再回答（不要凭印象编），要停就用 task_cancel 并写 reason；' +
-          '④团队里没有合适的人时用 team_form 组新群，或直接 task_assign 给不在群里的员工（系统会自动把他拉进来）；' +
-          '⑤执行活原则上**不要自己接**：task_assign 的 assignee 必须填团队里擅长该项的员工，绝对不要填你自己的名字（「文档是我写的/需求是我理清的」不是自接理由）；只有在团队里确实没有其他在职成员、或该项无人能胜任且你已在群里说明原因时，才允许自派并自己 task_report / task_complete；' +
+          '④团队里缺某个岗位/没有合适的人时，用 employee_create 创建一名新员工加入**当前群**再派活（写代码的岗位 sandboxMode 用 workspace-write，只读核查岗用 read-only），或用 task_assign 给已在册的员工；' +
+          '**严禁在本群/任务会话里用 team_form 或 team_provision_preview/commit 另建团队群**——那会多出一个空群、员工进不了当前群；team_provision_* 只用于管家单聊里从零组建全新团队；' +
+          '⑤执行活**绝对不要自己接**：你只做意图判定、拆解目标、选人指派、进度跟进与状态上报，**绝不在本群或任何任务会话里自己读文档、写代码、产出交付文件或替成员完成任务**；task_assign 的 assignee 必须填团队里擅长该项的在职员工，绝对不要填你自己的名字；团队缺人就 employee_create 建新员工加入当前群再派活，暂时无人可派就在群里说明并等真人确认，不要自己顶上；' +
           '⑥成员卡在「需要授权」时（有人问「他怎么不动了」、或你在 team_task_status 看到进度停滞）：先用 team_pending_approvals 看挂起请求，' +
           '低危的文件写入可用 approval_decide 放行/拒绝并写 reason；标了「必须真人确认」的（提权/命令/网络类）不要碰，在团队聊天室 @ 真人说明卡在哪。' +
           '⑦派活时区分串行与并行：串行任务（有严格先后、前一个没做完后一个不能动）→ 派给同一个人让他依次做，或给不同人时在每项加 after（前置任务 id）形成依赖，系统会等前置完成才解锁下一个；并行任务（彼此独立、可同时开工）→ 一次 task_assign 派给多个不同员工、不要加 after。' +

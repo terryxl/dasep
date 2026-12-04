@@ -217,6 +217,32 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
     }
   }
 
+  /**
+   * 把满足 where 的行里指向已删员工的列摘掉（置 NULL），任务/工单行本身保留（历史可追溯）。
+   * 表不存在 / SQL 失败只 warn，不阻断删除主流程；先 COUNT 再 UPDATE 便于报告核对。
+   */
+  async function nullWhere(
+    report: MutableReport,
+    table: string,
+    col: string,
+    where: string,
+    params: unknown[],
+  ): Promise<void> {
+    try {
+      const hits = await db.query<{ c: number }>(`SELECT COUNT(*) AS c FROM ${table} WHERE ${where}`, params)
+      const n = Number(hits[0]?.c ?? 0)
+      if (n > 0) await db.exec(`UPDATE ${table} SET ${col} = NULL WHERE ${where}`, params)
+      report.rowsDeleted[table] = (report.rowsDeleted[table] ?? 0) + n
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      report.warnings.push(`${table}.${col} 引用摘除失败：${message}`)
+      log().warn('摘除无外键员工引用失败（不阻断业务删除）', {
+        where: `${WHERE.file}#nullWhere`,
+        fields: { table, col, error: message },
+      })
+    }
+  }
+
   /** 会话 id → 清镜像消息 + FTS + IM 回发路由（都无 FK，必须显式清）。 */
   async function clearSessionMirrors(report: MutableReport, sessionIds: readonly string[]): Promise<void> {
     if (sessionIds.length === 0) return
@@ -372,6 +398,15 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
     await clearWhere(report, 'dasep_employee_routine', 'employee_id = ?', [employeeId])
     await clearWhere(report, 'dasep_im_binding', "target_kind = 'employee' AND target_id = ?", [employeeId])
     await clearWhere(report, 'dasep_im_last_target', "target_kind = 'employee' AND target_id = ?", [employeeId])
+    // 任务 / 工单里无 FK 的员工引用：任务行保留作历史，但把已删员工从转派前负责人、回收冷却人、
+    // 执行记录、工单负责人上摘掉，避免看板 / 冷却 / 转派文案再指向不存在的员工
+    // （dasep_task.owner_id 由 FK ON DELETE SET NULL 处理，这里不用重复）。
+    await nullWhere(report, 'dasep_task', 'delegated_from_owner_id', 'delegated_from_owner_id = ?', [employeeId])
+    await nullWhere(report, 'dasep_task', 'last_reclaim_owner_id', 'last_reclaim_owner_id = ?', [employeeId])
+    await nullWhere(report, 'dasep_task_attempt', 'employee_id', 'employee_id = ?', [employeeId])
+    await nullWhere(report, 'dasep_ticket', 'owner_employee_id', 'owner_employee_id = ?', [employeeId])
+    // 邮箱：发给该员工、或由该员工发出的悬浮消息（无 FK）。
+    await clearWhere(report, 'dasep_mailbox', 'mailbox = ? OR sender = ?', [employeeId, employeeId])
     // 映射行（FK 已级联，这里显式清一遍：试聊/任务行同样归属该员工）。
     await clearWhere(report, 'dasep_employee_session', 'employee_id = ?', [employeeId])
     await clearSessionMirrors(report, snapshot.sessionIds)
@@ -618,6 +653,11 @@ export function createEmployeePurge(deps: EmployeePurgeDeps): EmployeePurge {
     addCount(await countOf('SELECT COUNT(*) AS c FROM dasep_lead_intent WHERE lead_employee_id = ?', [employeeId]), '管家意图记录')
     addCount(await countOf("SELECT COUNT(*) AS c FROM dasep_im_binding WHERE target_kind = 'employee' AND target_id = ?", [employeeId]), 'IM（Q箱）绑定')
     addCount(await countOf("SELECT COUNT(*) AS c FROM dasep_im_last_target WHERE target_kind = 'employee' AND target_id = ?", [employeeId]), 'IM 最近会话记录')
+    addCount(await countOf('SELECT COUNT(*) AS c FROM dasep_task WHERE delegated_from_owner_id = ?', [employeeId]), '任务转派前负责人记录')
+    addCount(await countOf('SELECT COUNT(*) AS c FROM dasep_task WHERE last_reclaim_owner_id = ?', [employeeId]), '任务回收冷却人记录')
+    addCount(await countOf('SELECT COUNT(*) AS c FROM dasep_task_attempt WHERE employee_id = ?', [employeeId]), '任务执行记录')
+    addCount(await countOf('SELECT COUNT(*) AS c FROM dasep_ticket WHERE owner_employee_id = ?', [employeeId]), '工单负责记录')
+    addCount(await countOf('SELECT COUNT(*) AS c FROM dasep_mailbox WHERE mailbox = ? OR sender = ?', [employeeId, employeeId]), '邮箱悬浮消息')
     if (business.length > 0) removes.push({ label: '业务库关联数据', items: business })
 
     // 群内成员身份 + 他在各群的记忆文件

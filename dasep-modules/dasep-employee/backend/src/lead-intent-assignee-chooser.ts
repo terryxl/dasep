@@ -1,0 +1,462 @@
+/**
+ * Lead「只回纯文本、没派活」时的确定性补挂成员选择框（2026-12-02）。
+ *
+ * ## 为什么单独一个模块（这次连环事故的最后一块）
+ *
+ * 之前三个弹框触发点全部挂在「派活动作」上：
+ *   - A 真人 @ 不对口 → `proposed`（employee-rpc.ts#routeToEmployee）；
+ *   - C1 `task_assign` 的 needsChooser（自派 / 不在册 / 只读）；
+ *   - C2 员工「接不了」→ 拒接回收挂框（task-decline-reclaim.ts）。
+ *
+ * 模型最常干的恰恰是**只说话、不动作**：群里回一句「我不再自派，请真人补充一名前端开发
+ * 工程师」，既不调 `task_assign`、也不 @ 任何在职员工、更没有任务可被拒接 —— 三个触发点
+ * 全部落空，真人反复看到「没弹框」。用户早就点破过「模型自觉调工具正是连环事故的成因」。
+ *
+ * 本模块把「要不要让人选人」这个决策从模型手里收回来，挂到两个**确定性事件**上，由
+ * index.ts 的 Lead 意图消费者 fire-and-forget 调用：
+ *   ① 讨论分支：真人给的是任务意图 + Lead 回复没 @ 任何人 + 这轮没建任何任务（宽松关键词判据）；
+ *   ② 超时兜底：Lead 在 N 分钟内压根没给出判定（无条件，4 分钟后一定能弹）。
+ *
+ * ## 与 task-decline-reclaim.ts 的分工
+ * 那个是「已有任务 → release → 改派」；这个是「压根没任务 → 选完人**现场建任务并派活**」
+ * （用户拍板的一步闭环）。两者共用同一套选项形状、建人能力、问询通道与播报身份，但状态
+ * 流向相反，故不复用同一个实现，只复用依赖装配口径。
+ *
+ * ## 边界（故意不做的事）
+ * - **不依赖模型调任何工具**：选项由后端确定性挂出（sessionId=teamId 命中群聊 UserQuestionLayer）；
+ * - **不阻塞意图消费者**：调用方 fire-and-forget，问询最长 60s，绝不 await 在 2s 轮询里；
+ * - **同团队同时只挂一个框**：进程内 in-flight 去重，防止一批相似消息叠出多个选择框；
+ * - **不自动猜人**：选谁、建不建人都由真人拍板；跳过 / 超时 = 不建任务，回到现状；
+ * - 本模块不 import 任何 store 实现，靠结构类型，**可脱离 DSH 直接冒烟**。
+ */
+import { splitQuotes, type UserQuestionAnswer, type UserQuestionItem } from '@dasep-ai/common'
+import type { TeamDraftEmployee } from './domain/team-provision/contract.ts'
+import { draftAssigneeForTask } from './domain/assignee-draft.ts'
+
+/** 意图创建后多久内产出的任务算「本轮已判定」（给 Lead 判定 + 派活留足余量）。 */
+export const TASK_SETTLE_WINDOW_MS = 30 * 60 * 1000
+
+/**
+ * 2026-12-04：派活链路（task_assign / 选择框闭环）不回写 dasep_lead_intent 状态，
+ * supervisor 只按 wall-clock + status='awaiting' 判超时 —— Lead 其实已判定并派了任务，
+ * 到点仍误报「未在 N 分钟内给出判定」，还会触发 timeout 选择框把任务 handOff 给管家自己。
+ *
+ * 超时回执前用这个纯函数复查：本意图创建之后、窗口内团队是否已产出任务。
+ * 列表按 created_at 升序时返回最新一条的 id；没有则 null。
+ */
+export function findSettledTaskId(
+    tasks: readonly { id: string; createdAt: number }[],
+    intentCreatedAt: number,
+    windowMs: number = TASK_SETTLE_WINDOW_MS,
+): string | null {
+    let hit: string | null = null
+    for (const t of tasks) {
+        if (!Number.isFinite(t.createdAt)) continue
+        if (t.createdAt < intentCreatedAt || t.createdAt > intentCreatedAt + windowMs) continue
+        hit = t.id
+    }
+    return hit
+}
+
+/**
+ * Lead 只做意图判定 / 拆解 / 选人指派 / 跟进上报，**绝不能作为任务 owner**。
+ * 确定性建单（chooser handOff）与 task_assign 共用这一判据，堵住「任务派回管家自己」。
+ */
+export function isLeadAssignedOwner(
+    teamLeadId: string | null | undefined,
+    ownerId: string | null | undefined,
+): boolean {
+    return typeof teamLeadId === 'string' && teamLeadId !== '' && teamLeadId === ownerId
+}
+
+/**
+ * 宽松关键词（用户拍板的口径 1）：Lead 回复或真人原文命中任一，即认为「派活没成、该让真人选人」。
+ *
+ * 取舍：漏判最坏＝回到现状（超时兜底还能补一次），误判最坏＝真人多点一次「跳过」。
+ * 所以只收「缺人 / 建人 / 改派」这类语义，不放「做个/帮我」等正常任务动词（那些本该由
+ * @ 分支派出去，不该在讨论分支重复弹）。
+ */
+const NO_ASSIGNEE_HINTS: readonly string[] = [
+    '补充', '新增', '招募', '招', '没有', '缺少', '缺', '找不到', '无法', '接不了',
+    '接不住', '做不了', '不擅长', '改派', '重新指派', '重新派', '前端开发', '创建',
+    '新建', '建一名', '建一个', '自派', '没有人', '没人', '无合适', '不合适',
+    '请真人', '添加员工', '加个员工', '补充一名', '补一个', '增加一名', '不在职责',
+    '补录', '工程师', '花名册', '花册', '姓名', '请指派', '缺人',
+]
+
+/**
+ * 讨论分支是否该补挂选择框（纯函数，便于冒烟）。
+ *
+ * 只看「原文 + Lead 回复」的词面，不做状态机判断 —— 能进讨论分支本身就已经是
+ * 「没 @、没建任务」的确定性事实，这里只是避免把普通问答/闲聊也弹成选择框。
+ */
+export function shouldOfferAssigneeChoice(originalText: string, replyText: string | null): boolean {
+    const combined = `${originalText ?? ''}\n${replyText ?? ''}`
+    return NO_ASSIGNEE_HINTS.some((hint) => combined.includes(hint))
+}
+
+/** 可承接任务的在职成员（已按团队过滤；只读也列出但标注，交给真人判断）。 */
+export interface AssigneeCandidate {
+    id: string
+    name: string
+    role: string
+    readonly: boolean
+}
+
+/** 一次「该让人选人」的事件（由 index.ts 两条确定性分支构造）。 */
+export interface AssigneeChoiceEvent {
+    teamId: string
+    leadEmployeeId: string
+    /** 已 stripQuote + 清洗后的任务正文（建任务标题 / 建人草案标题都用它）。 */
+    goal: string
+    intentId: string
+    senderName: string
+    /** 触发来源（日志/播报口径）：discussion=讨论分支，timeout=超时兜底。 */
+    trigger: 'discussion' | 'timeout'
+}
+
+/** 现场建的任务最小视图（create 返回后用于 claim / dispatch / 幂等判定）。 */
+export interface CreatedAssigneeTask {
+    id: string
+    title: string
+    revision: number
+    status: string
+    ownerId: string | null
+}
+
+/** 本模块需要的最小依赖面（index.ts 用真实 store/服务填）。 */
+export interface LeadIntentAssigneeChooserDeps {
+    /** 团队在职 worker 成员（调用方排除 Lead 本人；含只读，由选项文案标注）。 */
+    listCandidates(teamId: string): Promise<AssigneeCandidate[]>
+    teamName(teamId: string): Promise<string>
+    teamLeadId(teamId: string): Promise<string | null>
+    // 2026-12-04：移除 leadProfile —— 超时/未作答不再把任务回退给管家自己
+    // （见下方 abandonUnanswered）。Lead 只拆解/派发/跟进，绝不承接任务。
+    /** 群播报（调用方负责「有 Lead 用管家身份、无 Lead 退助理」）。 */
+    sendMessage(teamId: string, content: string): Promise<unknown>
+    /**
+     * 现场建任务（一步闭环）。`sourceKey` 幂等：同一 intentId 重复触发只返回既有任务，
+     * 不新建。assignSource 固定 human-board（真人在选择框里亲自拍板 = 真人指派，不许拒接）。
+     */
+    createTask(input: {
+        teamId: string
+        title: string
+        ownerId: string
+        assignSource: 'human-board'
+        sourceKey: string
+    }): Promise<CreatedAssigneeTask>
+    claimTask(taskId: string, revision: number, ownerId: string): Promise<unknown>
+    dispatchTask(ownerId: string, fromId: string, task: { id: string; title: string; teamId: string }): Promise<unknown>
+    /** 建员工并入群（可选：未装配则只给「现有成员 / 跳过」）。 */
+    provision?: (teamId: string, draft: TeamDraftEmployee) => Promise<{ id: string; name: string } | undefined>
+    /** 选项式问询（默认 askUserQuestion；测试可注入假实现）。 */
+    ask?: (input: {
+        sessionId: string
+        questions: readonly UserQuestionItem[]
+        timeoutMs?: number
+        ifIdle?: boolean
+    }) => Promise<UserQuestionAnswer | null>
+    /** 真人已在模型自己的问询里拍板建人 → 本 chooser 不再重复弹（装配传 didUserChooseCreateEmployee）。 */
+    alreadyDecided?: (sessionId: string) => boolean
+    /**
+     * 闭环后回写意图终态（装配传 leadIntentStore.markSettledByChooser）。
+     * 不回写的话：讨论分支已 done 但 reassign_task_id 空 / 超时分支停在 failed，
+     * 按状态统计或复盘都会把「已派活」误判成没人接。失败不影响派活本身。
+     */
+    settleIntent?: (intentId: string, taskId: string) => Promise<boolean>
+    /**
+     * 闭环后给 Lead 的**任务会话**投喂一条「已由真人拍板建单派活」回执。
+     * 不做的话 Lead 会在后续轮次按旧计划重复拆派/误报「花册里没有前端工程师」（2026-12-02 实证）。
+     * 2026-12-04 隔离口径：绝不投进 Lead 个人私聊；失败不影响派活本身。
+     */
+    notifyLead?: (leadId: string, teamId: string, taskId: string, message: string) => Promise<unknown>
+    log?: (event: string, fields: Record<string, unknown>) => void
+    /** 问询超时（默认 60s；太长会让后台任务长期悬着）。 */
+    timeoutMs?: number
+}
+
+const CREATE_LABEL = '＋ 创建新员工（加入本群）'
+const SKIP_LABEL = '跳过（不建任务）'
+const CONFIRM_CREATE_LABEL = '确认创建并加入本群'
+const QUESTION_ID = 'lead-intent-assignee'
+const CONFIRM_ID = 'lead-intent-assignee-confirm'
+const DEFAULT_TIMEOUT_MS = 60_000
+
+function clip(text: string, max: number): string {
+    const t = text.trim()
+    return t.length > max ? `${t.slice(0, max)}…` : t
+}
+
+/**
+ * 从「引用历史播报 + 一句短指令」里还原真正的任务目标（2026-12-02）。
+ *
+ * 事故实证：真人引用了一条旧播报（内含「任务『官网首页 H5 静态页面实现』长期无代码产出…
+ * 请真人补充开发员工」）后只打「重试」。调用方此前用 `stripQuote` 剥掉引用块 → goal 只剩
+ * 「重试」→ chooser 拿它建任务/建人，`draftAssigneeForTask` 判不出前端 → 建出「任务执行专员」，
+ * 任务标题也变成「重试」。
+ *
+ * 判据（窄、可预测）：
+ *   · 正文非空且**不是**「重试/继续/再试一次」这类空指令 → 用正文（真人新指令优先）；
+ *   · 正文是空指令 → 从引用块里挖「任务『XXX』」；挖不到就退而取含「任务/前端/开发」等
+ *     目标语义的一整句；都没有才保留原空指令（绝不臆造）。
+ */
+const EMPTY_DIRECTIVES: readonly string[] = [
+    '重试', '继续', '再试', '再试一次', '重试一下', '重来', 'go', 'retry', 'continue',
+]
+
+export function goalFromIntentText(originalText: string): string {
+    const { quotes, body } = splitQuotes(originalText ?? '')
+    // 编码时插入的「（引用自本会话历史，完整内容见上文）」提示行不是真人指令；
+    // 剥引用块后它可能单独残留，若不滤掉会被当成 goal（实证：建出「任务执行专员」）。
+    const cleanedBody = body
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l !== '' && !/^\(?引用自.{0,40}完整内容见上文\)?$/.test(l))
+        .join('\n')
+        .trim()
+    const isEmptyDirective = cleanedBody === '' || EMPTY_DIRECTIVES.some((d) => cleanedBody.toLowerCase() === d.toLowerCase())
+    if (!isEmptyDirective) return cleanedBody
+
+    for (const q of quotes) {
+        const inner = (q.excerpt ?? '').trim()
+        if (inner === '') continue
+        // 优先「任务「XXX」」/「任务『XXX』」这类带书名号的目标
+        const named = /任务\s*[「『]([^」』]{2,80})[」』]/.exec(inner)
+        if (named !== null) return named[1]!.trim()
+    }
+    // 退而取引用块里含目标语义的一整句（按中文句号/分号/换行切）
+    for (const q of quotes) {
+        const sentences = (q.excerpt ?? '').split(/[。；;\n]/).map((s) => s.trim()).filter((s) => s.length >= 6)
+        const hit = sentences.find((s) => /任务|前端|开发|补充|指派|实现|交付/.test(s))
+        if (hit !== undefined) return hit
+    }
+    return cleanedBody
+}
+
+/**
+ * 造一个「补挂选择框」处置器：返回的函数由 index.ts fire-and-forget 调用。
+ * 内部自己吞异常（意图消费者绝不因它失败），调用方也可以再包一层 catch。
+ *
+ * 同一实例被讨论分支与超时兜底共享 → 进程内 in-flight 去重按 teamId 生效。
+ */
+export function createLeadIntentAssigneeChooser(
+    deps: LeadIntentAssigneeChooserDeps,
+): (event: AssigneeChoiceEvent) => Promise<void> {
+    const log = deps.log ?? (() => {})
+    const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    // 同团队同时只挂一个选择框：fire-and-forget 下多条相似消息 / 两处触发点都可能并发进来。
+    const inflight = new Set<string>()
+
+    /** 选完人之后的一步闭环：建任务 → claim → 投喂 → 播报归属。 */
+    async function handOff(event: AssigneeChoiceEvent, ownerId: string, ownerName: string): Promise<void> {
+        // 2026-12-04：确定性建单最后一道闸 —— 任务绝不能落到 Lead 自己。与 index.ts
+        // createTask 的落库硬拦互为双保险；这里先给可读提示，不让异常被 .catch 静默吞掉。
+        if (isLeadAssignedOwner(event.leadEmployeeId, ownerId)) {
+            log('选择框闭环：拒绝把任务派给团队管家（Lead）', { intentId: event.intentId, ownerId })
+            await deps
+                .sendMessage(event.teamId, '该任务不能指派给团队管家（Lead），请选择其他成员或创建新员工。')
+                .catch(() => undefined)
+            return
+        }
+        const goal = clip(event.goal, 120)
+        const title = goal === '' ? `按群聊意图补派的任务（${clip(event.senderName, 20)}）` : goal
+        const sourceKey = `assignee-chooser:${event.intentId}`
+        const task = await deps.createTask({
+            teamId: event.teamId,
+            title,
+            ownerId,
+            assignSource: 'human-board',
+            sourceKey,
+        })
+        // 幂等命中：同一 intent 已经建过且已派给同一个人 → 不重复 claim/dispatch，只播报。
+        if (task.status === 'in_progress' && task.ownerId === ownerId) {
+            await deps.sendMessage(event.teamId, `任务「${task.title}」已指派给 @${ownerName}，无需重复建单。`).catch(() => undefined)
+            // 幂等命中也要回写（首次派活时若回写失败/未装配，这里补一次）。
+            if (deps.settleIntent !== undefined) {
+                void deps.settleIntent(event.intentId, task.id).catch((err) => {
+                    log('选择框闭环：幂等命中回写异常（已吞）', { intentId: event.intentId, error: String(err) })
+                })
+            }
+            log('选择框闭环：命中幂等任务，未重复派活', { intentId: event.intentId, taskId: task.id, ownerId })
+            return
+        }
+        await deps.claimTask(task.id, task.revision, ownerId)
+        const leadId = (await deps.teamLeadId(event.teamId)) ?? event.leadEmployeeId
+        await deps.dispatchTask(ownerId, leadId, { id: task.id, title: task.title, teamId: event.teamId })
+        await deps
+            .sendMessage(event.teamId, `已按你的选择创建任务「${task.title}」并指派给 @${ownerName}，请用 task_report 回报进展。`)
+            .catch(() => undefined)
+        // 回写意图终态：讨论分支 done / 超时分支 failed 都要收口为 done + 记下落成任务。
+        // 失败只记日志，绝不回滚已派出的任务。
+        if (deps.settleIntent !== undefined) {
+            const settled = await deps.settleIntent(event.intentId, task.id).catch((err) => {
+                log('选择框闭环：意图回写异常（已吞，不影响派活）', { intentId: event.intentId, error: String(err) })
+                return false
+            })
+            if (!settled) log('选择框闭环：意图回写未生效', { intentId: event.intentId, taskId: task.id })
+        }
+        // 给 Lead 会话投喂闭环回执：它的会话里没有群聊这段上下文，不投喂就会按旧计划
+        // 重复拆派、误报「花册里没有 XX 岗」（2026-12-02 实证）。失败只记日志。
+        if (deps.notifyLead !== undefined && leadId !== null) {
+            await deps.notifyLead(
+                leadId,
+                event.teamId,
+                task.id,
+                `【真人已拍板·无需再拆派】任务「${task.title}」已由真人在选择框确认并指派给 @${ownerName}（任务 id ${task.id}），活已经派出去了。请勿再调 task_assign 重复拆派，也不要再播报「花册里没有合适的人」——直接等 task_report 回报进展。`,
+            ).catch((err) => {
+                log('选择框闭环：Lead 回执投喂异常（已吞）', { intentId: event.intentId, error: String(err) })
+            })
+        }
+        log('选择框闭环：已建任务并派活', { intentId: event.intentId, taskId: task.id, ownerId, trigger: event.trigger })
+    }
+
+    /**
+     * 2026-12-04：超时 / 未作答**不再回退管家承接**。
+     *
+     * 旧实现 handOffToLead 把任务 createTask(ownerId=管家) + dispatchTask 打进管家任务会话，
+     * 回执还写「已指派给 @管家」，管家随即「这个任务现在由我直接承接」自己读文档写码 ——
+     * 违反 Lead 只拆解/派发/跟进、绝不自己产出交付物的铁律（用户多次强调）。
+     * 改为：不建任务、不派活，群里如实说明未落成，让真人重试或到任务板手动指派。
+     */
+    async function abandonUnanswered(event: AssigneeChoiceEvent): Promise<void> {
+        log('选择框：问询超时/未作答 → 不建任务，等真人重试', { intentId: event.intentId })
+        const preview = clip(event.goal, 48) || '这条任务意图'
+        await deps
+            .sendMessage(
+                event.teamId,
+                `「${preview}」还没派出去（未收到负责人选择），未创建任何任务。请重新发起，或到任务板手动指派负责人。`,
+            )
+            .catch(() => undefined)
+    }
+
+    return async (event: AssigneeChoiceEvent): Promise<void> => {
+        if (inflight.has(event.teamId)) {
+            log('选择框跳过：同团队已有正在等待的选择框', { intentId: event.intentId, teamId: event.teamId })
+            return
+        }
+        inflight.add(event.teamId)
+        try {
+            // 没有问询通道 → 直接放弃（绝不硬派）。
+            if (deps.ask === undefined) {
+                log('选择框跳过：无问询通道', { intentId: event.intentId })
+                return
+            }
+            // 用户已在模型自己的问询里拍板建人。注意：模型那张卡只是问句话、**不落库**，
+            // 这里若直接跳过，就会出现真人「点了创建」却什么员工都没建。改为：跳过成员选择框，
+            // 直接走后端 provision 的建人确认 + 落库入群 + 派活闭环（仍保留一次明确确认闸）。
+            const userChoseCreate = deps.alreadyDecided?.(event.teamId) === true
+            const candidates = await deps.listCandidates(event.teamId)
+            // 既没有可选成员、又不能建人 → 弹一个只有「跳过」的框没有意义。
+            if (candidates.length === 0 && deps.provision === undefined) {
+                log('选择框跳过：无候选成员且未装配建人能力', { intentId: event.intentId })
+                return
+            }
+
+            /** 后端确定性建人：按任务预填岗位/沙箱 → 真人确认 → provision 落库入群 → 承接任务。 */
+            async function createProvisioned(customText: string): Promise<void> {
+                const ask = deps.ask
+                if (ask === undefined) {
+                    log('选择框：无问询通道，无法现场创建员工', { intentId: event.intentId })
+                    return
+                }
+                if (deps.provision === undefined) {
+                    log('选择框：未装配建人能力，无法现场创建员工', { intentId: event.intentId })
+                    return
+                }
+                const draft = draftAssigneeForTask([event.goal], await deps.teamName(event.teamId), customText)
+                const confirmQ: UserQuestionItem = {
+                    id: CONFIRM_ID,
+                    question: `确认创建员工「${draft.name}」并加入团队？`,
+                    header: '创建员工',
+                    detail: `岗位：${draft.role}\n沙箱：${draft.sandboxMode}（workspace-write 才能写代码/文件）\n创建后立即加入本群，并承接任务「${clip(event.goal, 60)}」。`,
+                    options: [
+                        { label: CONFIRM_CREATE_LABEL, description: '按上面的岗位与权限创建，立即可派活' },
+                        { label: '取消创建', description: '不创建，也不建任务' },
+                    ],
+                }
+                const confirmAns = await ask({ sessionId: event.teamId, questions: [confirmQ], timeoutMs, ifIdle: true })
+                const ok = confirmAns?.answers.find((a) => a.id === CONFIRM_ID)?.selected.includes(CONFIRM_CREATE_LABEL) ?? false
+                if (!ok) {
+                    log('选择框：创建员工未确认，不建任务', { intentId: event.intentId })
+                    return
+                }
+                const created = await deps.provision(event.teamId, draft)
+                if (created === undefined) {
+                    await deps.sendMessage(event.teamId, `创建员工失败，未建任务，请手动处理。`).catch(() => undefined)
+                    log('选择框：创建员工未返回结果', { intentId: event.intentId })
+                    return
+                }
+                await handOff(event, created.id, created.name).catch((err) => {
+                    log('选择框：新建员工后闭环失败', { intentId: event.intentId, error: String(err) })
+                })
+            }
+
+            // 真人已在模型问询里拍板建人 → 不重复弹成员选择框，直接进后端建人闭环。
+            if (userChoseCreate) {
+                await createProvisioned('')
+                return
+            }
+
+            const options: UserQuestionItem['options'] = candidates.map((c) => ({
+                label: `${c.name}（${c.role}${c.readonly ? ' · 只读不可写' : ''}）`,
+                description: c.readonly ? '只读岗位写不出文件，建议优先选可写成员或创建新员工' : '承接这条任务',
+            }))
+            if (deps.provision !== undefined) {
+                options.push({ label: CREATE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群' })
+            }
+            options.push({ label: SKIP_LABEL, description: '不建任务，保持现状（稍后可自行在任务板指派）' })
+
+            const preview = clip(event.goal, 48) || '这条任务意图'
+            const question: UserQuestionItem = {
+                id: QUESTION_ID,
+                question: `「${preview}」还没派出去，请选择负责人：`,
+                header: '选择负责人',
+                // 抬头点明「管家」：这张卡是后端确定性挂出来的，不是模型主动问的，
+                // 但真人在群里看到的应当是「管家在问我」，否则不知道回给谁。
+                detail:
+                    event.trigger === 'timeout'
+                        ? '管家未能在限定时间内完成判定，这条任务意图没有落成任务。选一位现有成员，或创建新员工后由系统立即建单派活；也可以跳过。'
+                        : '管家没有为这条任务找到/指派合适的执行人。选一位现有成员，或创建新员工后由系统立即建单派活；也可以跳过。',
+                options,
+            }
+            const answer = await deps.ask({ sessionId: event.teamId, questions: [question], timeoutMs, ifIdle: true })
+            const picked = answer?.answers.find((a) => a.id === QUESTION_ID)
+            const label = picked?.selected[0]
+            if (answer === null || answer === undefined || label === undefined) {
+                // 2026-12-04：超时/未作答绝不回退管家承接（会触发管家自己读文档写码）。
+                await abandonUnanswered(event)
+                return
+            }
+            if (label === SKIP_LABEL) {
+                log('选择框：真人选择跳过，不建任务', { intentId: event.intentId })
+                return
+            }
+
+            // ① 创建新员工：走后端确定性建人闭环（确认闸 → provision 落库入群 → 承接任务）。
+            if (label === CREATE_LABEL) {
+                await createProvisioned(picked?.custom ?? '')
+                return
+            }
+
+            // ② 选现有成员：label 以 name 开头（问询层单选回传的是完整 label）。
+            const hit = candidates.find((c) => label.startsWith(c.name))
+            if (hit === undefined) {
+                log('选择框：选项无法匹配成员，不建任务', { intentId: event.intentId, label })
+                return
+            }
+            if (hit.readonly) {
+                // 真人明知只读仍选了它：尊重选择，但播报里说清「它可能还会拒绝」。
+                await deps
+                    .sendMessage(event.teamId, `已按你的选择指派给 ${hit.name}（只读岗位，可能无法产出代码/文件）。`)
+                    .catch(() => undefined)
+            }
+            await handOff(event, hit.id, hit.name).catch((err) => {
+                log('选择框：选现有成员后闭环失败', { intentId: event.intentId, employeeId: hit.id, error: String(err) })
+            })
+        } catch (err) {
+            log('选择框处置异常（已吞，不影响意图消费者）', { intentId: event.intentId, error: String(err) })
+        } finally {
+            inflight.delete(event.teamId)
+        }
+    }
+}

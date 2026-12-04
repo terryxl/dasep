@@ -692,6 +692,12 @@ export interface TeamTask {
      * - `null`：存量任务（改列之前建的），按「不许拒接」处理 —— 历史数据不动，口径从宽。
      */
     assignSource: 'human-direct' | 'human-board' | 'employee' | null
+    /**
+     * 2026-12-03：本任务依据的「历史任务引用」id 列表（群聊 # 引用的任务）。
+     * 与 `blockedBy` 不同：这是**材料溯源**，不构成执行依赖（被引任务通常已完成）。
+     * 空数组 = 普通任务；老库补列前也是空数组。
+     */
+    sourceRefTaskIds: string[]
     createdAt: number
     updatedAt: number
     /**
@@ -762,6 +768,8 @@ export interface TeamTaskInput {
     parentTaskId?: string
     /** 转派前的负责人（forward 用，记录「由谁转交」）。 */
     delegatedFromOwnerId?: string
+    /** 来源引用任务 id（材料溯源，不是执行依赖；DAO 校验同团队 UUID，脏值丢弃）。 */
+    sourceRefTaskIds?: string[]
 }
 
 /** 更新补丁（CAS：只覆盖显式给的字段；不更新 status/owner——状态迁移走 claim/release/complete） */

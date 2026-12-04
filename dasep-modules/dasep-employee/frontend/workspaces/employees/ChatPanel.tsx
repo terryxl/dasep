@@ -31,7 +31,7 @@
  * 挂载即 chatOpen（父级以 employeeId 为 key 渲染，切换员工 = 重挂载 = 重新开会话）；
  * 附件暂存桶走全局 draftAttachments store（按员工 id 分桶）。
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   // 附件通路（与壳 Chat 页同源）：拖拽容器 + 待发送横条 + 暂存/上传动作
   ChatDropZone,
@@ -68,10 +68,12 @@ import { encodeQuotes, getDefaultLogger, logCatch, modelRequestIndexBySeq, type 
 import { parseEmployeeModuleSettings, classifyIntent, GREETING_REPLY } from '@domain/index'
 import type { EmployeeDetail, TeamDraft, TeamProvisionResult } from '@domain/index'
 import type { EmployeeChatOpenResult, TeamTaskWire } from './services/employee.rpc'
+import { taskPhase, isTerminalPhase } from './task-status'
 import { TeamDraftCard } from './TeamDraftCard'
 import { useDmJobTurns, type DmTurn } from './useDmJobTurns'
 import { employeeDisplayName, type EmployeeRpc } from './shared'
 import { useEmployeeComposerDraft } from './composerDraft'
+import { encodeTaskRefs } from './taskRef'
 import { ChatComposer } from './ChatComposer'
 import TaskListPanel from './TaskListPanel'
 import { avatarById, employeeAvatar } from './market/employeeAvatars'
@@ -255,7 +257,7 @@ function markRebuildSeen(sessionId: string): Set<string> {
  */
 const EmployeeChatMessages = lazy(() => import('./EmployeeChatMessages'))
 
-export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee }: {
+export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, onRenameEmployee, initialSend, onInitialSendConsumed, onOpenTask }: {
   employeeId: string
   /** 当前员工详情（头部展示名字/在线状态；查不到时降级显示 id）。 */
   employee: EmployeeDetail | null
@@ -266,6 +268,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   onClose?: () => void
   /** 头部名字旁「编辑笔」回调（父级弹重命名对话框）；不传则不渲染笔。 */
   onRenameEmployee?: () => void
+  /** 历史任务引用默认 @ 执行者：切到执行者单聊（任务会话不传）。 */
+  onOpenEmployee?: (employeeId: string) => void
+  /** 切会话后待发送 payload（仅内部任务引用链路使用）。 */
+  initialSend?: string
+  onInitialSendConsumed?: () => void
+  /** 行点击直达任务详情页（任务列表 / 任务引用卡片）；未注入 = 不可点。 */
+  onOpenTask?: (taskId: string, taskTitle: string) => void
 }) {
   /**
    * 右侧分屏（打开回复里的网址 / 本地文件）：与主程序 Chat 页共用同一个公共 hook。
@@ -274,6 +283,20 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 本面板只负责渲染 `<SplitLayout>` 与头部那个开关按钮。
    */
   const split = useSplitWorkspace()
+  /** 打开当前员工单聊工作目录：取后端解析后的员工根目录，在右侧分屏目录浏览视图打开。 */
+  const openWorkspaceDir = async (): Promise<void> => {
+    try {
+      const res = await rpc.workspaceArtifacts(`emp:${employeeId}`)
+      const root = res.groups[0]?.root
+      if (!root) {
+        window.alert('未找到该员工的工作目录。')
+        return
+      }
+      split.openTab({ kind: 'folder', path: root })
+    } catch (err) {
+      window.alert(`打开工作目录失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
   /** chatOpen 结果（含真实 DSH sessionId）；null = 尚未就绪或打开失败。这是「当前主线」。 */
   const [chatSession, setChatSession] = useState<EmployeeChatOpenResult | null>(null)
   /**
@@ -323,6 +346,12 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 并把输入盒上两角改直角 —— 与引用条「附着在输入盒上沿」的观感一致。无附件时回到 0。
    */
   const [attachRailH, setAttachRailH] = useState(0)
+  /**
+   * 发送瞬间把附件横条**视觉收起**（2026-12-02）：数据仍留在暂存桶里，
+   * `useChatSession` 提交时要拿它上传（onAttachmentsConsumed 在 prompt 受理成功后才真 clear）。
+   * 这样点发送的同一帧，正文 / 引用条 / 附件 chip 一起消失；提交失败再原样放回。
+   */
+  const [attachmentsHidden, setAttachmentsHidden] = useState(false)
 
   /**
    * 模型调用链开关（设置 · 通用 · 模型调用链；真源 = config.yml 的 `modelChainEnabled`，
@@ -739,13 +768,14 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       })
     return () => { alive = false }
   }, [rpc, tasksOpen])
-  /** 当前任务：未完成且未叫停；执行中在前、按开工时间倒序，排队按创建时间倒序。 */
-  const activeEmpTasks = useMemo(() => {
-    const run = empTasks.filter((t) => t.cancelledAt === null && t.status === 'in_progress')
-      .sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
-    const wait = empTasks.filter((t) => t.cancelledAt === null && t.status === 'pending')
-      .sort((a, b) => b.createdAt - a.createdAt)
-    return [...run, ...wait]
+  /** 执行中（非终态）+ 历史任务（终态）；执行中按开工时间倒序，历史按创建时间倒序。 */
+  const { activeEmpTasks, historyEmpTasks } = useMemo(() => {
+    const active: TeamTaskWire[] = []
+    const history: TeamTaskWire[] = []
+    for (const t of empTasks) (isTerminalPhase(taskPhase(t)) ? history : active).push(t)
+    active.sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
+    history.sort((a, b) => b.createdAt - a.createdAt)
+    return { activeEmpTasks: active, historyEmpTasks: history }
   }, [empTasks])
   const stopTask = async (t: TeamTaskWire): Promise<void> => {
     if (stopBusyId !== null) return
@@ -765,7 +795,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   /** 输入框可否发送：会话已 open、不在只读态，且正文或附件至少一个非空。
    *  foldCount = 折叠粘贴 chip 数（chip 状态在 ChatComposer 内部，经 onFoldedChange 上报）。 */
   const [foldCount, setFoldCount] = useState(0)
-  const hasPayload = draft.trim() !== '' || attachments.items.length > 0 || foldCount > 0
+  const hasPayload = draft.trim() !== '' || (!attachmentsHidden && attachments.items.length > 0) || foldCount > 0
   /**
    * 发送一条消息（可带附件）。
    *
@@ -855,8 +885,16 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     const body = composeFileRefs(attachments.fileRefs(), text.trim())
     if (body.trim() === '' && attachments.items.length === 0) return
     // 引用只在发送时并入 payload：`<quote …>` + 提示行 + 正文（与新建任务 Chat 页同一编解码器）
-    const payload = quotes.length > 0 ? encodeQuotes(quotes, body) : body
+    const payload = quotes.length > 0 ? encodeQuotes(quotes, encodeTaskRefs(body)) : encodeTaskRefs(body)
+    // # 历史任务只作上下文材料，不再自动切到任务执行者的单聊；要找谁，正文显式 @ / 点名。
+    // 2026-12-02：点发送即清「正文 / 引用条 / 附件横条」三件套（对齐主程序 Chat 页
+    // onSend 里 setQuotes([]) 的口径）。附件只做视觉收起：单聊是发送时才上传，
+    // 暂存桶要留到 useChatSession#onAttachmentsConsumed（prompt 受理成功）才真清。
+    // 提交失败时正文 / 引用 / 附件一起原样放回，用户可直接重发。
+    const quotesBefore = quotes
     setDraft('')
+    setQuotes([])
+    setAttachmentsHidden(true)
     // 执行中追加消息模式（2026-11-04 配置化）：真源 = config.yml `employeeModule` 键的
     // chat.followupMode（默认 steer=打断）。与后端 sendChat 同读同一份配置（现读，改完即生效）；
     // 传显式 mode 覆盖 useChatSession.submit 的全局默认（壳 Chat 页走它自己的 followupMode 配置）。
@@ -868,14 +906,30 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
       // config 桥抖动 → 用默认打断（人发消息的语义），与后端回落一致，不阻断发送。
       logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'sendMessage.followupMode' }, err)
     }
-    const accepted = await chat.submit(payload, { mode: followupMode })
+    let accepted = false
+    try {
+      accepted = await chat.submit(payload, { mode: followupMode })
+    } catch (err) {
+      logCatch(log(), { file: 'dasep-modules/dasep-employee/frontend/workspaces/employees/ChatPanel.tsx', fn: 'sendMessage.submit' }, err)
+    } finally {
+      // 无论受理成功 / 失败 / 抛错都解除视觉收起：成功时 onAttachmentsConsumed 已清桶，
+      // 失败时桶里附件还在，横条自然重现。
+      setAttachmentsHidden(false)
+    }
     if (!accepted) {
       setDraft(text)
-    } else {
-      // 受理成功才清引用条；失败则保留，用户可直接重发（引用不会丢）
-      setQuotes([])
+      setQuotes(quotesBefore)
     }
   }
+
+  // 任务引用把会话切到执行者后：等目标主线 open 完成，只自动发送一次。
+  const initialSendConsumedRef = useRef(false)
+  useEffect(() => {
+    if (initialSend === undefined || chatSession === null || initialSendConsumedRef.current) return
+    initialSendConsumedRef.current = true
+    onInitialSendConsumed?.()
+    void sendMessage(initialSend)
+  }, [initialSend, chatSession]) // eslint-disable-line react-hooks/exhaustive-deps -- sendMessage 闭包随会话就绪固定
 
   /** 头像节点（头部与每条 AI 消息共用同一口径：自选 avatar → 同名模板 → 默认蓝人形）。 */
   const avatar = avatarById(employee?.avatar) ?? employeeAvatar(employee?.name ?? '')
@@ -983,6 +1037,15 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           </div>
         ) : (
           <div className={styles.ssnWrap}>
+            <button
+              type="button"
+              className={styles.headGhost}
+              title="打开当前员工工作目录（在右侧浏览文件 / 子文件夹）"
+              onClick={() => void openWorkspaceDir()}
+            >
+              {ICONS['folder']}
+              工作目录
+            </button>
             <button
               type="button"
               className={tasksOpen ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
@@ -1095,6 +1158,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
               executorMentionName={employee?.name ?? employeeId}
               executorAvatar={avatarNode}
               onQuote={quoteReply}
+              onOpenTask={onOpenTask}
               jump={quoteJump}
               onDelete={handleDeleteMessages}
               // 多选进行中 → 父级收起输入框（让位给「已选 N 条 / 取消 / 删除」操作条）
@@ -1178,6 +1242,13 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           待发送附件横条悬浮在输入盒上沿之外（attachmentsSlot 由组件渲染在同一层级）。
           **多选删除时整块收起**（multiSelect）：输入区让位给操作条，与主程序一致。 */}
       {!multiSelect && (
+      <>
+      {/* 2026-12-02：问询卡走文档流，插在消息流与输入盒之间，把内容撑上去而非悬浮覆盖。 */}
+      <UserQuestionLayer
+        placement="inline"
+        className={styles.askFlow}
+        scopes={[followSessionId ?? '', 'global']}
+      />
       <ChatComposer
         value={draft}
         onChange={setDraft}
@@ -1185,6 +1256,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         placeholder={employee?.kind === 'lead' ? LEAD_CHAT_PLACEHOLDER : CHAT_PLACEHOLDER}
         sendDisabled={chatSession === null || !hasPayload}
         onFoldedChange={setFoldCount}
+        loadTaskRefs={(query) => rpc.taskRefs({ employeeId }, query)}
         busy={chat.working}
         onStop={() => chat.cancel()}
         onPickFiles={(files) => attachments.addFiles(files)}
@@ -1195,7 +1267,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         }}
         attachmentsSlot={
           <ComposerAttachments
-            items={attachments.items}
+            items={attachmentsHidden ? [] : attachments.items}
             onRemove={attachments.remove}
             onHeight={setAttachRailH}
           />
@@ -1209,24 +1281,23 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           onJump: q.seq !== null ? () => jumpToQuote(q) : undefined,
         }))}
         overlay={
-          <>
-            <UserQuestionLayer scopes={[followSessionId ?? '', 'global']} />
-            {/* 单聊没有管家代批：授权请求一律在本窗口等真人点。 */}
-            <ApprovalAskLayer scopes={followSessionId === null ? [] : [followSessionId]} />
-          </>
+          <ApprovalAskLayer scopes={followSessionId === null ? [] : [followSessionId]} />
         }
       />
+      </>
       )}
       {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨群聊的当前任务） */}
       {tasksOpen && (
         <TaskListPanel
           title={`${employee?.name ?? '员工'} 的任务`}
-          tasks={activeEmpTasks}
+          activeTasks={activeEmpTasks}
+          historyTasks={historyEmpTasks}
           empNameOf={(id) => (id === null ? '未分配' : (taskNames.emp[id] ?? '未知员工'))}
           teamNameOf={(id) => taskNames.team[id] ?? ''}
           stopBusyId={stopBusyId}
           onClose={() => setTasksOpen(false)}
           onStop={(t) => void stopTask(t)}
+          onOpenTask={onOpenTask}
           onQuote={(t) => quoteReply({
             messageId: null,
             seq: null,

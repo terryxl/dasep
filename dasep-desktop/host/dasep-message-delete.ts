@@ -216,28 +216,40 @@ export function apply(ctx: unknown): void {
   }
 
   /**
-   * 按 messageId 定位当前 surface 中的目标节点（一次快照定位，按 surface 顺序）。
-   * `idx` = 该节点在 `surface.nodes` 里的下标，供相邻目标合并连续区间用
-   * （surface 相邻 ≠ seq 相邻：替换会在旧位置落高 seq 新节点，必须按 nodes 序判邻接）。
+   * 按 messageId 定位目标节点。
+   *
+   * 2026-12-04：只扫 `surface.nodes` 会漏掉**已被自动压缩折叠、但视图仍刻意保留**的历史消息
+   * （useChatSession 明确不按 compaction replace 剔视图）。用户照样能勾选它们，宿主却回
+   * `missing`，表现就是「删不了」。因此除了当前 surface，还要按 seq 扫一遍事件历史，
+   * 对压缩前的原事件补一条删除载体；model context 里本来就没有它们，补 replace 只修视图。
    */
   function locateTargets(
     session: SessionLike,
     wanted: ReadonlySet<string>,
   ): { seq: number; idx: number; event: EventLike }[] {
-    const targets: { seq: number; idx: number; event: EventLike }[] = []
+    const found = new Map<number, { seq: number; idx: number; event: EventLike }>()
     let idx = 0
     for (const seq of session.surface.nodes) {
       const event = session.eventAt(seq)
       if (event !== undefined) {
         const id = messageIdOf(event)
-        if (id !== undefined && wanted.has(id)) targets.push({ seq, idx, event })
+        if (id !== undefined && wanted.has(id)) found.set(seq, { seq, idx, event })
       }
       idx += 1
     }
-    return targets
+    // 历史补扫：上限取当前 surface 的最大 seq —— 被压缩掉的原事件 seq 一定小于它。
+    const maxSeq = session.surface.nodes.reduce((m, s) => Math.max(m, s), 0)
+    for (let seq = 1; seq <= maxSeq; seq += 1) {
+      if (found.has(seq)) continue
+      const event = session.eventAt(seq)
+      if (event === undefined) continue
+      const id = messageIdOf(event)
+      if (id !== undefined && wanted.has(id)) found.set(seq, { seq, idx: seq, event })
+    }
+    return [...found.values()].sort((a, b) => a.seq - b.seq)
   }
 
-  /** 一段连续扇区：surface 上相邻的目标节点合并成一次范围替换。 */
+  /** 一段连续扇区：seq 相邻的目标节点合并成一次范围替换（含被压缩折叠的历史节点）。 */
   interface TargetRun {
     /** 替换区间（surface 位置 span，start≤end，单节点时相等）。 */
     start: number
@@ -256,7 +268,7 @@ export function apply(ctx: unknown): void {
     for (const t of targets) {
       const id = messageIdOf(t.event)
       const last = runs[runs.length - 1]
-      if (last !== undefined && t.idx === last.endIdx + 1) {
+      if (last !== undefined && t.seq === last.end + 1) {
         last.end = t.seq
         last.endIdx = t.idx
         last.seqs.push(t.seq)
@@ -368,7 +380,8 @@ export function apply(ctx: unknown): void {
         }
         const wanted = new Set<string>(ids as string[])
         const targets = locateTargets(session, wanted)
-        const missing = [...wanted].filter((id) => !targets.some((t) => messageIdOf(t.event) === id))
+        const surfaceSeqs = new Set(session.surface.nodes)
+        const initialMissing = [...wanted].filter((id) => !targets.some((t) => messageIdOf(t.event) === id))
         /* ── 2026-11-04 恢复写入：turn-less user/message 替换载体（compaction checkpoint 同形）──
          * 2026-11-03 曾因「v4 无合法回合外删除」整体停写（见文件头三条教训：合成 turn 复用、
          * 空 system/message 无合法 source、assistant 不许带 sourceEventSeqs）。本配方绕开全部
@@ -382,19 +395,31 @@ export function apply(ctx: unknown): void {
         const removedIds: string[] = []
         const runs = groupRuns(targets)
         for (const run of runs) {
-          session.append('user/message', {
-            // 载体自成一条消息：id 用全新 uuid，source 标记删除插件（不渲染的依据之一）。
-            id: randomUUID(),
-            role: 'user',
-            source: { kind: 'dasep-message-delete' },
-            // 零宽空格：校验器非空、对模型无字面文本（文件头教训 b）。
-            content: [{ type: 'text', text: '\u200B' }],
-          }, {
-            surfaceOp: { op: 'replace', startSeq: run.start, endSeq: run.end },
-            sourceEventSeqs: run.seqs,
-          })
-          removedIds.push(...run.messageIds)
+          const historyOnly = run.seqs.every((seq) => !surfaceSeqs.has(seq))
+          try {
+            session.append('user/message', {
+              // 载体自成一条消息：id 用全新 uuid，source 标记删除插件（不渲染的依据之一）。
+              id: randomUUID(),
+              role: 'user',
+              source: { kind: 'dasep-message-delete' },
+              // 零宽空格：校验器非空、对模型无字面文本（文件头教训 b）。
+              content: [{ type: 'text', text: '\u200B' }],
+            }, {
+              surfaceOp: { op: 'replace', startSeq: run.start, endSeq: run.end },
+              sourceEventSeqs: run.seqs,
+            })
+            removedIds.push(...run.messageIds)
+          } catch (err) {
+            // 压缩前的历史节点不在当前 surface：DSH 若拒绝补 replace，不阻断本次删除，
+            // 这些 id 继续计入 missing（前端可据此从本地视图剔除），当前 surface 的目标照常删。
+            if (!historyOnly) throw err
+            log().warn('压缩历史消息的删除载体追加失败（保留 missing，不阻断本次删除）', {
+              where: `${WHERE.file}#${WHERE.fn}.historyReplace`,
+              fields: { sessionId, seqs: run.seqs, error: err instanceof Error ? err.message : String(err) },
+            })
+          }
         }
+        const missing = [...new Set([...initialMissing, ...[...wanted].filter((id) => !removedIds.includes(id))])]
         if (removedIds.length > 0) {
           // 持久化检查点（fail-open）：等缓冲事件落盘；失败不回滚 —— append 落地即权威，
           // 落盘由 DSH 检查点策略兜底（进程崩溃最多丢最后一批未检查点事件，与官方行为一致）。

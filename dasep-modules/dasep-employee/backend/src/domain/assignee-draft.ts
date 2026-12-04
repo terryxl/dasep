@@ -16,7 +16,10 @@ export function draftAssigneeForTask(
     custom: string,
 ): TeamDraftEmployee {
     const title = titles[0] ?? '待分配任务'
-    const frontend = /前端|H5|页面|网页|Vue|React|Web/i.test(title)
+    // 岗位判据要能覆盖「按任务目标补人」的常见说法；2026-12-02 实证：引用块还原出的
+    // 目标是「官网首页 H5 静态页面实现」，旧正则只认 H5/页面，遇到「官网/站点/UI/样式」
+    // 等说法会误落成通用「任务执行专员」。
+    const frontend = /前端|H5|页面|网页|官网|站点|网站|Vue|React|Web|UI|样式|CSS|SCSS|交互/i.test(title)
     const name = (custom.trim() !== '' ? custom.trim() : frontend ? '前端开发工程师' : '任务执行专员').slice(0, 24)
     return {
         key: `assignee-${Date.now().toString(36)}`,

@@ -43,6 +43,7 @@ import type { MatchScore } from './matching.js'
 // 2026-12-01：真人 @ 指派「这个人擅不擅长」的是非题（能力域交集，见 domain/capability-domain.ts）。
 // 与「没人指定时挑谁」的 scoreEmployee（相对排序、含负载/成功率）是两件事，不要混用。
 import { capabilityFit } from './domain/capability-domain.ts'
+import { taskRefsOf } from './domain/task-ref-routing.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { createDmChatService } from './dm-chat-service.ts'
 import { afterAccept, afterComplete, announceReviewed, approveAndStart, cancelDependentsOf, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
@@ -524,6 +525,44 @@ export interface TeamChatChainSession {
   anchors?: TeamChatChainAnchor[]
 }
 
+/**
+ * 后台自动注入到员工单聊的消息前缀（不是真人在聊天框里敲的）。
+ *
+ * 典型来源：Lead 选择框闭环回执（lead-intent-assignee-chooser）、任务收口系统汇总、会议提醒。
+ * 这些消息会让员工模型自动回一轮，进而推进会话 updatedAt —— 侧栏把它算成「未读绿点」，
+ * 但真人根本没错过任何对话。2026-12-04 实报：管家单聊很久没人说话，却一直亮绿点。
+ */
+const AUTO_INJECTED_MESSAGE_PREFIXES: readonly string[] = [
+  '[团队讨论·',
+  '[任务收口·系统]',
+  '[会议提醒·',
+]
+
+interface ChatSessionMessageLike {
+  role: 'user' | 'assistant' | 'system' | 'tool'
+  content: string
+  createdAt: number
+}
+
+/**
+ * 取「最新一轮后台自动注入问答」里最后一条消息的 createdAt；没有自动轮次返回 0。
+ *
+ * 判据：user 消息命中自动前缀 → 开启自动轮；后续所有非 user 消息（assistant / tool / system）
+ * 都算这一轮；遇到真人 user 消息立即收口，之后的回复不再算自动。
+ */
+export function lastAutoReplyAt(messages: readonly ChatSessionMessageLike[]): number {
+  let autoRun = false
+  let last = 0
+  for (const m of messages) {
+    if (m.role === 'user') {
+      autoRun = AUTO_INJECTED_MESSAGE_PREFIXES.some((p) => m.content.startsWith(p))
+      continue
+    }
+    if (autoRun && m.createdAt > last) last = m.createdAt
+  }
+  return last
+}
+
 export function employeeChannelMethods(
   employeeStore: IEmployeeStore,
   teamStore: ITeamStore,
@@ -612,8 +651,6 @@ export function employeeChannelMethods(
     teams: teamStore,
     employees: employeeStore,
     mailbox: mailboxService,
-    // 2026-12-01：交付小结里的【待确认】落成结构化补问；工单运行时未装配时静默跳过。
-    docConfirm: (input) => ticketService?.askDocConfirm(input),
   }
   /**
    * 求助/答复的窄依赖（与员工工具、tick 共用 `employee-task-ask.ts`）。
@@ -858,6 +895,8 @@ export function employeeChannelMethods(
       const [employees, teams] = await Promise.all([employeeStore.list(), teamStore.list()])
       const out: EmployeeConversation[] = []
       for (const emp of employees) {
+        // 停用员工不在会话列表里出现（侧栏仍由管理接口灰显，可重新启用/删除）。
+        if (emp.status !== 'active') continue
         const sessions = await sessionStore.listByEmployee(emp.id)
         const chat = sessions.find((s) => s.chatKind === 'chat')
         if (chat === undefined) continue
@@ -996,6 +1035,13 @@ export function employeeChannelMethods(
        * 空会话不该提示未读，所以由后端给出「有没有内容」这个事实，前端据此收敛。
        */
       messageCount: number
+      /**
+       * 最新一轮「后台自动注入 → 模型自动回复」的结束时间（ms；没有则 0）。
+       *
+       * 2026-12-04：Lead 选择框回执被投喂进单聊后，模型自动回了一轮，会话 updatedAt 前进，
+       * 侧栏便一直显示未读绿点，但真人并没有错过任何对话。前端据此抑制这类假未读。
+       */
+      lastAutoAt: number
     }>> => {
       const rows = (await sessionStore.listActiveChatSessions()).filter((s) => s.chatKind !== 'task')
       const out: Array<{
@@ -1005,14 +1051,17 @@ export function employeeChannelMethods(
         sessionId: string
         lastActiveAt: number
         messageCount: number
+        lastAutoAt: number
       }> = []
       for (const r of rows) {
         let messageCount = 0
+        let lastAutoAt = 0
         if (sessionMessages !== undefined) {
           try {
             // 只取一小段判断「非空」即可（limit=20 够用，不为一枚状态点扫全表）。
             const msgs = await sessionMessages.listBySession(r.sessionId, { limit: 20 })
             messageCount = msgs.filter((m) => m.role === 'user' || m.role === 'assistant').length
+            lastAutoAt = lastAutoReplyAt(msgs)
           } catch {
             // 镜像表未就绪 → 记 0（前端按「无内容」处理，不显示假绿点）
           }
@@ -1024,6 +1073,7 @@ export function employeeChannelMethods(
           sessionId: r.sessionId,
           lastActiveAt: r.lastActiveAt,
           messageCount,
+          lastAutoAt,
         })
       }
       // 调用频率是可观测契约：前端的 5s 轮询已于 2026-11-14 撤除，正常只应在
@@ -1400,6 +1450,60 @@ export function employeeChannelMethods(
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/create', target: title, detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId ?? null }) })
       log().info('任务已创建', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskCreate', fields: { taskId: task.id, teamId, ownerId: task.ownerId ?? null, title: title.slice(0, 200) } })
       return task
+    },
+    /** 输入框 # 历史任务：主任务优先、按创建时间倒序，并补真实分配者。 */
+    'employee/taskRefs': async (args) => {
+      const teamId = typeof args.teamId === 'string' && args.teamId !== '' ? args.teamId : null
+      const employeeId = typeof args.employeeId === 'string' && args.employeeId !== '' ? args.employeeId : null
+      // 2026-12-03：query 下推——先按标题过滤再逐任务补审计/员工详情，避免每敲一个字全量 N+1。
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : ''
+      if (teamId === null && employeeId === null) throw new Error('teamId / employeeId 至少传一个')
+      let tasks = teamId !== null
+        ? await taskBoardStore.listByTeam(teamId)
+        : (await taskBoardStore.listByTeams((await teamStore.list()).map((t) => t.id))).filter((t) => t.ownerId === employeeId)
+      if (query !== '') {
+        // 标题 / 执行者名可无成本预筛；两者都没命中时保留全量，让前端继续按审计里的分配者名过滤。
+        const allEmployees = await employeeStore.list().catch(() => [] as EmployeeDetail[])
+        const nameById = new Map(allEmployees.map((e) => [e.id, e.name.toLowerCase()]))
+        const cheapHits = tasks.filter(
+          (t) => t.title.toLowerCase().includes(query) || (t.ownerId !== null && (nameById.get(t.ownerId) ?? '').includes(query)),
+        )
+        if (cheapHits.length > 0) tasks = cheapHits
+      }
+      // 主/子任务都回（前端按 parentTaskId 归主子组）；主任务口径 = 无父任务。
+      // 不再在后端按主任务截断：子任务要挂到对应主任务名下，丢了就成了孤立行。
+      const out = []
+      for (const task of tasks) {
+        // 已取消 / 死信是无主终态：引用它们无法落到执行者，只会误触发管家兜底，不进 # 候选。
+        if (task.status === 'cancelled' || task.status === 'dead_letter') continue
+        const owner = task.ownerId === null ? undefined : await employeeStore.get(task.ownerId)
+        let assignerId: string | null = null
+        let assignerKind: 'human' | 'employee' | 'unknown' = 'unknown'
+        let assignerName = '分配者未知'
+        const events = await auditStore.list({ taskId: task.id, limit: 200 }).catch((): AuditRecord[] => [])
+        const assignEvent = events.find((e) => /^task\/(create|assign|plan|reassign)/.test(e.action))
+        if (assignEvent !== undefined) {
+          if (assignEvent.actorKind === 'employee' && assignEvent.employeeId !== null) {
+            const actor = await employeeStore.get(assignEvent.employeeId)
+            assignerId = assignEvent.employeeId
+            assignerKind = 'employee'
+            assignerName = actor?.name ?? '员工（已删除）'
+          } else if (assignEvent.actorKind === 'human') {
+            assignerKind = 'human'
+            assignerName = '真人'
+          }
+        }
+        out.push({
+          id: task.id, title: task.title,
+          parentTaskId: task.parentTaskId,
+          assignerId, assignerName, assignerKind,
+          assigneeId: task.ownerId, assigneeName: owner?.name ?? (task.ownerId === null ? '待认领' : '员工（已删除）'),
+          createdAt: task.createdAt,
+        })
+      }
+      // 主任务按最新时间优先（组内子任务顺序由前端排）；总量兜底，避免超大群一次灌爆。
+      out.sort((a, b) => b.createdAt - a.createdAt)
+      return out.slice(0, 300)
     },
     'employee/taskList': async (args): Promise<TeamTask[]> => {
       // P1-2：支持 teamIds 批量拉取（IN 查询），把「按团队数扇出」收敛为单次调用；空则回落单团队（保持旧语义）。
@@ -2363,7 +2467,33 @@ export function employeeChannelMethods(
         // 与 teamChatFollowup / teamChatTransfer 共用一份（2026-11-09 补漏）。
         assertHumanMember(team, senderId)
       }
-      const msg = await chatStore.send({ teamId, senderKind, senderId, senderName, content })
+      // 历史任务引用随消息落 taskIds：quote 卡与「本次任务」元数据口径一致（不是派发播报，
+      // useTeamTaskCards 按其文案白名单不会误挂拆分卡）。解析必须早于落库，后端路由也复用它。
+      const quotedEarly = splitQuotes(content)
+      const refTaskIds = taskRefsOf(quotedEarly.quotes)
+      // # 历史任务引用：卡片只带标题/id 不够用。按 id 回查任务板的真实交付小结，
+      // 拼成显式材料块随投喂一起给管家，避免它拿工作区里同名/相近文件猜来源。
+      const refDetails: string[] = []
+      for (const taskId of refTaskIds) {
+        const task = await taskBoardStore.get(taskId).catch(() => undefined)
+        if (task === undefined || task.teamId !== teamId) continue
+        const ownerName = task.ownerId === null ? '未指派' : (await employeeStore.get(task.ownerId).catch(() => undefined))?.name ?? '未知员工'
+        const summary = task.resultSummary?.trim() !== '' ? task.resultSummary!.trim() : '（无交付小结）'
+        refDetails.push(
+            `- 任务「${task.title}」（id ${task.id}，状态 ${task.status}，负责人 ${ownerName}）\n` +
+            `  交付小结：${summary.length > 1500 ? `${summary.slice(0, 1500)}…` : summary}`,
+        )
+      }
+      const taskRefMaterial = refDetails.length === 0
+        ? ''
+        : [
+            '【引用材料（系统按任务 id 从任务板取；这是本次提问的真实依据，优先于工作区里同名/相近文件）】',
+            ...refDetails,
+          ].join('\n')
+      const taskRefContext = taskRefMaterial === ''
+        ? ''
+        : `\n${taskRefMaterial}\n拆任务时把上述任务 id 原样填进 task_assign 的 sourceTaskIds，并在 description 里写明依据哪几份材料。`
+      const msg = await chatStore.send({ teamId, senderKind, senderId, senderName, content, taskIds: refTaskIds })
       // 关键节点：群聊消息已落库（真人/员工发言入口）。
       log().info('群聊消息已落库', {
         where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend',
@@ -2385,7 +2515,10 @@ export function employeeChannelMethods(
         if (lead !== undefined) {
           const empCfg = getEmployeeModuleSettings().longConversation
           const feedMaxChars = empCfg.dialog.feedTruncateChars
-          const truncated = content.length > feedMaxChars
+          // 截断额度只按真人敲的正文计；引用块（回复摘录 / # 历史任务）是结构化上下文，
+          // 不计入「消息过长」，否则引用一条长任务就会误触发截断回执。
+          const bodyChars = quotedEarly.body.trim().length
+          const truncated = bodyChars > feedMaxChars
           let feedText = truncated ? content.slice(0, feedMaxChars) : content
           // 2026-11-09 修：截断分支此前从不置 mode，审计里恒为 'none'（摘要兜底才写 'summary'），
           // 于是「这次到底是硬截断还是摘要」在审计上不可分辨。
@@ -2412,6 +2545,8 @@ export function employeeChannelMethods(
               logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.longMessageFallback' }, err, { teamId, chars: content.length })
             }
           }
+          // 材料块独立于截断/摘要逻辑：用户正文再长，引用的任务 id 与交付小结也必须完整到管家。
+          if (taskRefContext !== '') feedText = `${feedText}${taskRefContext}`
           // 花名册：团队成员 ∪ 全库在职员工（与 IM 入口 / Lead 意图消费者口径一致）。
           // 此前只含团队成员 → 群聊里叫一个「不在本团队」的员工（如人事助理小丽）永远匹配不到，
           // 消息被错投给 Lead（表现为「叫小丽没反应」）。扩池后任何在职员工都能被昵称/@ 直达；
@@ -2440,9 +2575,12 @@ export function employeeChannelMethods(
           //     显式 @ 与句首称呼都是人当场敲的指派，引用让位；引用对象没参与路由时补透明回执
           //     （见 formatMentionOverQuoteHint，仅显式 @ 场景）。
           //   ④ Lead 兜底投喂仍用含引用块的原始全文（Lead 需要引用上下文做分析）。
-          const quoted = splitQuotes(content)
+          const quoted = quotedEarly
           const mentionBody = quoted.body
-          const mentions = parseMentions(mentionBody, roster)
+          const bodyMentions = parseMentions(mentionBody, roster)
+          // # 历史任务是**上下文材料**，不再等价 @ 执行者：没显式 @ 就照常走管家主路径。
+          // 多 owner 引用因此不会触发多目标拦截，也不抢真人当场点名的优先级。
+          const mentions = bodyMentions
           // 关键节点：@ 解析结果（谁被点名 → 谁接收）。
           log().info('群聊 @ 解析结果', {
             where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.mentions',
@@ -2667,7 +2805,7 @@ export function employeeChannelMethods(
                 // 2026-11-25：不再断言「这不是任务」。那句硬话会把一次误判直接变成任务的死因
                 // （模型严格照做：不建任务、不调工具、只回一句「收到」）。改成软约束：模型若看出
                 // 这其实是活，可以在同一轮里按任务处理（派活工具本来就在它的 wire 里）。
-                const chatBody = `[群聊·${senderName}] ${content}\n（若这句其实是要派的活，按任务处理：先建任务/派任务再回话；若只是寒暄或闲聊，用一两句话自然回应即可。不要输出分析过程或 Markdown 代码块围栏。）`
+                const chatBody = `[群聊·${senderName}] ${content}${taskRefMaterial === '' ? '' : `\n${taskRefMaterial}`}\n（若这句其实是要派的活，按任务处理：先建任务/派任务再回话；若只是寒暄或闲聊，用一两句话自然回应即可。不要输出分析过程或 Markdown 代码块围栏。）`
                 try {
                     await sessionService.sendTeamChat(emp.id, teamId, chatBody)
                     auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/direct-reply', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intent, source: intentSource }) })
@@ -2746,7 +2884,7 @@ export function employeeChannelMethods(
             // 放在 running 检查之后：管家正在跑时先走上方的追加语义（steer/queue），不抢跑。
             // 模型降级（intentSource='fallback'）也走这里 —— 正好把「拿不准」交给管家自己判。
             if (emp.kind === 'lead') {
-                const leadBody = `[群聊·${senderName}] ${content}\n（这是交给团队管家的活：先 team_task_status 看板上已有什么、避免重复派，再 task_assign 拆给具体的人并写清可验收的标题；派完用 team_chat_say 在群里播报分工。你自己不用背任务，不要给自己建任务。团队缺人时只在群里说明并等真人补人，禁止新建团队另起炉灶。）`
+                const leadBody = `[群聊·${senderName}] ${content}${taskRefContext}\n（这是交给团队管家的活：先 team_task_status 看板上已有什么、避免重复派，再 task_assign 拆给具体的人并写清可验收的标题；派完用 team_chat_say 在群里播报分工。你自己不用背任务，不要给自己建任务。团队缺人时只在群里说明并等真人补人，禁止新建团队另起炉灶。）`
                 try {
                     const fed = await sessionService.sendTeamChat(emp.id, teamId, leadBody)
                     runningTurns?.markRunning({ teamId, employeeId: emp.id, sessionId: fed.sessionId })
@@ -2846,12 +2984,14 @@ export function employeeChannelMethods(
                 const proposed = await taskBoardStore.create({
                   teamId,
                   title: taskTitle,
+                  description: taskRefMaterial === '' ? undefined : taskRefMaterial,
                   ownerId: emp.id,
                   sourceKey,
                   originKind: 'team',
                   originKey: teamId,
                   dispatchState: 'proposed',
                   assignSource: 'human-direct',
+                  sourceRefTaskIds: refTaskIds,
                 })
                 await say(
                   `「${emp.name}」和这活不对口：${fit.reasons[0] ?? ''}。已先建成**待确认派发**，还没叫醒他。` +
@@ -2869,7 +3009,7 @@ export function employeeChannelMethods(
                 })
                 return
               }
-              const task = await taskBoardStore.create({ teamId, title: taskTitle, ownerId: emp.id, sourceKey, originKind: 'team', originKey: teamId, assignSource: 'human-direct' })
+              const task = await taskBoardStore.create({ teamId, title: taskTitle, description: taskRefMaterial === '' ? undefined : taskRefMaterial, ownerId: emp.id, sourceKey, originKind: 'team', originKey: teamId, assignSource: 'human-direct', sourceRefTaskIds: refTaskIds })
               const claimed = await taskBoardStore.claim(task.id, task.revision, emp.id)
               const fromId = lead.leadEmployeeId ?? emp.id
               await mailboxService.dispatchTask(emp.id, fromId, { id: claimed.id, title: claimed.title, teamId })
@@ -2951,10 +3091,10 @@ export function employeeChannelMethods(
               if (truncated) {
                 const notice =
                   feedMode === 'summary'
-                    ? `消息较长（${content.length} 字），已提炼要点转交管家，如需完整上下文请分段发送或直接 @ 指定员工。`
-                    : `消息较长（${content.length} 字），已转交管家处理前 ${feedMaxChars} 字，如需完整上下文请分段发送或直接 @ 指定员工。`
+                    ? `消息较长（${bodyChars} 字），已提炼要点转交管家，如需完整上下文请分段发送或直接 @ 指定员工。`
+                    : `消息较长（${bodyChars} 字），已转交管家处理前 ${feedMaxChars} 字，如需完整上下文请分段发送或直接 @ 指定员工。`
                 await say(notice)
-                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/long-truncated', target: senderName, detailJson: JSON.stringify({ chars: content.length, fed: feedMode === 'summary' ? feedText.length : feedMaxChars, mode: feedMode }) })
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/long-truncated', target: senderName, detailJson: JSON.stringify({ chars: bodyChars, fed: feedMode === 'summary' ? feedText.length : feedMaxChars, mode: feedMode }) })
               }
               return true
             } catch (err) {
@@ -3115,7 +3255,7 @@ export function employeeChannelMethods(
      * 运行轮次登记由 mailbox 投喂成功时写入（TTL 10min）；isLead 供前端区分默认目标
      * （无 @ → Lead 在跑就投 Lead；@ 谁且谁在跑 → 投谁）。
      */
-    'employee/teamChatRunning': async (args): Promise<Array<import('./employee-running-turns.js').EmployeeRunningTurn & { isLead: boolean; queued: number }>> => {
+    'employee/teamChatRunning': async (args): Promise<Array<import('./employee-running-turns.js').EmployeeRunningTurn & { isLead: boolean; queued: number; employeeName: string }>> => {
       const teamId = requireString(args.teamId, 'teamId')
       const running = runningTurns?.listByTeam(teamId) ?? []
       // 待办队列条数（2026-11-03）：与运行态同一次轮询返回，前端唤醒行上直接显示
@@ -3161,7 +3301,19 @@ export function employeeChannelMethods(
           log().warn('待办队列机会式排空失败（下轮重试）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatRunning.drain', fields: { teamId, error: String(err) } })
         }
       }
-      return running.map((t) => ({ ...t, isLead: leadId !== null && t.employeeId === leadId, queued: queuedByEmployee.get(t.employeeId) ?? 0 }))
+      // 员工名随 running 一起返回（2026-12-02）：新建员工被即时派活时，前端 members 快照
+      // 还没刷新，占位行查不到名字只会显示「成员」。后端这里直接按 employeeId 查权威名，
+      // 前端占位行优先用它，不必等左侧列表刷新。查不到回落空串（前端再回落成员表）。
+      const runningWithName = await Promise.all(running.map(async (t) => {
+        let employeeName = ''
+        try {
+          employeeName = (await employeeStore.get(t.employeeId))?.name ?? ''
+        } catch {
+          employeeName = ''
+        }
+        return { ...t, isLead: leadId !== null && t.employeeId === leadId, queued: queuedByEmployee.get(t.employeeId) ?? 0, employeeName }
+      }))
+      return runningWithName
     },
     /**
      * 群聊叫停（2026-11-06 方案 A · 群聊③停止处理）：打断本团队运行中员工的当前轮。
@@ -3294,7 +3446,9 @@ export function employeeChannelMethods(
       const strictMode = moduleRouterCfg.strictMode
       const routerModel = moduleRouterCfg.model
       const quoted = splitQuotes(content)
-      const mentions = parseMentions(quoted.body, roster)
+      const bodyMentions = parseMentions(quoted.body, roster)
+      // 与 teamChatSend 同口径：历史任务引用只作上下文，不参与 @ 判定。
+      const mentions = bodyMentions
       const l0 = resolveL0({ text: quoted.body, mentions, quotes: quoted.quotes, roster, strict: strictMode })
       if (l0.kind === 'mention' || l0.kind === 'quote') {
         return { kind: l0.kind, explicit: l0.kind === 'mention' ? l0.explicit : false, targets: l0.targets, strictMode, routerModel, model: null }

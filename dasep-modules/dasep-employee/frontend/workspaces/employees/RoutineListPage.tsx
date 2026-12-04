@@ -152,7 +152,7 @@ export default function RoutineListPage({ rpc, employees, initialEmployeeId, onO
           aria-label="按归属员工筛选"
         >
           <option value="">全部数字员工</option>
-          {employees.map((e) => (
+          {employees.filter((e) => e.status === 'active').map((e) => (
             <option key={e.id} value={e.id}>
               {employeeDisplayName(e, e.id)}
             </option>

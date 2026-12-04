@@ -51,6 +51,35 @@ export interface ChatMentionRosterEntry {
  *   ③ 非团队成员名 / `@@名` / 邮箱 `a@b.com` 忽略；重复去重保序（先 @ 后裸称呼）。
  *      显式 `@` 不受句首限制：句中 `@小丽` 依旧是明确指派。
  */
+/**
+ * 提取「@ 了但花名册里找不到」的名字（2026-12-04）。
+ *
+ * 为什么要单独看：`parseMentions` 为了安全会忽略不在册的名字，但 Lead 意图消费者此前
+ * 直接取 `mentions[0]` 派活 —— 于是「@前端开发工程师（尚未入职）」被忽略后，
+ * 同一句里的「@回归用例整理员」就成了替罪羊，H5 开发被派给 QA。
+ * 找到这种名字 ⇒ 说明「真正想派的人不在册」，必须交真人选人/建人，不许顺位抓人。
+ */
+const COLLECTIVE_MENTIONS: readonly string[] = ['所有人', '全员', '全体', '大家', '团队', '群', 'all', 'everyone']
+
+export function unresolvedMentionLabels(text: string, roster: readonly ChatMentionRosterEntry[]): string[] {
+    const aliases = roster
+        .flatMap((r) => [r.name, r.nickname ?? ''])
+        .map((s) => s.trim())
+        .filter((s) => s !== '')
+    if (aliases.length === 0) return []
+    const out: string[] = []
+    for (const m of text.matchAll(MENTION_RE)) {
+        const idx = m.index ?? 0
+        // 邮箱 `a@b.com`：@ 前是字母/数字，不是点名。
+        if (idx > 0 && /[\p{L}\p{N}]/u.test(text[idx - 1] as string)) continue
+        const frag = m[1] as string
+        if (COLLECTIVE_MENTIONS.includes(frag)) continue
+        if (aliases.some((a) => frag.startsWith(a))) continue
+        if (!out.includes(frag)) out.push(frag)
+    }
+    return out
+}
+
 export function parseMentions(text: string, roster: readonly ChatMentionRosterEntry[]): ChatMentionTarget[] {
     /** 别名（名字与昵称）→ 员工 id。 */
     const aliasToId = new Map<string, string>()

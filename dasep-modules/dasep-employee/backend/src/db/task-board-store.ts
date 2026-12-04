@@ -47,7 +47,7 @@ const TASK_LIMIT = 256
  * 原注释保留：created_at/updated_at 显式写入，不依赖 SQLite 秒级默认值。
  */
 
-const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, result_summary, pending_nudge_at, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, assign_source, created_at, updated_at, activity_at, state_changed_at'
+const TASK_COLS = 'id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, checkpoint, retry_count, last_error, source_key, cancelled_at, claimed_at, sla_state, dead_letter, reclaim_count, last_reclaimed_at, last_reclaim_owner_id, review_state, submitted_at, reviewed_at, reviewed_by, review_note, result_summary, pending_nudge_at, dispatch_state, ask_state, ask_question, asked_at, asked_to, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, assign_source, source_ref_task_ids, created_at, updated_at, activity_at, state_changed_at'
 
 function assertValidTaskId(id: string): void {
     if (!UUID_RE.test(id)) throw new Error(`[dasep-storage] 任务 id 非法（主键/外键必须为 UUID）: ${id}`)
@@ -130,6 +130,8 @@ function rowToTask(r: Record<string, unknown>): TeamTask {
                 ? (r.origin_kind as 'chat' | 'team' | 'task')
                 : null,
         originKey: r.origin_kind == null || r.origin_key == null ? null : String(r.origin_key),
+        // 2026-12-03 材料溯源（不是依赖链）：老库/脏值归空数组。
+        sourceRefTaskIds: parseJsonArray(String(r.source_ref_task_ids ?? '[]')).filter((x) => UUID_RE.test(x)),
         // 2026-11-22 转派/协办关系；脏值一律归 null（按普通任务处理）。
         delegateKind:
             r.delegate_kind === 'forward' || r.delegate_kind === 'assist' ? r.delegate_kind : null,
@@ -339,11 +341,19 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
                 input.assignSource === 'human-direct' || input.assignSource === 'human-board' || input.assignSource === 'employee'
                     ? input.assignSource
                     : null
+            // 2026-12-03 材料溯源：只收同团队合法 UUID，脏值 / 跨团队 id 静默丢弃
+            // （它不是执行依赖，绝不能因为模型幻觉一个 id 就把整批派发搞挂）。
+            const sourceRefTaskIds: string[] = []
+            for (const id of input.sourceRefTaskIds ?? []) {
+                if (!UUID_RE.test(id)) continue
+                const rows = await db.query<{ n: number }>('SELECT COUNT(*) AS n FROM dasep_task WHERE id = ? AND team_id = ?', [id, input.teamId])
+                if (rows[0]?.n === 1 && !sourceRefTaskIds.includes(id)) sourceRefTaskIds.push(id)
+            }
             try {
                 await db.exec(
-                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, assign_source, created_at, updated_at, activity_at, state_changed_at)
-                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, delegateKind, parentTaskId, delegatedFromOwnerId, assignSource, createdAt, createdAt, createdAt, createdAt],
+                    `INSERT INTO dasep_task (id, team_id, title, description, status, owner_id, blocked_by, write_scopes, revision, source_key, dispatch_state, origin_kind, origin_key, delegate_kind, parent_task_id, delegated_from_owner_id, assign_source, source_ref_task_ids, created_at, updated_at, activity_at, state_changed_at)
+                     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [id, input.teamId, input.title.trim(), description, ownerId, JSON.stringify(blockedBy), JSON.stringify(input.writeScopes ?? []), sourceKey, dispatchState, originKind, originKey, delegateKind, parentTaskId, delegatedFromOwnerId, assignSource, JSON.stringify(sourceRefTaskIds), createdAt, createdAt, createdAt, createdAt],
                 )
             } catch (err) {
                 logCatch(log(), { ...WHERE, fn: 'create' }, err, { sourceKey })

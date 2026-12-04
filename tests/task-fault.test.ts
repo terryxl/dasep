@@ -13,6 +13,12 @@ test('classifyTaskFault：瞬态故障识别', () => {
     assert.equal(classifyTaskFault('rate limit exceeded (429)'), 'transient')
 })
 
+test('classifyTaskFault：被前置依赖卡住 → blocked（挂起等待，不转死信）', () => {
+    assert.equal(classifyTaskFault('前置依赖未闭环：dist/ 未交付'), 'blocked')
+    assert.equal(classifyTaskFault('前置任务未完成，产物尚未交付'), 'blocked')
+    assert.equal(classifyTaskFault('上游未交付，无法继续'), 'blocked')
+})
+
 test('classifyTaskFault：业务失败识别', () => {
     assert.equal(classifyTaskFault('参数不合法'), 'business')
     assert.equal(classifyTaskFault('权限不足'), 'business')

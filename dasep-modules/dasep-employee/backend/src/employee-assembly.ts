@@ -73,7 +73,7 @@ import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
 import { EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, EMPLOYEE_COLLAB_TOOL_ALL, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）+ 方案 A 状态标记（turn/end / compact-checkpoint → 群聊终态行）。
-import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd, type TaskTurnEndEvent, type TaskDeclineEvent } from './employee-reply.ts'
+import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd, joinReplyStepParts, appendReplyStepDelta, type TaskTurnEndEvent, type TaskDeclineEvent } from './employee-reply.ts'
 // 2026-11-26 任务执行闭环：任务会话一轮结束的钩子（实现由 index.ts 的 apply 注册，
 // 这里只做转发 —— 终态信号在这里产生，重试/退池能力在模块 apply 侧）。
 import { getTaskTurnEndHook } from './employee-task-attempt-hook.ts'
@@ -463,7 +463,8 @@ async function collabInfoFor(employeeId: string): Promise<{ teams: string[]; tea
         }
         if (m.employeeId === null || teammates.some((t) => t.name === m.employeeId)) continue
         const emp = await employeeStore.get(m.employeeId)
-        if (emp !== undefined) {
+        // 停用员工不进协作面名单：不被 @、不被派单、不写进别人的同事提示词。
+        if (emp !== undefined && emp.status === 'active') {
           teammates.push({ name: emp.name, kind: 'employee', isLead: team.leadEmployeeId === emp.id })
         }
       }
@@ -1499,8 +1500,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
   // ---------- S25d 回复捕获器（员工回复 → IM 回发出站队列） ----------
   // 挂 `agent/assistant-stream`（global:true，与 vendor history.ts 同款挂法，跨 scope 收帧）。
   // 帧：start{attemptId,revision,turn,step} / chunk{index,chunk:StreamChunk} / end{index,outcome}。
-  // 按 (sessionId, turn) 聚合 text-delta 文本；end 帧 debounce 500ms（同 turn 多 step 的流都收齐）
-  // → 查 dasep_im_reply_route（S25 会话回发路由）→ 写 outbox（dasep-im 模块轮询回发外部）。
+  // 按 (sessionId, turn) 聚合所有 step 的 text-delta / reasoning-delta；
+  // 2026-12-04 起只在 session/event 的 turn/end 真正结束时回写一次（旧口径每个 step 的
+  // end 帧都 flush，同一个模型轮次在群里刷 N 条）→ 查 dasep_im_reply_route（S25 会话回发路由）
+  // → 写 outbox（dasep-im 模块轮询回发外部）。
   // 员工回复 = DSH 流的 text-delta；非 IM 会话（无路由）直接跳过；任何失败不抛。
   type S25StreamFrame = {
     type?: string
@@ -1517,9 +1520,12 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     outcome?: { kind?: string }
   }
   interface S25ReplyAgg {
-    text: string
+    /** 2026-12-04：每个 step 的正文单独存一段，turn/end 时 join 成一条群消息。 */
+    textParts: string[]
     /** 推理链路（reasoning-delta 聚合；issue 1：群里要显示「推理过程」）。 */
-    reasoning: string
+    reasoningParts: string[]
+    /** 当前聚合到哪个 step；换 step 才新开一段，同一 step 的 delta 往段尾追加。 */
+    lastStep?: number
     timer: ReturnType<typeof setTimeout> | null
     flushed: boolean
   }
@@ -1570,11 +1576,12 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
       clearTimeout(agg.timer)
       agg.timer = null
     }
-    const text = agg.text.trim()
-    const reasoning = agg.reasoning.trim()
+    // 同一 session+turn 的 N 个 step 在这里合成一条（2026-12-04）。
+    const text = joinReplyStepParts(agg.textParts).trim()
+    const reasoning = joinReplyStepParts(agg.reasoningParts).trim()
     if (text === '') {
       // 2026-10-31 可观测性：此前静默 return，「回复为什么没进群」查无对证。
-      // end 帧已到但聚合为空 = chunk 帧一个 text-delta 都没聚合到（帧形状/监听问题）。
+      // turn/end 已到但聚合为空 = chunk 帧一个 text-delta 都没聚合到（帧形状/监听问题）。
       // 2026-11-26 降级为 warn：模型中止 / 429 时这几乎是必然结果（思考有、正文 0），
       // 同一轮紧接着已由 session/event 落「回复失败」状态标记进群 —— 这里再报 ERROR
       // 只是把同一件事刷两遍，日志里一屏都是它，反而把真问题埋了。
@@ -1725,6 +1732,27 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
     // 延迟清理聚合状态（1 分钟后释放；同 turn 不再复用）。
     setTimeout(() => replyAggs.delete(key), 60_000)
   }
+  /**
+   * 一轮模型输出真正结束时统一回写（2026-12-04）。
+   *
+   * 触发点：`session/event` 的 `turn/end`（一个 turn 只有一次，晚于该轮所有 step 的
+   * assistant-stream end）。旧实现在**每个 step 的 end 帧**就 flush，于是同一个
+   * session+turn 的 N 个 step 在群里刷 N 条（实证：09:59:53 / 10:00:03 / 10:04:13 /
+   * 10:09:31 四个 step，群里 10:00 / 10:05 / 10:10 三条回复）。
+   * 这里一次把该会话所有未 flush 的聚合回写；`agent/disposed` 继续兜底没有 turn/end 的路径。
+   */
+  const flushSessionTurns = (sessionId: string): void => {
+    for (const key of [...replyAggs.keys()]) {
+      if (!key.startsWith(`${sessionId}:`)) continue
+      const agg = replyAggs.get(key)
+      if (agg === undefined || agg.flushed) continue
+      if (agg.timer !== null) {
+        clearTimeout(agg.timer)
+        agg.timer = null
+      }
+      flushReply(key, sessionId)
+    }
+  }
   // 捕获器挂**插件自身 ctx**（真 cordis，与 vendor session-controller/history.ts 同层）：
   // `agent/assistant-stream` 是 **agent 作用域**事件，`{global:true}` 只有挂在插件层才收得到。
   // 此前挂在 `c.inject(['tools'])` 出来的 scoped 子 ctx 上，实测一个帧都收不到（全历史 0 条
@@ -1773,12 +1801,23 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           }
           const agg = replyAggs.get(key)
           if (agg === undefined) {
-            replyAggs.set(key, { text: '', reasoning: '', timer: null, flushed: false })
+            replyAggs.set(key, {
+              textParts: [''], reasoningParts: [''],
+              lastStep: typeof frame.step === 'number' ? frame.step : undefined,
+              timer: null, flushed: false,
+            })
           } else if (agg.flushed) {
             // 已 flush 的 turn 再次出现（罕见）：视为新一轮，清空重聚。
-            agg.text = ''
-            agg.reasoning = ''
+            agg.textParts = ['']
+            agg.reasoningParts = ['']
             agg.flushed = false
+            agg.lastStep = typeof frame.step === 'number' ? frame.step : undefined
+          } else if (typeof frame.step === 'number' && frame.step !== agg.lastStep) {
+            // 2026-12-04：同一个 session+turn 的第 2..N 个 step 共用这份聚合，
+            // 换 step 才新开一段；step 内的 delta 仍往当前段尾追加（否则每个字一行）。
+            agg.textParts.push('')
+            agg.reasoningParts.push('')
+            agg.lastStep = frame.step
           }
           // 诊断：仅对员工会话打一条 info（低频，不刷屏），证明捕获器确实收到了帧——
           // 下次排查「群里 @ 员工没反应」时，先搜「员工回复捕获」即可区分「帧没到」还是「回写被跳」。
@@ -1800,24 +1839,25 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
             // block-end 一次性给完整 text 块 → 兜底填一次（仅当尚未拿到任何正文）。
             // 两者不会同时出现，故不重复。
             if (ch.type === 'text-delta' && typeof ch.text === 'string' && ch.text !== '') {
-              agg.text += ch.text
+              appendReplyStepDelta(agg.textParts, ch.text)
             } else if (
               ch.type === 'block-end' &&
               ch.block?.type === 'text' &&
               typeof ch.block.text === 'string' &&
               ch.block.text !== '' &&
-              agg.text === ''
+              (agg.textParts.length === 0 || agg.textParts[agg.textParts.length - 1] === '')
             ) {
-              agg.text = ch.block.text
+              // 部分适配器不发 text-delta，只在 block-end 一次性给完整文本。
+              appendReplyStepDelta(agg.textParts, ch.block.text)
             }
             // 推理链路（reasoning-delta）：单独聚合（issue 1：聊天室要显示「推理过程」）。
             if (ch.type === 'reasoning-delta' && typeof ch.text === 'string' && ch.text !== '') {
-              agg.reasoning += ch.text
+              appendReplyStepDelta(agg.reasoningParts, ch.text)
             }
             // 诊断（一次/会话/类型）：chunk 既不是已知正文/推理型、聚合也仍为空 → 记一帧真实 type，
             // 便于「回复还是没进群」时确认是不是运行时帧形状又变了（避免再次静默丢回复）。
             const ignorable = ch.type === 'block-start' || ch.type === 'tool-call-delta' || ch.type === 'usage' || ch.type === 'finish'
-            if (!ignorable && agg.text === '' && agg.reasoning === '' && ch.type !== undefined) {
+            if (!ignorable && agg.textParts[agg.textParts.length - 1] === '' && agg.reasoningParts[agg.reasoningParts.length - 1] === '' && ch.type !== undefined) {
               const seen = diagChunkTypes.get(sessionId) ?? new Set<string>()
               if (!seen.has(ch.type)) {
                 seen.add(ch.type)
@@ -1837,11 +1877,10 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         }
         if (frame.type === 'end') {
           if (attemptId !== '') attemptTurns.delete(attemptId)
-          const agg = replyAggs.get(key)
-          if (agg !== undefined) {
-            if (agg.timer !== null) clearTimeout(agg.timer)
-            agg.timer = setTimeout(() => flushReply(key, sessionId), 500)
-          }
+          // 2026-12-04：step 的 end 帧**不再**触发回写。一个 turn 有 N 个 step，
+          // 旧实现每个 end 都 flush（500ms debounce 根本挡不住跨几十秒/几分钟的 step），
+          // 于是同一个模型轮次在群里刷 N 条。真正的一轮结束由 session/event 的 turn/end
+          // 判定（见下方 sessionEvent），agent 被销毁时由 disposed 兜底。
         }
       } catch (err) {
         // 捕获器绝不抛：不影响装配链。
@@ -1867,13 +1906,8 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
         if (sessionId === '') return
         // 写文件守卫的用户文本快照随之释放（会话结束，不再需要判定意图）。
         lastUserText.delete(sessionId)
-        // key 形如 `${sessionId}:${turn}` → 前缀匹配该会话的所有 turn。
-        for (const key of [...replyAggs.keys()]) {
-          if (!key.startsWith(`${sessionId}:`)) continue
-          const agg = replyAggs.get(key)
-          if (agg === undefined || agg.flushed) continue
-          flushReply(key, sessionId)
-        }
+        // key 形如 `${sessionId}:${turn}` → 前缀匹配该会话的所有 turn（多 step 合并成一条）。
+        flushSessionTurns(sessionId)
       } catch (err) {
         // 补偿绝不抛：不影响装配链。
         logCatch(log(), { ...WHERE, fn: 'agentDisposedFlush' }, err)
@@ -1954,6 +1988,9 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
           return
         }
         if (type === 'turn/end') {
+          // 2026-12-04：一轮模型输出真正结束——同一 session+turn 的 N 个 step 在这里
+          // 一次性回写群聊（成功/失败都要收口，故放在 marker 判定之前）。
+          flushSessionTurns(sid)
           const reason = (ev as { data?: unknown }).data as unknown as { reason?: unknown } | undefined
           const marker = describeAgentStatusFromTurnEnd(reason?.reason ?? reason, statusRetryInfo.get(sid))
           statusRetryInfo.delete(sid)

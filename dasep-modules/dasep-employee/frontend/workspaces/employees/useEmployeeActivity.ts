@@ -106,7 +106,8 @@ function sameRows(a: Rows, b: Rows): boolean {
       x.sessionKey !== y.sessionKey ||
       x.sessionId !== y.sessionId ||
       x.lastActiveAt !== y.lastActiveAt ||
-      (x.messageCount ?? 0) !== (y.messageCount ?? 0)
+      (x.messageCount ?? 0) !== (y.messageCount ?? 0) ||
+      (x.lastAutoAt ?? 0) !== (y.lastAutoAt ?? 0)
     ) return false
   }
   return true
@@ -276,7 +277,16 @@ export function useEmployeeActivity(rpc: Rpc, enabled = true): EmployeeActivity 
        */
       if ((hit.messageCount ?? 0) === 0) return undefined
       if (activity.activeId !== null && activity.activeId === hit.sessionId) return undefined
-      return resolveSessionRowState(hit.sessionId, sessionUpdatedAt(hit.sessionId, hit.lastActiveAt), sessionRunning(hit.sessionId))
+      const updatedAt = sessionUpdatedAt(hit.sessionId, hit.lastActiveAt)
+      const running = sessionRunning(hit.sessionId)
+      const state = resolveSessionRowState(hit.sessionId, updatedAt, running)
+      /**
+       * 2026-12-04：后台注入轮次（Lead 选择框回执 / 任务收口 / 会议提醒）会让模型自动回一轮，
+       * 会话 updatedAt 被推进，但真人并没有新对话要看。最后一轮属于自动注入 ⇒ 不亮未读绿点；
+       * 仍在跑的会话保留转圈（那是真实执行状态，不是未读）。
+       */
+      if (state === 'unread' && (hit.lastAutoAt ?? 0) > 0 && updatedAt <= hit.lastAutoAt!) return undefined
+      return state
     },
     [activity.revision, activity.activeId, sessionOf],
   )

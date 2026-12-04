@@ -13,13 +13,14 @@
  *    该群聊进行中的任务（标题/状态/执行耗时/执行人），行「⋮」→ 详细 / 叫停 / 引用回复。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ICONS, createRpcClient } from '@dasep-ai/component'
+import { ICONS, createRpcClient, type SplitWorkspaceApi } from '@dasep-ai/component'
 import { TeamChat } from './team-chat/TeamChat'
 import { fetchTeamChainEntries } from './team-chat/teamChainRecords'
 import TaskListPanel from './TaskListPanel'
 import type { TeamChatTransport } from './team-chat/useTeamChat'
 import type { EmployeeDetail, RosterProjection } from '@domain/index'
 import type { TeamTaskWire } from './services/employee.rpc'
+import { taskPhase, isTerminalPhase } from './task-status'
 import { employeeDisplayName, teamDisplayName, type EmployeeRpc } from './shared'
 import { useOwnerNickname } from './lib/ownerProfile'
 import { avatarById, groupAvatar } from './market/employeeAvatars'
@@ -51,6 +52,24 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
   // （换引用会连带重建 useTeamChat 的 send/load，甚至重复拉历史消息）。
   const onMembersChangedRef = useRef(onMembersChanged)
   onMembersChangedRef.current = onMembersChanged
+  /** 群聊分屏 API（由 TeamChat 向上回传）：头部「工作目录」按钮据此在右侧分屏打开目录。 */
+  const splitApiRef = useRef<SplitWorkspaceApi | null>(null)
+  /** 打开当前群聊工作目录：先取后端解析后的群根目录，再在右侧分屏目录浏览视图打开。 */
+  const openWorkspaceDir = async (): Promise<void> => {
+    const api = splitApiRef.current
+    if (api === null) return
+    try {
+      const res = await rpc.workspaceArtifacts(`team:${team.id}`)
+      const root = res.groups[0]?.root
+      if (!root) {
+        window.alert('未找到该群聊的工作目录。')
+        return
+      }
+      api.openTab({ kind: 'folder', path: root })
+    } catch (err) {
+      window.alert(`打开工作目录失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
   const teamChatTransport = useMemo<TeamChatTransport>(
     () => {
       // 宿主桥客户端：删 DSH 会话（含 jsonl）要用它，单独持一个引用即可（createRpcClient 幂等）
@@ -77,6 +96,8 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
       taskStatus: (ids) => rpc.taskListByIds(ids),
       // 待确认派发（2026-12-01）：与任务板同源同接口，两处谁先处理另一处刷新即消失。
       pendingDispatch: (teamId) => rpc.taskPendingDispatch(teamId),
+      // # 历史任务：主子分组与查询过滤在输入框内做（taskRef.groupTaskRefs / filterTaskRefGroups）。
+      taskRefs: (teamId) => rpc.taskRefs({ teamId }),
       dispatchReview: (input) => rpc.taskDispatchReview(input.id, input.expectedRevision, input.decision, input.note),
       // 待确认里「建个人来干」：按任务预填岗位建人 → 入群 → 改派开工。
       dispatchCreateAssignee: (input) => rpc.taskDispatchCreateAssignee(input.id, input.expectedRevision),
@@ -170,6 +191,7 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
     return () => { alive = false }
   }, [rpc])
 
+
   const mentionMembers = useMemo(() => {
     type MentionMember = {
       id: string
@@ -226,13 +248,14 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
     const t = setInterval(load, 10000)
     return () => { alive = false; clearInterval(t) }
   }, [rpc, team.id, tasksOpen])
-  /** 当前任务：未完成且未叫停；执行中在前、按开工时间倒序，排队按创建时间倒序。 */
-  const activeTasks = useMemo(() => {
-    const run = teamTasks.filter((t) => t.cancelledAt === null && t.status === 'in_progress')
-      .sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
-    const wait = teamTasks.filter((t) => t.cancelledAt === null && t.status === 'pending')
-      .sort((a, b) => b.createdAt - a.createdAt)
-    return [...run, ...wait]
+  /** 执行中（非终态）+ 历史任务（已完成 / 已叫停 / 已转死信）；执行中按开工时间倒序，历史按创建时间倒序。 */
+  const { activeTasks, historyTasks } = useMemo(() => {
+    const active: TeamTaskWire[] = []
+    const history: TeamTaskWire[] = []
+    for (const t of teamTasks) (isTerminalPhase(taskPhase(t)) ? history : active).push(t)
+    active.sort((a, b) => (b.claimedAt ?? 0) - (a.claimedAt ?? 0))
+    history.sort((a, b) => b.createdAt - a.createdAt)
+    return { activeTasks: active, historyTasks: history }
   }, [teamTasks])
   /** 负责人标签：统一展示名 `昵称（名字）`（找不到人时给「未知员工」，不渲染空串）。 */
   const empNameOf = (id: string | null): string =>
@@ -281,8 +304,17 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
           </span>
           <span className={styles.chatSubOn}>群聊 · {team.members.length} 人</span>
         </span>
-        {/* 头部右侧动作：任务列表（图标+文字幽灵按钮，点击右侧浮动竖条就地展示） */}
+        {/* 头部右侧动作：工作目录（图标+文字幽灵按钮，右侧分屏浏览群工作目录）+ 任务列表 */}
         <div className={styles.headActions}>
+          <button
+            type="button"
+            className={styles.headGhost}
+            title="打开当前群聊工作目录（在右侧浏览文件 / 子文件夹）"
+            onClick={() => void openWorkspaceDir()}
+          >
+            {ICONS['folder']}
+            工作目录
+          </button>
           <button
             type="button"
             className={tasksOpen ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
@@ -301,20 +333,25 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
           sender={{ kind: 'human', id: LOCAL_HUMAN_USER_ID, name: ownerNick }}
           transport={teamChatTransport}
           members={mentionMembers}
+          leadId={team.lead?.id ?? null}
           injectedQuote={injectedQuote}
           onOpenTask={onOpenTask}
           onOpenEmployeeSettings={onOpenEmployeeSettings}
+          onMembersChanged={onMembersChanged}
+          onSplitApi={(api) => { splitApiRef.current = api }}
         />
       </div>
       {/* 任务列表浮动竖条（悬浮在聊天区右上；就地看/叫停/引用，不跳任务板） */}
       {tasksOpen && (
         <TaskListPanel
           title="群聊任务"
-          tasks={activeTasks}
+          activeTasks={activeTasks}
+          historyTasks={historyTasks}
           empNameOf={empNameOf}
           stopBusyId={stopBusyId}
           onClose={() => setTasksOpen(false)}
           onStop={(t) => void stopTask(t)}
+          onOpenTask={onOpenTask}
           onQuote={(t) => setInjectedQuote({
             key: `task:${t.id}`,
             label: `任务 · ${empNameOf(t.ownerId)}`,

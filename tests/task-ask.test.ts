@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
 import { DEFAULT_EMPLOYEE_MODULE_SETTINGS, parseEmployeeModuleSettings } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 import { answerAsk, askForHelp, recoverExpiredAsks, type TaskAskDeps } from '../dasep-modules/dasep-employee/backend/dist/employee-task-ask.js'
+import { isForbiddenPrivatePayload } from '../dasep-modules/dasep-employee/backend/dist/employee-mailbox-service.js'
 import { createAppDbAt } from '@dasep-ai/storage'
 
 /** 临时库 + 一个团队 + lead / worker（worker 已在执行一条任务）+ 假 mailbox / 假群聊。 */
@@ -108,15 +109,16 @@ test('A1 挂起后 status 仍是 in_progress（人还在岗），只是 ask_stat
     await h.cleanup()
 })
 
-test('A2 挂起时把问题投给了 Lead，群里也留一条（真人得看得见）', async () => {
+test('A2 挂起时把问题投给 Lead 的任务会话（不进私聊），群里也留一条', async () => {
     const h = await harness()
     const task = await h.running()
     await askForHelp(h.deps, task, '要不要先发内测？', { id: h.worker.id, name: h.worker.name })
-    assert.equal(h.sent.length, 1)
-    assert.equal(h.sent[0]!.fromId, h.worker.id)
-    assert.equal(h.sent[0]!.toId, h.lead.id)
-    assert.match(h.sent[0]!.message, /要不要先发内测/)
-    assert.match(h.sent[0]!.message, /task_answer/)
+    assert.equal(h.sent.length, 0, '求助不得走 mailbox 落 Lead 个人私聊')
+    assert.equal(h.pushed.length, 1)
+    assert.equal(h.pushed[0]!.employeeId, h.lead.id)
+    assert.equal(h.pushed[0]!.taskId, task.id)
+    assert.match(h.pushed[0]!.text, /要不要先发内测/)
+    assert.match(h.pushed[0]!.text, /task_answer/)
     assert.equal(h.said.length, 1)
     assert.match(h.said[0]!, /等待|挂起/)
     await h.cleanup()
@@ -139,10 +141,9 @@ test('A4 投递抛错 → 改判成等真人（不能停在「已投给 Lead」�
     const h = await harness()
     const failing: TaskAskDeps = {
         ...h.deps,
-        mailbox: {
-            send: async () => {
-                throw new Error('Lead 已停用')
-            },
+        // 即使 mailbox 可用，也不能作为求助的降级通道；只有任务会话失败才降级真人。
+        sendToTaskChat: async () => {
+            throw new Error('Lead 任务会话不可用')
         },
     }
     const task = await h.running()
@@ -179,7 +180,7 @@ test('A5 答复清掉等待态，并把等待时长从 claimed_at 里剔除', as
     await h.cleanup()
 })
 
-test('A6 答复投给员工：Lead 走员工间消息，真人走会话直投', async () => {
+test('A6 答复一律走任务会话：Lead 与真人都不得进员工私聊', async () => {
     const h = await harness()
     const task = await h.running()
     const asked = await askForHelp(h.deps, task, '要不要发？', { id: h.worker.id, name: h.worker.name })
@@ -187,17 +188,19 @@ test('A6 答复投给员工：Lead 走员工间消息，真人走会话直投', 
     const waiting = (await h.board.get(task.id))!
     const leadResult = await answerAsk(h.deps, waiting, '先发内测。', { kind: 'lead', employeeId: h.lead.id, name: h.lead.name })
     assert.equal(leadResult.notified, true)
-    assert.equal(h.sent.length, 2) // 1 = 求助，2 = 答复
-    assert.match(h.sent[1]!.message, /先发内测/)
+    assert.equal(h.sent.length, 0, '答复不得走 mailbox 落负责人私聊')
+    assert.equal(h.pushed.length, 2) // 1 = 求助给 Lead，2 = 答复给负责人
+    assert.equal(h.pushed[0]!.employeeId, h.lead.id)
+    assert.equal(h.pushed[1]!.employeeId, h.worker.id)
+    assert.match(h.pushed[1]!.text, /先发内测/)
 
-    // 真人答复：真人不是员工，走 mailbox 会被「发件人不存在」拒掉 → 必须走会话直投
     const again = (await h.board.get(task.id))!
     await h.board.ask(again.id, again.revision, '还要不要改文案？', 'human')
     const waiting2 = (await h.board.get(task.id))!
     const humanResult = await answerAsk(h.deps, waiting2, '不用改。', { kind: 'human', employeeId: null, name: '真人' })
     assert.equal(humanResult.notified, true)
-    assert.equal(h.pushed.length, 1)
-    assert.equal(h.pushed[0]!.employeeId, h.worker.id)
+    assert.equal(h.pushed.length, 3)
+    assert.equal(h.pushed[2]!.employeeId, h.worker.id)
     await h.cleanup()
 })
 
@@ -226,7 +229,7 @@ test('A9 叫停也会清等待态（终态不带着「还在等人」的标注�
     await askForHelp(h.deps, task, '要不要继续？', { id: h.worker.id, name: h.worker.name })
     const waiting = (await h.board.get(task.id))!
     const cancelled = await h.board.cancel(waiting.id, waiting.revision, '不做了')
-    assert.equal(cancelled.status, 'completed')
+    assert.equal(cancelled.status, 'cancelled') // 9 态任务板：叫停是独立终态，不是 completed
     assert.equal(cancelled.askState, null)
     assert.equal(cancelled.askedTo, null)
     await h.cleanup()
@@ -263,8 +266,8 @@ test('A11 超过 askTimeoutHours 未答复 → 恢复执行并如实告知（不
     const after = (await h.board.get(task.id))!
     assert.equal(after.askState, null, '兜底后不能再挂在等待态（否则就是永久藏起来）')
     assert.equal(after.status, 'in_progress')
-    assert.equal(h.pushed.length, 1)
-    assert.match(h.pushed[0]!.text, /没有人答复|没有答复|自行/)
+    assert.equal(h.pushed.length, 2) // 1 = 求助给 Lead，2 = 超时兜底给负责人
+    assert.match(h.pushed[1]!.text, /没有人答复|没有答复|自行/)
     assert.ok(h.said.some((s) => /无人答复|没有人答复/.test(s)), '群里要留痕')
     await h.cleanup()
 })
@@ -311,4 +314,25 @@ test('A14 设置项 askTimeoutHours 默认 24，越界回落默认而不是被 c
     // 笔误的负数 / 超大值 → 回落默认（clamp 会把 999 静默夹成上限，等于把兜底改成别的语义）
     assert.equal(parseEmployeeModuleSettings({ task: { askTimeoutHours: -1 } }).task.askTimeoutHours, 24)
     assert.equal(parseEmployeeModuleSettings({ task: { askTimeoutHours: 100_000 } }).task.askTimeoutHours, 24)
+})
+
+// ---------------------------------------------------------------------------
+// 6. 私聊隔离（2026-12-04）
+// ---------------------------------------------------------------------------
+
+test('A15 团队/任务历史 payload 禁止在恢复投递时降级进员工私聊', () => {
+    for (const text of [
+        '[团队讨论·管家] 【真人已拍板·无需再拆派】任务「X」已派出去了',
+        '【真人已拍板·无需再拆派】任务「X」已派出去了',
+        '[求助·等你答复] 任务「X」我卡住了',
+        '[答复·管家] 任务「X」的疑问已有答复',
+        '[任务意图·真人] 团队内收到一条消息',
+        '[任务收口·系统] 团队这批任务已全部结束',
+        '[授权请求·系统] 请判断',
+        '[任务改派·系统] 请分析后 @ 一位合适的成员',
+    ]) {
+        assert.equal(isForbiddenPrivatePayload(text), true, text)
+    }
+    assert.equal(isForbiddenPrivatePayload('这是一条显式的个人留言'), false)
+    assert.equal(isForbiddenPrivatePayload(''), false)
 })

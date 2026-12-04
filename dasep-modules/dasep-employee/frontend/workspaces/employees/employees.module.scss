@@ -456,6 +456,28 @@
   background: var(--white-04);
 }
 
+/* 停用员工：侧栏保留灰显（可重新启用 / 删除），但不参与派单、@ 与提示词协作面。 */
+.empRowDisabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.empRowDisabled .empAvatar,
+.empRowDisabled .empName,
+.empRowDisabled .empDesc {
+  opacity: 0.8;
+}
+
+.empDisabledTag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--nav-text-dim, var(--nav-text));
+  background: var(--white-06, rgba(255, 255, 255, 0.06));
+}
+
 .empRow1 {
   display: flex;
   align-items: center;
@@ -1505,6 +1527,21 @@
   width: 13px;
   height: 13px;
 }
+button.chatMentionHead {
+  width: 100%;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+/* # 历史任务 token：与 slash 命令同款——直接在行内标记上画品牌色胶囊底色，
+ * 不加横向 padding（行内占位一变宽镜像层就与 textarea 错位）；左右留白靠 box-shadow 外扩。
+ * 可见文字由下层 textarea 绘制，镜像层只提供底色，因此气泡宽度天然贴合 token。 */
+.chatTaskMark {
+  padding: 1px 0;
+  border-radius: 6px;
+  background: var(--brand-14, var(--white-07, rgba(255, 255, 255, 0.07)));
+  box-shadow: 0 0 0 2px var(--brand-14, var(--white-07, rgba(255, 255, 255, 0.07)));
+}
 .chatMentionItem {
   display: flex;
   align-items: center;
@@ -1539,6 +1576,41 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 主子两级：主任务行前的折叠箭头（无子任务时占位对齐）。 */
+.chatMentionArrow {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--popup-text-4, var(--text-3));
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+}
+/* 主任务行内的选中按钮：填满箭头之后的剩余宽度。 */
+.chatMentionSelect {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+/* 子任务行：缩进对齐主任务名称列，整体弱化一档。 */
+.chatMentionChild {
+  padding-left: 37px;
+  opacity: 0.82;
 }
 .chatMentionEmpty {
   padding: 18px 12px;
@@ -5018,6 +5090,28 @@
   padding: 4px 6px 8px 6px;
 }
 
+/* 分组小标题（执行中 / 历史任务） */
+.taskFloatSection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.02em;
+
+  &:first-child {
+    padding-top: 4px;
+  }
+}
+
+.taskFloatSectionCount {
+  font-weight: 400;
+  color: var(--text-3);
+  opacity: 0.8;
+}
+
 /* 行：标题 + 状态 pill 一行，耗时/执行人 + ⋮ 一行
    ⚠️ 类名必须与任务板的 .taskRow/.taskRowMain 分开：CSS Modules 同名会被编译成同一个
    哈希类，两处定义互相覆盖 —— 曾导致任务板主任务行被这里的 display:flex 顶成 flex，
@@ -5719,4 +5813,12 @@
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--danger, #e2574c);
+}
+
+/* 2026-12-02：问询卡走 inline 文档流（不 absolute 盖消息区）——宽度与输入盒对齐，
+   高度把上面的消息流撑上去。双类选择器提高特异性，压过公共 .inline 的 1180px 限宽。 */
+.askFlow.askFlow {
+  width: 100%;
+  margin: 8px 0;
+  max-height: min(48vh, 460px);
 }

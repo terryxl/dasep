@@ -15,7 +15,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useMemo, useState } from 'react'
-import { ComposerAttachments, useChatAttachments } from '@dasep-ai/component'
+import { ComposerAttachments, useChatAttachments, addDraftAttachments } from '@dasep-ai/component'
 import { useMeetingRoom, type MeetingRoomTransport, type MeetingRoomHuman, type MeetingRoomTranscript } from './useMeetingRoom'
 import { ChatComposer } from '../ChatComposer'
 import styles from './meeting-room.module.scss'
@@ -76,8 +76,30 @@ export function MeetingRoom(props: MeetingRoomProps) {
         if (text === '' && att.length === 0) return
         const attBlock = attachmentLines(att)
         const body = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
+        // 2026-12-02：点发送即清「草稿 / 附件横条」，与输入框文本同步消失（对齐群聊 / 单聊口径）。
+        // 原来挂在 respond().then(ok) 里，RPC 慢时发言已进 transcript、chip 还挂在输入盒上沿。
+        room.setDraft('')
+        attachments.clear()
         void room.respond(body).then((ok) => {
-            if (ok) attachments.clear()
+            if (!ok) {
+                // 没受理：草稿与附件原样放回。clear 已 revoke 预览 blob，故不带 previewUrl
+                // （会议室附件只转文本行、不上传，chip 显示文件名即可重发）。
+                room.setDraft(text)
+                if (att.length > 0) {
+                    addDraftAttachments(
+                        `meeting:${meetingId ?? 'none'}`,
+                        att.map((it) => ({
+                            id: it.id,
+                            name: it.name,
+                            size: it.size,
+                            mediaType: it.mediaType,
+                            status: it.status,
+                            ...(it.hostPath !== undefined ? { hostPath: it.hostPath } : {}),
+                            ...(it.error !== undefined ? { error: it.error } : {}),
+                        })),
+                    )
+                }
+            }
         })
     }
 

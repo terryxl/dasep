@@ -20,14 +20,17 @@ import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
 import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
-import { parseMentions, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
+import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
+// 2026-12-04：Lead 意图派活前的「是不是找错人」闸门（能力域判据与真人@直派共用同一份词表）。
+import { isImplementationMismatch } from './domain/capability-domain.ts'
 import { DEFAULT_LEAD_COLLAB_CAPABILITIES, DEFAULT_COLLAB_CAPABILITIES } from './domain/collab-capabilities.ts'
 // 2026-11-26：汇总容器（一次派 ≥2 条时建的父任务）在巡检里要豁免 —— 它不开工、无交付物。
 import { isContainerTask } from './domain/task-container.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { buildTeamRoster } from './employee-roster.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
-import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, stripQuote, askUserQuestion, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, stripQuote, askUserQuestion, didUserChooseCreateEmployee, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
+import { goalFromIntentText } from './lead-intent-assignee-chooser.ts'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
 import { createDmChatService } from './dm-chat-service.ts'
@@ -41,7 +44,9 @@ import { setTaskTurnEndHook } from './employee-task-attempt-hook.ts'
 // 2026-12-01：员工明确拒接任务 → 立即回收 + 真人选人/建人问询（信号由 employee-reply 转发）。
 import { setTaskDeclineHook } from './employee-task-decline-hook.ts'
 import { createTaskDeclineReclaimer } from './task-decline-reclaim.ts'
-import { isReadonlySandbox } from './domain/employee-sandbox.ts'
+// 2026-12-02：Lead「只回纯文本、没派活」时的确定性补挂选择框（讨论分支 + 超时兜底共用）。
+import { createLeadIntentAssigneeChooser, shouldOfferAssigneeChoice, findSettledTaskId, isLeadAssignedOwner } from './lead-intent-assignee-chooser.ts'
+import { isReadonlySandbox, taskNeedsWritableOutput } from './domain/employee-sandbox.ts'
 // P0-5：记忆面计费归集（复用既有 auditStore 通道落 memory/* 事件）。
 import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
 // 群聊 Router L1（2026-11-03）：极简模型判归属（走壳注入的 generateText，可指定便宜模型）。
@@ -267,7 +272,9 @@ const BUILTIN_LEAD_FALLBACK = {
     persona:
         '你是团队的系统管家（Lead）。收到真人消息先判断是「任务」还是「讨论」：讨论直接回复观点；' +
         '任务则拆成可执行的子任务，回复时 @ 最合适的成员（用 @员工名），并说明分派理由与先后顺序。' +
-        '你主动跟进各成员的任务进展与卡点，风险和完成情况及时向真人汇报。决策果断，尊重成员专业判断。',
+        '你主动跟进各成员的任务进展与卡点，风险和完成情况及时向真人汇报。' +
+        '你只做意图判定、拆解、选人指派与跟进上报，绝不自己读文档、写代码、产出交付文件或替成员完成任务，' +
+        '也绝不把自己的名字填进 task_assign 的 assignee；缺人就 employee_create 建新员工再派活。决策果断，尊重成员专业判断。',
     /** P4(S32)：兜底语义标签（config 模板缺失时，保证内置 Lead 也有选人标签）。 */
     tags: ['团队协调', '任务分派', '进度管理'],
 } as const
@@ -351,6 +358,11 @@ async function migrateCollabCapabilities(
     // 这里只补**显式列出的新工具**，不重跑整份 DEFAULT_* （否则用户手工取消的旧工具会被加回来）。
     const NEW_TOOLS_SINCE_V1 = ['routine_manage']
     const MARKER_NEW = 'collab-capabilities-v2-routine-20261127'
+    // v3（2026-12-03）：Lead 能力表新增 employee_create（建人/补录）。v1 marker 已 applied 的存量
+    // 内置管家不会重跑全量默认，后加的 Lead 工具因此一直缺；这里按「缺什么补什么」单独回填，
+    // 绝不动用户已取消勾选的项（与 v2 同款，独立 marker，失败下次启动重试）。
+    const NEW_TOOLS_SINCE_V3 = ['employee_create']
+    const MARKER_V3 = 'collab-capabilities-v3-employee-create-20261203'
     try {
         await db.exec('CREATE TABLE IF NOT EXISTS dasep_employee_collab_migration (marker TEXT PRIMARY KEY, applied_at INTEGER NOT NULL)')
         const rows = await db.query<{ id: string; kind: string | null }>('SELECT id, kind FROM dasep_employee')
@@ -405,6 +417,34 @@ async function migrateCollabCapabilities(
             log().info('员工新协作工具白名单迁移完成（一次性）', {
                 where: `${WHERE.file}#migrateCollabCapabilities.v2()`,
                 fields: { employees: rows.length, changed, added: NEW_TOOLS_SINCE_V1 },
+            })
+        }
+
+        // v3：补 Lead 专属的 employee_create（建人/补录）。只给 kind='lead' 回填，普通员工不挂。
+        const doneV3 = await db.query<{ marker: string }>('SELECT marker FROM dasep_employee_collab_migration WHERE marker = ?', [MARKER_V3])
+        if (doneV3.length === 0) {
+            let changed = 0
+            for (const row of rows) {
+                if (row.kind !== 'lead') continue
+                const detail = await store.get(row.id)
+                if (detail === undefined) continue
+                const have = new Set<string>(detail.capabilityAllowlist)
+                const add = NEW_TOOLS_SINCE_V3.filter((tool) => !have.has(tool))
+                if (add.length === 0) continue
+                try {
+                    await store.upsert({ id: row.id, name: detail.name, capabilityAllowlist: [...have, ...add] })
+                    changed += 1
+                } catch (err) {
+                    log().warn(`员工 Lead 建人工具白名单迁移：单个员工补齐失败，跳过（不影响启动）：${String(err)}`, {
+                        where: `${WHERE.file}#migrateCollabCapabilities.v3()`,
+                        fields: { employeeId: row.id },
+                    })
+                }
+            }
+            await db.exec('INSERT OR IGNORE INTO dasep_employee_collab_migration (marker, applied_at) VALUES (?, ?)', [MARKER_V3, Date.now()])
+            log().info('员工 Lead 建人工具白名单迁移完成（一次性）', {
+                where: `${WHERE.file}#migrateCollabCapabilities.v3()`,
+                fields: { employees: rows.length, changed, added: NEW_TOOLS_SINCE_V3 },
             })
         }
     } catch (err) {
@@ -900,9 +940,6 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     employeeProvision: {
         create: async ({ teamId, employees }) => provisionEmployeesIntoTeam(db, employees, teamId, skillOwnedTools),
     },
-    // 2026-12-01：交付小结里的【待确认】转结构化补问；ticketService 在下面才装配，
-    // 这里传闭包，工具真正执行时它已就绪（未装配时静默跳过）。
-    docConfirm: (input) => ticketService?.askDocConfirm(input),
   })
   // S9 roster：名字占用（dasep_roster_name）读库投影（员工/团队数据由 store 提供）。
   const rosterLoader = async (): Promise<import('./domain/index.ts').RosterNameClaim[]> => {
@@ -1447,6 +1484,69 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       })
     })
   })
+  // 2026-12-02：Lead 讨论分支 / 超时兜底共用的「补挂选择框」处置器（fire-and-forget 调用）。
+  // 单实例共享 → 进程内按 teamId 去重（同团队同时只挂一个框，避免一批相似消息叠出多个）。
+  // 依赖沿用 setTaskDeclineHook 的同款装配口径：store 用非空断言（调用时已就绪）、
+  // 播报有 Lead 用管家身份、无 Lead 退助理，建人复用 provisionEmployeesIntoTeam（不新建团队）。
+  const offerAssigneeChoice = createLeadIntentAssigneeChooser({
+    listCandidates: async (teamId) => {
+      const team = await teamStore!.get(teamId)
+      if (team === undefined) return []
+      const memberIds = new Set(
+        team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
+      )
+      const all = await employeeStore!.list()
+      return all
+        .filter((e) => e.kind === 'worker' && e.status === 'active' && memberIds.has(e.id))
+        .map((e) => ({ id: e.id, name: e.name, role: e.role ?? '成员', readonly: isReadonlySandbox(e) }))
+    },
+    teamName: async (teamId) => (await teamStore!.get(teamId))?.name ?? '团队',
+    teamLeadId: async (teamId) => (await teamStore!.get(teamId))?.leadEmployeeId ?? null,
+    // 2026-12-04：leadProfile 装配删除 —— 超时/未作答不再回退管家承接（见 chooser）。
+    sendMessage: async (teamId, content) => {
+      const team = await teamStore!.get(teamId)
+      const leadId = team?.leadEmployeeId ?? null
+      const lead = leadId === null ? undefined : await employeeStore!.get(leadId)
+      if (lead !== undefined) {
+        return chatStore!.send({ teamId, senderKind: 'employee', senderId: lead.id, senderName: lead.name, content })
+      }
+      return chatStore!.send({ teamId, senderKind: 'human', senderId: SYSTEM_SENDER_ID, senderName: '助理', content })
+    },
+    createTask: async (input) => {
+      // 2026-12-04：确定性建单也不许把任务派给 Lead 本人（管家只拆解/派发/跟进）。
+      // 选择框超时回退曾把 ownerId 填成管家，绕过 task_assign 自派闸门，管家因此
+      // 收到「[任务派发·管家]」投喂开始自己读文档写码。这里落库前硬拦，全链路单一真源。
+      const team = await teamStore!.get(input.teamId)
+      if (isLeadAssignedOwner(team?.leadEmployeeId, input.ownerId)) {
+        throw new Error('[dasep-employee] 任务不能指派给团队管家（Lead）：Lead 只负责拆解与派发')
+      }
+      const t = await taskBoardStore!.create({
+        teamId: input.teamId,
+        title: input.title,
+        ownerId: input.ownerId,
+        assignSource: input.assignSource,
+        sourceKey: input.sourceKey,
+        // 与群聊直派同口径：任务绑定团队会话（originKind='team' / originKey=teamId）。
+        originKind: 'team',
+        originKey: input.teamId,
+      })
+      return { id: t.id, title: t.title, revision: t.revision, status: t.status, ownerId: t.ownerId }
+    },
+    claimTask: (taskId, revision, ownerId) => taskBoardStore!.claim(taskId, revision, ownerId),
+    dispatchTask: (ownerId, fromId, task) => mailboxService.dispatchTask(ownerId, fromId, task),
+    provision: (teamId, draft) => provisionEmployeesIntoTeam(db, [draft], teamId, skillOwnedTools).then(
+      (rows) => (rows[0] === undefined ? undefined : { id: rows[0].id, name: rows[0].name }),
+    ),
+    ask: askUserQuestion,
+    // 真人已在模型自己的问询里拍板建人 → 不再就同一件事弹第二张卡。
+    alreadyDecided: didUserChooseCreateEmployee,
+    // 闭环后收口意图：done/failed 都能幂等改成 done 并记下落成任务（否则按状态统计会误判）。
+    settleIntent: (intentId, taskId) => leadIntentStore!.markSettledByChooser(intentId, taskId),
+    // 闭环后给 Lead 的**任务会话**投喂回执：不投喂会按旧计划重复拆派、
+    // 误报「花册里没有前端工程师」。2026-12-04：绝不进个人私聊，失败只记日志。
+    notifyLead: (leadId, _teamId, taskId, message) => sessionService.sendTaskChat(leadId, taskId, message),
+    log: (event, fields) => log().info(event, { where: `${WHERE.file}#apply().assigneeChooser`, ...fields }),
+  })
   // S26b Lead 意图消费者（2s 轮询，与 outbox 同款模式）：host 捕获器收到 Lead 会话回复
   // （markReplied → pending）后，解析回复 @：命中 → 任务（taskPlan 拆真人原消息 → 子任务指派
   // 给被@员工 + claim + 定向投喂）；未命中 → 判定为讨论 → 以 Lead 身份回发聊天室。完成 markDone。
@@ -1568,7 +1668,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           // 任务保持「待认领」，群里说清原因并给出下一步（改派可写成员 / 创建新员工）。
           // 不放问询：本支线在 2s 轮询的意图消费者里，挂 60s 弹层会把后续意图一起堵住。
           const reassignTargetEmp = await employeeStore!.get(target.employeeId)
-          if (isReadonlySandbox(reassignTargetEmp)) {
+          // 2026-12-04：只读岗位只是不能干「写代码/产文件」的活；审查/核查类派给它本就是
+          // 合理分工（与 task_assign 选人框共用 taskNeedsWritableOutput，避免一处拦一处漏）。
+          if (isReadonlySandbox(reassignTargetEmp) && taskNeedsWritableOutput(task.title, task.description)) {
             await chatStore!.send({
               teamId: intent.teamId,
               senderKind: 'employee',
@@ -1634,6 +1736,53 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           })
           return
         }
+        /**
+         * 2026-12-04：Lead 点名了花名册里没有的岗位（如「@前端开发工程师」尚未入职）。
+         * parseMentions 会忽略它；此前直接取 mentions[0] 派活 → 同一句里被顺带 @ 的
+         * 「回归用例整理员」成了 H5 开发的负责人。这种时候必须交真人选人/建人，
+         * 绝不能顺位抓在册的第一个人。
+         */
+        const unresolvedMentions = unresolvedMentionLabels(intent.replyText ?? '', roster)
+        if (unresolvedMentions.length > 0) {
+          const leadEmp = await employeeStore!.get(intent.leadEmployeeId)
+          const wanted = unresolvedMentions[0] as string
+          await chatStore!.send({
+            teamId: intent.teamId,
+            senderKind: 'employee',
+            senderId: intent.leadEmployeeId,
+            senderName: leadEmp?.name ?? '管家',
+            content: `任务需要 @${wanted}，但团队里还没有这个岗位，已暂停自动指派；请在下面的选择框里选现有成员，或创建这位员工后再派活。`,
+          }).catch((err) => {
+            log().warn('未入职岗位提示播报失败', {
+              where: `${WHERE.file}#apply().unresolvedMention`,
+              fields: { teamId: intent.teamId, intentId: intent.id, error: String(err) },
+            })
+          })
+          void offerAssigneeChoice({
+            teamId: intent.teamId,
+            leadEmployeeId: intent.leadEmployeeId,
+            goal: goalFromIntentText(intent.originalText),
+            intentId: intent.id,
+            senderName: intent.senderName,
+            trigger: 'discussion',
+          }).catch((err) => {
+            log().warn('未入职岗位转选择框异常（已吞，意图照常闭环）', {
+              where: `${WHERE.file}#apply().unresolvedMention`,
+              fields: { teamId: intent.teamId, intentId: intent.id, error: String(err) },
+            })
+          })
+          await auditStore!.record({
+            actorKind: 'employee',
+            employeeId: intent.leadEmployeeId,
+            userId: 'user:local',
+            teamId: intent.teamId,
+            action: 'lead-intent/unresolved-mention',
+            target: wanted,
+            detailJson: JSON.stringify({ intentId: intent.id, mentions: mentions.map((m) => m.name) }),
+          })
+          await leadIntentStore!.markDone(intent.id)
+          return
+        }
         if (mentions.length > 0) {
           // Lead 回复含 @ → 判定为任务：拆真人原消息为子任务 DAG，全部指派给被@员工（首个）
           const target = mentions[0]!
@@ -1647,7 +1796,15 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           // 然后任务永久 in_progress。改成强制停在「待真人确认派发」，由真人改派或建人。
           const targetEmp = await employeeStore!.get(target.employeeId)
           // 判据收敛到 domain/employee-sandbox（与改派支线、成员选择框共用，避免一处拦一处漏）。
-          const readonlyTarget = isReadonlySandbox(targetEmp)
+          // 2026-12-04：只读岗位接审查/核查类任务不该被强制「待真人确认」，只有需要写代码/
+          // 产文件的活才落 proposed（否则真人会被无意义的确认卡反复打断）。
+          const readonlyTarget = isReadonlySandbox(targetEmp) && taskNeedsWritableOutput(goalText)
+          // 2026-12-04：@ 到在册但明显不对口的岗位（如 H5 开发 @ 回归用例整理员）→ 强制待确认，
+          // 不自动认领投喂。真人仍可在任务板确认后派给他，只是不会被系统默默派错。
+          const goalMismatch = isImplementationMismatch(goalText, {
+            role: targetEmp?.role ?? null,
+            capabilityTags: targetEmp?.capabilityTags ?? [],
+          })
           if (tasks.length === 0) {
             // 纯引用 + @ 但没有新指令：不该凭空建任务，也不该让人以为系统「没反应」。
             log().info('Lead 意图未落板：剥掉引用块后没有可执行正文', {
@@ -1667,7 +1824,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             // 设置页里开着「派发前需真人确认」，实际只有管家主动调工具才拦得住，比没有闸更危险。
             // 只读目标强制确认（2026-12-01）：配置默认关，但派给 read-only 员工是确定性挂死，
             // 不受配置取舍影响 —— 落成 proposed，真人在任务板点头后才叫醒员工。
-            const reviewGate = mod.assign.assignReviewEnabled || readonlyTarget
+            const reviewGate = mod.assign.assignReviewEnabled || readonlyTarget || goalMismatch
             let proposed = 0
             // 幂等键：同一条意图的同一个子任务只建一次。消费者在 markDone 之前抛异常会整段
             // 重跑（attempts<3），此前每跑一次就多一套子任务 → 任务板翻倍/重复派活。
@@ -1731,7 +1888,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               const displayGoal = goalText.length > 120 ? `${goalText.slice(0, 120)}…` : goalText
               const readonlyNote = readonlyTarget
                 ? `（@${target.name} 是只读岗位，写不出代码/文件，建议改派可写成员或创建新员工）`
-                : ''
+                : goalMismatch
+                  ? `（@${target.name} 的岗位与这条任务不对口，已停在待确认；请核对后再放行）`
+                  : ''
               const collabText =
                 proposed > 0
                   ? `已创建任务「${displayGoal}」（${assigned} 个子任务），其中 ${proposed} 条**待真人确认派发**${readonlyNote}，确认后才会叫醒 @${target.name}。`
@@ -1780,6 +1939,27 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               action: 'chat/lead-reply',
               target: intent.senderName,
               detailJson: JSON.stringify({ intentId: intent.id, chars: reply.length }),
+            })
+          }
+          // 2026-12-02 确定性补挂（用户拍板口径 1「宽松关键词确认」）：Lead 只回纯文本、
+          // 没 @、没建任务 —— 这正是模型「只说话不动作」导致「没弹框」的根因。命中关键词就
+          // fire-and-forget 挂一张成员选择框（现有成员 / 创建新员工 / 跳过），选完由系统
+          // 现场建任务并派活（一步闭环，见 lead-intent-assignee-chooser.ts）。
+          // **绝不 await**：本分支在 2s 轮询的意图消费者里，await 60s 弹层会把后续意图全堵住。
+          if (shouldOfferAssigneeChoice(intent.originalText, intent.replyText)) {
+            void offerAssigneeChoice({
+              teamId: intent.teamId,
+              leadEmployeeId: intent.leadEmployeeId,
+              // 2026-12-02：引用块里的真实目标优先（「引用旧播报 + 重试」不能只用「重试」建人建单）。
+              goal: goalFromIntentText(intent.originalText),
+              intentId: intent.id,
+              senderName: intent.senderName,
+              trigger: 'discussion',
+            }).catch((err) => {
+              log().warn('讨论分支补挂选择框异常（已吞，意图照常闭环）', {
+                where: `${WHERE.file}#apply().assigneeChooser`,
+                fields: { teamId: intent.teamId, intentId: intent.id, error: String(err) },
+              })
             })
           }
         }
@@ -1856,7 +2036,6 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     if (tb === null || cs === null || ts === null || es === null) return null
     return {
         taskBoard: tb, chat: cs, teams: ts, employees: es, mailbox: mailboxService,
-        docConfirm: (input) => ticketService?.askDocConfirm(input),
     }
   }
   /**
@@ -1923,6 +2102,26 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         const stale = await leadIntentStore!.listAwaitingOlderThan(Date.now() - awaitingTimeoutMs(), 20, mod.assign.intentMaxAttempts)
         for (const intent of stale) {
           try {
+            // 2026-12-04：派活链路（task_assign / 选择框闭环）不回写 lead_intent 状态，
+            // 巡检只看 wall-clock + awaiting 会误报。Lead 其实已判定并派了任务后，到点
+            // 仍会发「未在 N 分钟内给出判定」，还触发 timeout 选择框把任务 handOff 给管家
+            // 自己（管家随即「这个任务由我直接承接」读文档写码）。发回执前先复查同团队、
+            // 本意图创建后窗口内是否已产出任务：有 = 已判定，直接收口，跳过回执与补挂。
+            if (intent.intentKind === 'task') {
+              const settledTaskId = findSettledTaskId(
+                await taskBoardStore!.listByTeam(intent.teamId),
+                intent.createdAt,
+              )
+              if (settledTaskId !== null) {
+                await leadIntentStore!.markSettledByChooser(intent.id, settledTaskId)
+                log().info('awaiting 超时巡检：已产出任务 → 判定已完成，跳过超时回执与补挂选择框', {
+                  where: `${WHERE.file}#apply()`,
+                  intentId: intent.id,
+                  taskId: settledTaskId,
+                })
+                continue
+              }
+            }
             // L1/L6：收口/授权意图超时的回执不能说「请 @ 指定员工」—— 那会把「汇总失败」
             // 引导成再派一份活；按意图种类给各自的下一步。
             const content =
@@ -1958,6 +2157,26 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               where: `${WHERE.file}#apply()`,
               intentId: intent.id,
             })
+            // 2026-12-02 双保险：Lead 超过时限压根没给判定 —— 这是「没弹框」的另一类确定性失败，
+            // 与讨论分支的关键词判据互补（那条可能漏判，这条无条件）。只对 task 类补挂：
+            // collect/approval 是汇总/授权，不该被引导成再派一份活。
+            // fire-and-forget：本循环在 60s 巡检里，await 60s 弹层会拖慢整轮巡检。
+            if (intent.intentKind === 'task') {
+              void offerAssigneeChoice({
+                teamId: intent.teamId,
+                leadEmployeeId: intent.leadEmployeeId,
+                // 2026-12-02：同上，引用块里的真实目标优先。
+                goal: goalFromIntentText(intent.originalText),
+                intentId: intent.id,
+                senderName: intent.senderName,
+                trigger: 'timeout',
+              }).catch((err) => {
+                log().warn('超时兜底补挂选择框异常（已吞）', {
+                  where: `${WHERE.file}#apply().assigneeChooser`,
+                  fields: { teamId: intent.teamId, intentId: intent.id, error: String(err) },
+                })
+              })
+            }
           } catch (err) {
             // 单条兜底失败不阻断其余。但**必须保证这条意图最终能收口**，否则它会每分钟重进这个
             // stale 列表、永远不终态（2026-11-09 实测：团队被删后 `chatStore.send` 报「消息所属团队
@@ -2566,6 +2785,15 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           const overCap = task.retryCount >= maxRetries
           const team = await teamStore!.get(task.teamId)
           const leadId = team?.leadEmployeeId ?? null
+          // 被前置依赖卡住：上游产物 / 前置任务还没交付，当前任务不是做错、也不是瞬态抖动 ——
+          // 挂起等待前置完成（由完成钩子解锁后继），不转死信、不烧重试次数、不连带叫停后继。
+          if (fault === 'blocked') {
+            log().info('S35 容错：任务被前置依赖卡住，挂起等待前置完成', {
+              where: `${WHERE.file}#apply().fault-loop`,
+              fields: { taskId: task.id, reason: task.lastError },
+            })
+            continue
+          }
           if (overCap || fault === 'business' || fault === 'unknown') {
             // 超限 / 业务失败 / 无错误信息 → 转死信，需人工介入。
             await taskBoardStore!.markDeadLetter(task.id, task.lastError ?? 'failed')

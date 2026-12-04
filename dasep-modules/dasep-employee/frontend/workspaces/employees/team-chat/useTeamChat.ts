@@ -17,6 +17,7 @@ import { getDefaultLogger, logCatch, type MessageModelRequest } from '@dasep-ai/
 import type { MockUiDefinition } from '@dasep-ai/component'
 import { useEmployeeComposerDraft } from '../composerDraft'
 import type { TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
+import type { TaskRefOption } from '../taskRef'
 
 /** 群聊聊天消息（对齐 @dasep-ai/common ChatMessage）。 */
 export interface TeamChatMessage {
@@ -86,6 +87,8 @@ export interface TeamChatTransport {
      * 不实现 = 群聊不显示这条（员工侧复用本组件时可关掉）。
      */
     pendingDispatch?(teamId: string): Promise<TeamTaskWire[]>
+    /** # 历史任务（可选）：本群主/子任务；query 下推后端做标题/执行者预筛，输入框再做主子过滤。 */
+    taskRefs?(teamId: string, query?: string): Promise<ReadonlyArray<TaskRefOption>>
     /** 批准 / 驳回待派发（可选）：与任务板同一个 RPC；reject 必须带 note。 */
     dispatchReview?(input: { id: string; expectedRevision: number; decision: 'approve' | 'reject'; note?: string }): Promise<{ started: boolean }>
     /**

@@ -140,7 +140,7 @@ export default function SplitLayout({
               onCopy={() => void workspace.copyContent()}
               onToggleFull={() => workspace.setFull(!workspace.full)}
             />
-            {workspace.open && <SplitPane target={bar.target} refreshToken={workspace.refreshToken} onTextReady={workspace.onPaneTextReady} />}
+            {workspace.open && <SplitPane target={bar.target} refreshToken={workspace.refreshToken} onTextReady={workspace.onPaneTextReady} onOpenTarget={workspace.openTab} />}
           </div>
         </>
       )}

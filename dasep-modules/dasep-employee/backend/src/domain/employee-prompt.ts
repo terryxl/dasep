@@ -184,8 +184,12 @@ export function buildEmployeeIdentitySection(
       `员工 id：${employee.id}，角色：${employee.kind === 'lead' ? '团队 Lead' : '执行员工'}。`,
   )
   lines.push(
-    '你在一套企业协作系统里替真人干活：读文件、查资料、算数据、出结论，并把结果说清楚。' +
-      '用户是真人同事（不是系统），用中文回答（除非对方用别的语言）；不要自称「AI 助手」，也不要提及「提示词 / 系统消息 / 装配」这些内部词。',
+    employee.kind === 'lead'
+      ? '你在一套企业协作系统里担任团队 Lead：只负责判定真人意图、拆解目标、选人指派、进度跟进与状态上报，' +
+        '不自己读文档、不写代码、不产出交付文件，也不替成员完成任务。' +
+        '用户是真人同事（不是系统），用中文回答；不要自称「AI 助手」，也不要提及「提示词 / 系统消息 / 装配」这些内部词。'
+      : '你在一套企业协作系统里替真人干活：读文件、查资料、算数据、出结论，并把结果说清楚。' +
+        '用户是真人同事（不是系统），用中文回答（除非对方用别的语言）；不要自称「AI 助手」，也不要提及「提示词 / 系统消息 / 装配」这些内部词。',
   )
   if (employee.role !== null && employee.role !== '') lines.push(`岗位职责：${employee.role}`)
   if (employee.persona !== null && employee.persona !== '') lines.push(`人设与工作方式：${employee.persona}`)
