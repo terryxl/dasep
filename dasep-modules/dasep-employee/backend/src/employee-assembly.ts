@@ -72,6 +72,9 @@ import { toScenario } from './employee-session-service.js'
 import type { IMessageStore, SessionMapKey, MemoryScope, InjectContext } from '@dasep-ai/common/long-conversation'
 // P2/S30 员工协作契约（常量 + 协作协议段）：模块内零 import 纯文件。
 import { EMPLOYEE_LEAD_TOOL_SET, EMPLOYEE_LEAD_TOOL_IDS, EMPLOYEE_COLLAB_TOOL_ALL, buildCollabProtocolSection, type CollabInfo } from './collab-contract.ts'
+// 2026-12-04 全行业通用工作区目录约定（软约束 + 幂等骨架）。只在团队群级空间注入，
+// 个人私聊空间一律不进（与「私聊与群聊内容完全隔离」同一口径）。
+import { renderWorkspaceLayoutHint, scaffoldTeamWorkspaceOnce } from './workspace-layout.ts'
 // P3/S31 回写通道（员工回复 → 团队聊天室）+ 方案 A 状态标记（turn/end / compact-checkpoint → 群聊终态行）。
 import { flushEmployeeReplyToChat, flushTeamAgentStatus, describeAgentStatusFromTurnEnd, joinReplyStepParts, appendReplyStepDelta, type TaskTurnEndEvent, type TaskDeclineEvent } from './employee-reply.ts'
 // 2026-11-26 任务执行闭环：任务会话一轮结束的钩子（实现由 index.ts 的 apply 注册，
@@ -1350,6 +1353,19 @@ export function installEmployeeAssembly(ctx: unknown, pluginCtx?: unknown): void
                     : null,
                 stateSections,
               })
+              // ③d′ 工作区目录约定（2026-12-04）：全行业通用、纯软约束。
+              // 只有**团队群级空间**才注入；个人私聊空间一律不进（私聊与群聊内容彻底隔离）。
+              // 骨架目录在这里一次性幂等补齐，存量团队（建团队时还没有这套约定）下一轮会话自动获得。
+              // 独立成段而不是塞进 collab-contract：那个文件是前后端共用的零依赖契约，
+              // 不能引入 node:fs，也不该让它知道目录约定这种运行时细节。
+              if (workspaceScope === 'team' && typeof workspace === 'string' && workspace !== '') {
+                scaffoldTeamWorkspaceOnce(workspace)
+                own.push({
+                  name: 'dasep:workspace-layout',
+                  text: renderWorkspaceLayoutHint(),
+                  interpolate: false,
+                })
+              }
               // ③e 整套替换：外来段只留 MCP 服务端的工具说明书（见 KEPT_FOREIGN_SECTION_PREFIX）。
               const keptForeign = (result.sections as { name?: unknown }[]).filter(
                 (s) => typeof s.name === 'string' && s.name.startsWith(KEPT_FOREIGN_SECTION_PREFIX),

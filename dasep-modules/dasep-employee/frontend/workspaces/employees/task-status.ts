@@ -12,17 +12,26 @@ import type { TeamTaskWire } from './services/employee.rpc'
  * 这里只做语义判定，不碰样式：各组件自己的 `module.scss` 类名不同，
  * 由调用方把 phase 映射到自己的类，避免把 CSS Modules 的类名绑进公共判定。
  */
-export type TaskPhase = 'cancelled' | 'dead_letter' | 'submitted' | 'dispatch' | 'waiting' | 'rework' | 'pending' | 'in_progress' | 'completed'
+export type TaskPhase = 'cancelled' | 'dead_letter' | 'submitted' | 'dispatch' | 'waiting' | 'rework' | 'blocked' | 'pending' | 'in_progress' | 'completed'
 
 /**
  * 阶段判定。优先级按「谁在等谁」排：
  *   叫停 / 死信（终态） > 待验收（人等员工交的活已在手） > 待派发（人等点头才开工）
- *   > 等待答复（员工等人回话，SLA 已暂停） > 待认领 > 返工中 > 进行中 > 已完成。
+ *   > 等待前置（串行链，等前面的任务完成） > 等待答复（员工等人回话，SLA 已暂停）
+ *   > 待认领 > 返工中 > 进行中 > 已完成。
  *
  * 2026-11-07：`status` 已是独立终态值，但 `cancelledAt` 仍兼容旧库渲染判据，两者都认。
+ * 2026-12-04：新增「等待前置」——带 `blockedBy` 的串行子任务已经有负责人，不该被说成
+ *   「没人接的待认领」。`task_assign` 对这类子任务刻意先不认领（`notified:'deferred'`），
+ *   前置任务一完成就由 `unblockDependents()` 自动认领开工。
  */
 export function taskPhase(
-  t: Pick<TeamTaskWire, 'cancelledAt' | 'status' | 'reviewState' | 'dispatchState'> & { askState?: 'waiting' | null },
+  t: Pick<TeamTaskWire, 'cancelledAt' | 'status' | 'reviewState' | 'dispatchState'> & {
+    askState?: 'waiting' | null
+    /** 前置依赖任务 id（wire 里本来就有；这里设为可选以兼容测试里的字面量 fixture）。 */
+    blockedBy?: string[]
+    ownerId?: string | null
+  },
 ): TaskPhase {
   if (t.status === 'dead_letter') return 'dead_letter'
   if (t.status === 'cancelled' || t.cancelledAt !== null) return 'cancelled'
@@ -31,6 +40,10 @@ export function taskPhase(
   // 待派发：Lead 提了草案、人还没点头。此时 status 仍是 pending —— 但它**不是**「待认领」，
   // 谁也不能去认领（claim 有守卫），说成「待认领」会让人以为员工没动静。
   if (t.status === 'pending' && t.dispatchState === 'proposed') return 'dispatch'
+  // 等待前置（2026-12-04）：串行链上的子任务，负责人已指派、还没开工，是在等前置任务收口。
+  // 判据必须同时要「有负责人」+「有前置依赖」：只有依赖没负责人 = 真·待认领，只有负责人没依赖
+  // = 已指派但没人认领（也是待认领），都不能算「等待前置」。
+  if (t.status === 'pending' && (t.ownerId ?? null) !== null && (t.blockedBy?.length ?? 0) > 0) return 'blocked'
   if (t.status === 'pending') return 'pending'
   // 等待答复：员工卡住了、把人问住，任务挂起（SLA 暂停）。说成「进行中」会让真人以为
   // 活在他那儿正常推进，其实就是没人回他一句话 —— 这是最该被发现的一种「停」。
@@ -52,6 +65,7 @@ export const TASK_PHASE_LABEL: Record<TaskPhase, string> = {
   dispatch: '待派发',
   waiting: '等待答复',
   rework: '返工中',
+  blocked: '等待前置',
   pending: '待认领',
   in_progress: '进行中',
   completed: '已完成',
@@ -97,8 +111,12 @@ export const TASK_PHASE_HELP: Record<TaskPhase, TaskPhaseHelp> = {
     meaning: '上次交付被真人打回，员工正在按你写的原因返工。它仍是进行中，SLA 继续计时；返工不计入失败重试次数。',
     next: '等员工重新交付后会再回到「待验收」。急的话点「对话」补充要求；打回原因写得越具体，返工越准。',
   },
+  blocked: {
+    meaning: '负责人已经指派好了，但这条任务是串行链上的一环，要等它前面的任务完成才会自动开工。派活时对带前置依赖的子任务刻意先不认领，前置一收口就会自动解锁并叫醒负责人——不是没人接，也不是卡住了。',
+    next: '不用操作，也不用重新派人或 @ 催。想看为什么还没动，点「查看」打开任务详情里的依赖链；前面的任务一完成，这条会自动变成「进行中」。',
+  },
   pending: {
-    meaning: '任务已发布但还没员工认领。注意和「待派发」的区别：那是管家草案等人批准，这是公开等人接。',
+    meaning: '任务已发布但还没员工认领。注意和「待派发」的区别：那是管家草案等人批准，这是公开等人接；和「等待前置」也不同，那条已经有负责人、只是在等前置任务。',
     next: '等员工自行认领；急用可在群里 @ 指定员工，或用「发布任务」重新指派。超过时限会被 SLA 催办并自动回收。',
   },
   in_progress: {

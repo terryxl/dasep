@@ -35,6 +35,8 @@ import type { IImBridgeStore } from './db/index.ts'
 import type { EmployeeSessionService, EmployeeChatOpenResult, EmployeeInterruptResult, EmployeeSessionRestartResult } from './employee-session-service.js'
 import { isAbsolutePath } from './collab-contract.js'
 import { defaultEmployeeWorkspace, defaultTeamWorkspace, ensureDir, workspacesRoot } from './workspace-defaults.js'
+// 2026-12-04：团队工作区的全行业通用骨架 + WORKSPACE.md（幂等 scaffold）。
+import { scaffoldTeamWorkspace } from './workspace-layout.js'
 import { normalizeAttachments } from './employee-session-service.js'
 import type { EmployeeMailboxService, EmployeeMailboxSendResult } from './employee-mailbox-service.js'
 import type { EmployeeRunningTurnRegistry } from './employee-running-turns.js'
@@ -1323,6 +1325,11 @@ export function employeeChannelMethods(
         ...(avatar === undefined ? {} : { avatar }),
         ...(teamPrompt === undefined ? {} : { teamPrompt }),
       })
+      // 2026-12-04：新建团队时立刻铺好全行业通用骨架 + WORKSPACE.md（幂等、fail-open）。
+      // 编辑已有团队不重复动文件系统——存量团队由装配侧的 scaffoldTeamWorkspaceOnce 在下一轮补。
+      if (id === undefined && typeof detail.workspacePath === 'string' && detail.workspacePath !== '') {
+        scaffoldTeamWorkspace(detail.workspacePath)
+      }
       // U6 管理审计。群设定只记字数与版本，**不落正文**：这是内部分工口径，审计表不该成为第二份副本。
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: detail.id, action: 'team/admin-upsert', target: detail.name, detailJson: JSON.stringify({ teamId: detail.id, members: detail.members.length, lead: detail.leadName, workspacePath: detail.workspacePath, teamPromptChars: detail.teamPrompt.length, teamPromptVersion: detail.teamPromptVersion }) })
       log().info('团队已保存（创建或更新）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamUpsert', fields: { teamId: detail.id, name: detail.name, members: detail.members.length, isNew: id === undefined } })

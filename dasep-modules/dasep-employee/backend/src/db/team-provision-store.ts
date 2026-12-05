@@ -25,6 +25,8 @@ import { normalizeTeamPrompt } from '../domain/team-prompt.ts'
 import { withDefaultEmployeeCapabilities, stripSkillOwnedTools } from '../domain/capabilities.ts'
 import { assignEmployeeAvatars } from '../domain/employee-avatar.ts'
 import { defaultTeamWorkspace, ensureDir } from '../workspace-defaults.ts'
+// 2026-12-04：一句话建团队也要铺同一套全行业通用骨架。
+import { scaffoldTeamWorkspace } from '../workspace-layout.ts'
 
 const log = () => getDefaultLogger('dasep-employee.team-provision')
 const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/db/team-provision-store.ts', fn: 'provisionTeam' }
@@ -303,8 +305,10 @@ export async function provisionTeam(
   }
 
   // 工作空间目录是文件系统副作用，放事务外；失败不回滚数据（首次群聊还会再建一次）。
+  // 2026-12-04：根建好后立刻铺通用骨架 + WORKSPACE.md；与 employee-rpc#teamUpsert 同一套。
   try {
     ensureDir(workspacePath)
+    scaffoldTeamWorkspace(workspacePath)
   } catch (err) {
     logCatch(log(), { ...WHERE, fn: 'provisionTeam.ensureDir' }, err, {
       step: 'ensureDir', teamId, workspacePath, ...context,

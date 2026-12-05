@@ -246,6 +246,22 @@ test('TC-144 任务八态：优先级 已叫停>待验收>待派发>等待答复
   assert.equal(taskPhase({ ...baseTask, status: 'completed' }), 'completed')       // 已完成
 })
 
+// 2026-12-04：串行链上「已有负责人 + 有前置依赖」的 pending 任务是「等待前置」，
+// 不是「待认领」。用户截图里负责人列明明有名字，状态却显示待认领，就是漏了这一档。
+test('TC-144b 等待前置：有负责人 + 有 blockedBy 才算；缺任一仍是待认领', () => {
+  const chained = { ownerId: 'emp-1', blockedBy: ['upstream-task'] }
+  assert.equal(taskPhase({ ...baseTask, ...chained }), 'blocked')
+  // 待派发优先于等待前置（草案还等人点头，不能说成「在等前置」）
+  assert.equal(taskPhase({ ...baseTask, ...chained, dispatchState: 'proposed' }), 'dispatch')
+  // 只有依赖、没负责人 → 真·待认领
+  assert.equal(taskPhase({ ...baseTask, blockedBy: ['upstream-task'] }), 'pending')
+  // 只有负责人、没依赖 → 已指派但没人认领 → 仍是待认领
+  assert.equal(taskPhase({ ...baseTask, ownerId: 'emp-1' }), 'pending')
+  // 前置已完成（status 已推进）→ 走正常进行中
+  assert.equal(taskPhase({ ...baseTask, ...chained, status: 'in_progress' }), 'in_progress')
+  assert.equal(TASK_PHASE_LABEL.blocked, '等待前置')
+})
+
 test('TC-144 八态中文标签全局统一（TASK_PHASE_LABEL）', () => {
   assert.equal(TASK_PHASE_LABEL.cancelled, '已叫停')
   assert.equal(TASK_PHASE_LABEL.submitted, '待验收')

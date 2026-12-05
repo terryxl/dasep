@@ -87,6 +87,8 @@ import { initQqScan, qqScanState, resetQqScanState, startQqScan, stopQqScan } fr
 import { withTeamImMirror } from './im/team-mirror.js'
 // 2026-11-14：删除级联清理（员工/群/任务 → 会话 jsonl + 投影缓存 + workspace 目录 + 悬浮表）
 import { createEmployeePurge } from './employee-purge.ts'
+// 2026-12-04：以 DB 活体 id 为白名单的孤儿目录 GC（DB 重置/绕过删除 RPC 的历史残留自动收敛）。
+import { runEmployeeOrphanGc } from './employee-orphan-gc.ts'
 
 export const name = 'dasep-employee-store'
 
@@ -748,6 +750,22 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   })
   // P1(S29)：内置 Lead 装配（幂等；失败不阻断，下次启动重试）。
   await ensureBuiltinLead(db, employeeStore)
+  // 2026-12-04：孤儿目录 GC —— 必须排在 ensureBuiltinLead 之后（白名单要含内置 Lead），
+  // 且 fire-and-forget：几秒的目录扫描不该拖慢 apply；内部全程 fail-open，任何异常只 warn。
+  // 以 dasep_team / dasep_employee 的活体 id 为白名单，回收 teams/<id> / employees/<id> /
+  // workspaces/employee-<id> 里「DB 已无此 id」的历史残留（DB 重置、绕过删除 RPC 都会留下）。
+  // 开关：DASEP_EMPLOYEE_ORPHAN_GC=off 关闭 / =report 只报告不删；默认 clean。
+  void (async () => {
+    try {
+      const gc = await runEmployeeOrphanGc(db)
+      log().info('孤儿目录 GC 启动巡检完成', {
+        where: `${WHERE.file}#apply()`,
+        fields: { mode: gc.mode, aborted: gc.aborted, abortReason: gc.abortReason, deleted: gc.deleted, warnings: gc.warnings.length },
+      })
+    } catch (err) {
+      log().warn('孤儿目录 GC 启动巡检失败（不阻断启动，下轮重启重试）', { where: `${WHERE.file}#apply()`, error: String(err) })
+    }
+  })()
   // 2026-11-26：存量员工协作/派活工具白名单一次性补齐（取消装配层无条件豁免的配套迁移）。
   await migrateCollabCapabilities(db, employeeStore)
   // 2026-11-09：内置「团队构建助手」技能：DB 种子 + 给管家补绑（含存量库）。
