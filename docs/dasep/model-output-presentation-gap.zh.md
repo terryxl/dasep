@@ -1,9 +1,6 @@
-# 模型输出过程展示：DSH 原生 UI 调研 × DASEP 能力对比与优化策略
+# 模型输出过程展示：能力对照与呈现策略
 
 > 主题：调研 DSH（`vendor/deepseek-harness`）源码及其自带 Web/桌面 UI，在「模型输出过程的展示与渲染、流程、打断 / 暂停 / 长时间等待审核、执行中会话切走、多会话并发执行」上的实现，并结合 Claude Code / Codex / Cursor / Cline 等客户端横向对比，给出 DASEP 桌面端的能力差距、优化点与优化策略。
->
-> 状态：**调研完成（2026-10-14）**。本文是**结论文档**（对比 + 优化点 + 策略），不含代码改动。
->
 > 相关文档：`dsh-message-rendering-gap.zh.md`（内容渲染：Markdown / 代码块 / 图片）、`dsh-chat-resilience.zh.md`（加载 / 重连 / 重试健壮性）、`chat-perf-verify.zh.md`（聊天性能验证清单）。
 
 ---
@@ -94,8 +91,8 @@ title → description → objective → task → task_name → name → question
 
 - **`StreamChunk` 封闭可辨识联合**：`block-start` / `text-delta` / `reasoning-delta` / `tool-call-delta` / `block-end` / `usage` / `finish`，用 `index` 关联交错 delta。
 - **双路径**：
-  - **实时**：`assistant/live-chunk`（瞬态 Client-only event）→ 按帧合并发布（`publication: 'animation-frame'`，`usage`/`finish` 为 `none`）。
-  - **持久**：`assistant/message` 内嵌**紧凑 stream**（`AssistantStreamRecord[]`：起始时间 + 时间戳间隔 + 成员数组）→ 可回放、重连一致。
+ - **实时**：`assistant/live-chunk`（瞬态 Client-only event）→ 按帧合并发布（`publication: 'animation-frame'`，`usage`/`finish` 为 `none`）。
+ - **持久**：`assistant/message` 内嵌**紧凑 stream**（`AssistantStreamRecord[]`：起始时间 + 时间戳间隔 + 成员数组）→ 可回放、重连一致。
 - 两者由**同一批 `match`/`update`** 处理：`assistant.ts` 的 `updateChunk` 同时吃 live-chunk 与已落定 message，重连后从持久 stream 重建完全相同的视图。
 - `blockIsVisible` 判定：`tool-call` 恒不可见（工具由 Tool 节点单独渲染）；`text`/`reasoning` 必须 `trim() !== ''`。
 
@@ -155,20 +152,20 @@ title → description → objective → task → task_name → name → question
 
 | 能力 | **DSH** | **Claude Code** | **Codex CLI** | **Cursor** | **Cline** | **DASEP（现状）** |
 |---|---|---|---|---|---|---|
-| 思考（reasoning）展示 | 折叠 + 四档模式 + 归入过程组 | 流式灰字（可折叠） | 折叠 reasoning 区块 | 折叠 thinking（部分模型） | 「Thinking…」可展开 | ✅ 折叠「思考过程」（`ExecutionBlock` 三级） |
-| 工具调用展示 | **卡片 + 参数详情 + 类别摘要 + 树** | 一行 `Read(file)` + 展开输出 | 一行 + 展开输出 | 一行 + 内联 diff | **卡片 + 参数 JSON + 批准按钮** | ⚠️ 链日志裸行（`工具名 + title + detail` 纯文本） |
-| 工具结果展示 | 卡片内折叠 + 失败 / 中断色 | 折叠面板 | 折叠面板 | 内联视图 | 折叠面板 | ⚠️ `<pre>` 纯文本 |
-| 过程分组摘要 | ✅ 14 类别 + 计数 + 实时标题 | ❌（逐条列） | ❌ | ❌ | ❌ | ❌ |
-| 整轮折叠 + 四档模式 | ✅ | 部分（Ctrl+O 切 verbose） | ❌ | ❌ | ❌ | ⚠️ 只有「整块折叠」一档 |
-| diff 展示 | 一等 `DiffBlock` | ✅ 彩色 diff | ✅ diff | ✅ **最强**（inline accept/reject） | ✅ diff + 逐块应用 | ✅ `` ```diff `` 代码块行着色 |
-| 打断（stop） | ✅ cancel + 保留前缀 + `interrupted` 标记 | ✅ Esc 中断 | ✅ Ctrl+C | ✅ Stop | ✅ 停止按钮 | ✅ 停止按钮 + 「已停止」标记 |
-| 暂停（pause） | ❌（无此语义） | ❌ | ❌ | ❌ | ❌ | ❌ |
-| 等待审核（长挂起） | ✅ approval seam + `callId` 挂卡片 | ✅ 权限提示（阻塞） | ✅ 审批 + 沙箱策略 | ✅ Tab 接受 / 拒绝 | ✅ **每步批准开关 + 逐条批准** | ⚠️ 输入框上方弹条（独立于工具卡片） |
-| 审核超时 | 由 answerer 决定（fail-closed） | 阻塞等 | 阻塞等 | 阻塞等 | 阻塞等 | ✅ 120s → 按「禁止」处理 |
-| 后台任务 / 长运行 | ✅ `jobs` + 输出环 + 名册 + kill | ✅ Bash 后台 + 输出重定向 | ✅ 后台 + 流式尾部 | ✅ 终端视图 | ✅ 终端视图 | ❌（无 job 名册 / 无输出环） |
-| 多会话并发执行 | ✅ Host 侧并发 + Client 观察 | ✅ 多 session / tmux | ✅ | ✅ 多 composer | ✅ 多任务 | ⚠️ 单会话视图 + 侧栏「运行中」转圈（`running` 轮询） |
-| 执行中切走 | ✅ 后台继续 + 重连原子替换 | ✅ | ✅ | ✅ | ✅ | ✅（Host 侧继续跑，切回重放） |
-| 过程可回放（重连一致） | ✅ 持久 stream + 投影重放 | ✅ 本地 JSONL | ✅ rollout | ✅ | ✅ 任务历史 | ⚠️ 事件重放，但**视图层无投影，重放靠链日志** |
+| 思考（reasoning）展示 | 折叠 + 四档模式 + 归入过程组 | 流式灰字（可折叠） | 折叠 reasoning 区块 | 折叠 thinking（部分模型） | 「Thinking…」可展开 | 折叠「思考过程」（`ExecutionBlock` 三级） |
+| 工具调用展示 | **卡片 + 参数详情 + 类别摘要 + 树** | 一行 `Read(file)` + 展开输出 | 一行 + 展开输出 | 一行 + 内联 diff | **卡片 + 参数 JSON + 批准按钮** | 链日志裸行（`工具名 + title + detail` 纯文本） |
+| 工具结果展示 | 卡片内折叠 + 失败 / 中断色 | 折叠面板 | 折叠面板 | 内联视图 | 折叠面板 | `<pre>` 纯文本 |
+| 过程分组摘要 | 14 类别 + 计数 + 实时标题 | （逐条列） | | | | |
+| 整轮折叠 + 四档模式 | | 部分（Ctrl+O 切 verbose） | | | | 只有「整块折叠」一档 |
+| diff 展示 | 一等 `DiffBlock` | 彩色 diff | diff | **最强**（inline accept/reject） | diff + 逐块应用 | `` ```diff `` 代码块行着色 |
+| 打断（stop） | cancel + 保留前缀 + `interrupted` 标记 | Esc 中断 | Ctrl+C | Stop | 停止按钮 | 停止按钮 + 「已停止」标记 |
+| 暂停（pause） | （无此语义） | | | | | |
+| 等待审核（长挂起） | approval seam + `callId` 挂卡片 | 权限提示（阻塞） | 审批 + 沙箱策略 | Tab 接受 / 拒绝 | **每步批准开关 + 逐条批准** | 输入框上方弹条（独立于工具卡片） |
+| 审核超时 | 由 answerer 决定（fail-closed） | 阻塞等 | 阻塞等 | 阻塞等 | 阻塞等 | 120s → 按「禁止」处理 |
+| 后台任务 / 长运行 | `jobs` + 输出环 + 名册 + kill | Bash 后台 + 输出重定向 | 后台 + 流式尾部 | 终端视图 | 终端视图 | （无 job 名册 / 无输出环） |
+| 多会话并发执行 | Host 侧并发 + Client 观察 | 多 session / tmux | | 多 composer | 多任务 | 单会话视图 + 侧栏「运行中」转圈（`running` 轮询） |
+| 执行中切走 | 后台继续 + 重连原子替换 | | | | | （Host 侧继续跑，切回重放） |
+| 过程可回放（重连一致） | 持久 stream + 投影重放 | 本地 JSONL | rollout | | 任务历史 | 事件重放，但**视图层无投影，重放靠链日志** |
 
 **读法**：DSH 与我们差距最大的是 **②工具调用 / 结果的结构化展示**、**④过程分组摘要**、**⑩后台任务**、**⑫多会话并发视图**。其中 ②④ 是**用户每天都看得到**的，优先级最高。
 
@@ -209,7 +206,6 @@ title → description → objective → task → task_name → name → question
 ## 四、优化点与优化策略
 
 > 原则：**先补「事件 → 投影」这一层语义，再画 UI**。DSH 的 UI 之所以能四档自由切换、能重连一致、能分组摘要，是因为**视图是投影的纯函数**。我们现在直接把 chain 当视图数据源，导致每加一个展示能力都要重写一遍聚合逻辑。
->
 > 分三期：**P0 补语义层 + 工具卡片**（用户每天可见）、**P1 分组摘要 + 展示模式**、**P2 后台任务 + 多会话视图**。
 
 ### P0-A：引入「过程节点投影」中间层（结构性，先行）
@@ -241,7 +237,7 @@ ExecutionBlock / ToolCard / TurnFooter
 **目标**：每个工具调用是一张卡片，而不是链日志里的一行纯文本。
 
 字段（对齐 `ui-tool`）：
-- **头部**：工具图标（按类别）+ 工具名 + **人话摘要**（按优先级从参数取：`command` / `file_path` / `pattern` / `query` / `url` / `prompt` … ，160 字素簇截断）+ 状态（preparing / running / done / error / interrupted）。
+- **头部**：工具图标（按类别）+ 工具名 + **人话摘要**（按优先级从参数取：`command` / `file_path` / `pattern` / `query` / `url` / `prompt` …，160 字素簇截断）+ 状态（preparing / running / done / error / interrupted）。
 - **展开**：参数（JSON 树或按类型格式化）+ 结果（折叠，首屏限高，可「展开全部」）+ 耗时。
 - **写操作类**（`write` / `edit`）：展开后直接渲染 **diff**（复用已有 `` ```diff `` 着色）。
 - **失败**：红色；**中断**：灰色 + 「已中断」文案（不再转圈）。
@@ -309,9 +305,9 @@ ExecutionBlock / ToolCard / TurnFooter
 
 - 现状：侧栏绿圈 + 逐个点进去。**对「同时跑 3 个会话」的场景不够**。
 - 方案（渐进）：
-  1. **P2-B1**：侧栏运行中会话显示**实时摘要行**（当前工具名 / 过程组摘要），通过已有 `sessionActivityStore` 的轮询扩展（或 `session/follow` 的 projection）。
-  2. **P2-B2**：可选「多会话分屏」（2 栏），各自独立的 `ChatHistory` 实例 + 独立 `follow` 订阅。
-  3. **P2-B3**（远期）：会话级 projection store，切走时保留最后快照、切回原子替换（对齐 DSH）。
+ 1. **P2-B1**：侧栏运行中会话显示**实时摘要行**（当前工具名 / 过程组摘要），通过已有 `sessionActivityStore` 的轮询扩展（或 `session/follow` 的 projection）。
+ 2. **P2-B2**：可选「多会话分屏」（2 栏），各自独立的 `ChatHistory` 实例 + 独立 `follow` 订阅。
+ 3. **P2-B3**（远期）：会话级 projection store，切走时保留最后快照、切回原子替换（对齐 DSH）。
 
 ### P2-C：轮次页脚（token 用量 / 耗时，G12）
 

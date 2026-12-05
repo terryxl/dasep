@@ -3,7 +3,6 @@
 > 主题：为「会话改标题、置顶，消息打标签、收藏、加入/移出模型上下文」等交互提供本地元数据，
 > 与 DSH **共用同一个 SQLite**（`~/.dasep/dsh/storages/sqlite/main.db`），通过 `dasep_session_meta`
 > / `dasep_message_meta` 两张表落地。配套 DAO（`dasep-storage`）与 RPC（`/api/dasep-meta/*`）。
-> 状态：**已实施（2026-10-11）**。
 
 ---
 
@@ -69,9 +68,9 @@ CREATE INDEX IF NOT EXISTS idx_dasep_msg_session   ON dasep_message_meta (sessio
 `dasep-storage/src/db/meta-schema.ts` 的 `ensureMetaSchema(db)`：
 
 1. **首次启动**：宿主先确保 DSH `storage-sqlite` 的 `main.db` 存在并已打开（复用其连接，见 §四），
-   再执行本 DDL 建两张表。
+ 再执行本 DDL 建两张表。
 2. **判表是否存在**：查 `sqlite_master`，两张表**都在则跳过**（`CREATE TABLE IF NOT EXISTS` 天然幂等）；
-   只有一张或缺表才执行建表 DDL。
+ 只有一张或缺表才执行建表 DDL。
 3. **列迁移**：表已存在时核对 `PRAGMA table_info`，缺 `deleted` 列（历史表）则 `ALTER TABLE … ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0`。
 
 > 用户明确要求：**首次启动先触发 DSH 把库创建出来，再执行我们的 SQL；务必判断表是否存在，存在就不创建。**
@@ -81,11 +80,11 @@ CREATE INDEX IF NOT EXISTS idx_dasep_msg_session   ON dasep_message_meta (sessio
 ## 四、数据库连接复用（dasep-storage）
 
 - `dasep-storage/src/db/sqlite-app-db.ts` —— `SqliteAppDb`（`IAppDb`）：持有与 DSH 共用库的**持久连接**，
-  打开时做连接级 PRAGMA；`exec` / `query` / 事务统一从这里走。
+ 打开时做连接级 PRAGMA；`exec` / `query` / 事务统一从这里走。
 - `dasep-storage/src/db/meta-store.ts` —— `MetaStore`：会话/消息元数据的 DAO，只通过 `IAppDb` 读写，
-  **不直接操作 `node:sqlite`**。
+ **不直接操作 `node:sqlite`**。
 - 目标：DSH 存储层与 DASEP 元数据表共用同一进程内的 SQLite 连接能力；未来 DASEP 自己的本地 SQLite
-  也复用 `IAppDb`，两套不重复实现。
+ 也复用 `IAppDb`，两套不重复实现。
 
 DAO 能力（`MetaStore`）：
 - **会话**：`get(sessionId)` / `setTitle` / `setPinned` / `list`（置顶组 + 全部）/ `remove`（软删）。
@@ -111,12 +110,12 @@ DAO 能力（`MetaStore`）：
 
 ---
 
-## 六、前端接入（已落地）
+## 六、前端接入
 
 - **左侧会话列表**（`AiSidebarWorkspaces` / `SessionRow`）：重命名 → `session.setTitle`；置顶/取消 → `session.setPinned`；
-  显示用重命名后的标题（有则优先）；「置顶组」在前。
+ 显示用重命名后的标题（有则优先）；「置顶组」在前。
 - **聊天消息操作行**（`ChatHistory`）：标签 → `message.setTags`（多选，最多 6 字）；收藏 → `message.setFavorite`；
-  加入/移出模型上下文 → `message.setInContext`；摘要按钮 → `message.setSummary`。
+ 加入/移出模型上下文 → `message.setInContext`；摘要按钮 → `message.setSummary`。
 - **会话软删**：`session.remove` 落 `deleted=1`，与 DSH 会话删除联动（删除治理见 `desktop.zh.md`）。
 - 删除会话时同步删该会话下 `dasep_message_meta` 全部行（`removeBySession`）。
 

@@ -1,52 +1,7 @@
-# DASEP 权限模型：目标矩阵 · 现状 · 差距 · 改动清单
+# DASEP 权限模型：系统权限与业务权限的合流
 
-> 状态：**P0 + P1 + P2(B1) + P3-配置/落地 + P3-hide + P7 已落地**；**P3a 的命令策略待产品拍板**、**P4 / P5 / P6 未做**；**业务权限（E0–E6）为讨论稿，且按 2026-10-13 口径「云端先不做」**
 > 目标：① 把「三档权限」（**系统权限**）对齐到 Codex CLI 式的 `sandbox mode × approval policy` 双轴模型；② 厘清它与**业务权限**（`rbac` / `entitlement` / `approval` / `guardrail`，云端 A 类策略）在**同一条模型调用链**上如何合流，并列差距与改动清单。
 > 范围：本文档管**系统权限**（本地 B 类、三档能力边界）与**两者的合流规则**；业务权限各域的策略语义归 [`plugin.zh.md`](./plugin.zh.md)（§0.2 / §1.5 / §1.7 / §1.8），插件实现归各插件 README。
-
----
-
-## 0. 落地进度（2026-10-13）
-
-| 项 | 内容 | 状态 |
-|---|---|---|
-| **P0** | 只读档 `ask` → `{kind:'deny'}` 硬拦；退役只读场景 turn-grant；提示词删 "or approve" | ✅ 已落地 |
-| **P1** | 修三处文档/实现漂移 + 浮层「禁止读写」→「禁止写入/修改」 | ✅ 已落地 |
-| **P2 (B1)** | 恢复 `fs-sandbox` 真围栏（撤掉「禁用 fs-sandbox + insert fs-local」）；提示词改为「区内直接写、区外带成对参数申请」 | ✅ 已落地 |
-| **P3** | 命令白名单 + 联网默认禁 | 🟡 分类已生效（危险 / 联网命令 → `ask`）；*是否保留询问*待产品拍板 |
-| **P3-配置** | 三档能力边界落成**机器可读配置文件** `config/permission-matrix.json`（决策矩阵的代码侧真源） | ✅ 已落地 |
-| **P3-落地** | 配置被**代码消费**：`dasep-skill-guard` 的 `tools/pre-execute` 拦截改读矩阵（工具分组 / 命令分类 / 保护路径 → `allow`·`deny`·`ask`）；`ask` 复用现有授权弹条（同一通道）；`dasep-prompt` 文案与三档行为对齐 | ✅ 已落地（2026-10-13，详见 §8） |
-| **P3-hide** | `hide` 决策**真正执行**：`agent.ctx.tools.restrict({deny})` 把该档 hide 的工具从模型可见清单摘除；切档时 lift 重挂；失败回落硬拒 | ✅ 已落地（2026-10-13，详见 §8.6） |
-| **P4** | 授权粒度（这一次 / 一直允许） | ⬜ 未做（**目录类不可实现**，见 §4 硬约束） |
-| **P5** | 保护路径（`.git/`、`.dasep/`）强制只读 | ⬜ 未做 |
-| **P6** | 档位收敛到 `ctx.sandboxPolicy` 单一事实源 | ⬜ 未做 |
-| **P7** | `dev-all.js` 跳过表补 `pwsh-sandbox` / `bash-sandbox` | ✅ 已落地 |
-
-⚠️ 生效条件：P0/P2 涉及 `host/*.ts`（`file://` 直读源码）+ skill-guard `dist` → **必须重启 DSH**；preset→profile 由 `--ensure-dsh-env` 重生成。前端走 HMR。
-
-### 0.2 业务权限合流（E 系列 · 讨论稿，全部未落地）
-
-> **范围声明（2026-10-13 用户口径）**：**云端（业务权限 E 系列）本轮先不做**。已写下的设计稿**保留**，
-> 但**不写代码**；先把**本地三档系统权限**做对——四类集中操作 **✅ 自动放行 / 🟡 弹授权 / 🟥 硬拦 /
-> 👻 隐藏** 全部由 `config/permission-matrix.json` 驱动（见 §8）。
-
-| 项 | 内容 | 状态 |
-|---|---|---|
-| **E0** | 统一**决策融合点**：多源决策（系统权限 + `rbac` / `entitlement` / `approval` / `guardrail`）→ meet 合并 → **单决策 / 单审批** | ⬜ 讨论稿（§7） |
-| **E1** | 工具层接 `ctx.dasepRbac.canUse(kind, name)`（skill / connector / prompt / agent-pack），未就绪 fail-closed | ⬜ 未做（代码里仅 TODO） |
-| **E2** | **装配期裁剪**（`filterVisible` → `system-prompt/assemble` + 工具 / schema 注册） | ⬜ 未做 |
-| **E3** | 云端服务（云端 RCP / 平台托管资产）**服务端二次校验** | ⬜ 未做 |
-| **E4** | HIL 审核（`plugin.zh.md` §1.8 四层粒度）接入**同一条** approval 通道 | ⬜ 未做 |
-| **E5** | `entitlement` 配额（模型调用前 / 知识库摄取前） | ⬜ 未做 |
-| **E6** | `guardrail` 出网白名单 + 零存储断言 | ⬜ 未做 |
-
-详见 **§7**（讨论稿：两条轴、五个决策源、三个作用层次、合流铁律）。
-
-> **§7 的「组织层级 · 资源分类 · 安装闸门 · 云端 MCP 聚合」四个缺口已单独成文**：
-> [`unified-permission-rbac.zh.md`](./unified-permission-rbac.zh.md)（RB 系列），
-> 内含：主体模型（商户→部门→个人三层 + 团队=角色组标签）、两层授权求解（§2.3 纯函数伪码）、
-> 资源分类与契约缺口（`operation` kind 等待决项）、安装即审批 + 首次使用再确认、
-> 云端逐工具 MCP 授权与三条硬约束。**本文 §7 仍是"合流铁律"的唯一权威**，RB 文只补它缺的那一半。
 
 ---
 
@@ -81,22 +36,22 @@ dasep 目前把两条轴焊进「三档」UI。**建议保留三档 UI，但内�
 
 #### 决策矩阵
 
-图例：✅ 自动放行 ｜ 🟡 需授权（弹审批条）｜ 🟥 硬拦（直接拒，不询问）
+图例： 自动放行 ｜ 需授权（弹审批条）｜ 🟥 硬拦（直接拒，不询问）
 
 | 操作类别 | 只读 | 工作空间写入（默认） | 完全访问 |
 |---|:--:|:--:|:--:|
-| 读文件 | ✅ | ✅ | ✅ |
-| 写 · 工作目录内 | 🟥 | ✅ | ✅ |
-| 写 · 工作目录外 | 🟥 | 🟡 围栏拦 → 提权审批 | ✅ |
-| 跑命令 · 只读类 | ✅（白名单） | ✅ | ✅ |
-| 跑命令 · 写/构建类 | 🟥 | ✅（区内，围栏兜底） | ✅ |
-| 跑命令 · 危险/不可逆 | 🟥 | 🟡（产品取舍，见 ②） | 🟡 |
-| 跑命令 · 联网类 | 🟥 | 🟡（默认禁） | ✅ |
-| 联网工具 `web_search` | ✅ | ✅ | ✅ |
-| 联网工具 `web_fetch` | 🟥 | 🟡 | ✅ |
-| 保护路径 `.git/`、`~/.dasep/` ★ | 🟥 | 🟡（强制只读） | 🟡（**唯一保留的一道闸**） |
+| 读文件 | | | |
+| 写 · 工作目录内 | 🟥 | | |
+| 写 · 工作目录外 | 🟥 | 围栏拦 → 提权审批 | |
+| 跑命令 · 只读类 | （白名单） | | |
+| 跑命令 · 写/构建类 | 🟥 | （区内，围栏兜底） | |
+| 跑命令 · 危险/不可逆 | 🟥 | （产品取舍，见 ②） | |
+| 跑命令 · 联网类 | 🟥 | （默认禁） | |
+| 联网工具 `web_search` | | | |
+| 联网工具 `web_fetch` | 🟥 | | |
+| 保护路径 `.git/`、`~/.dasep/` ★ | 🟥 | （强制只读） | （**唯一保留的一道闸**） |
 
-★ = 目前**完全未实现**（P5）；联网相关（P3a/P3b）亦未实现。**当前已落地的只有两格**：「只读硬拦」（P0）与「区外写 = 提权审批」（P2/B1）。
+★ = 能力尚未覆盖；联网相关（P3a/P3b）同样未覆盖。已生效的是「只读硬拦」与「区外写 = 提权审批」两格。
 
 > 2026-11-04：`web_search` 已在 DSH 装配层关闭（`dasep-frontend.patch.yml` 顶层 `tool-web.search: false`）——该工具的检索实现是一次独立的 DeepSeek 官方 LLM 请求，需要 `DEEPSEEK_API_KEY`，而 dasep 自研前端的模型页只写 `<PROVIDER>_API_KEY`，装机后必缺这把 key。上表 `web_search` 三档 allow 保留为 **P1 接入自建检索源时的预留格**：工具未注册时矩阵不参与判定，故不改决策值、不动 18 类验收语料。`web_fetch` 走匿名 HTTP、零 key，保持可用。
 
@@ -122,14 +77,12 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 > 业务表工具（`dasep_table_list` / `dasep_export_xlsx` / `dasep_table_update` /
 > `dasep_table_delete`）**一个都不登记** —— 「能不能查这张表 / 能不能改这一行」是
 > **业务授权 + 审批**（云端 A 类，本地 mock 同一信封），沙箱档位不参评。
->
 > 落法：清单与判据放 `dasep-common/src/permission-approval/business-tools.ts`
 > （`isBusinessTableTool`）；拦截层命中即**跳过矩阵**、直接进业务审批门
 > （`dasep-skill-guard/src/sections/guards.ts`）；`hide` 执行段也把业务工具剔出隐藏集
 > （`tool-hiding.ts`）。导出「落本地文件」的**只读档约束**写在工具实现里
 > （`host/dasep-mock-connector.ts` 的 `execute` → `[sandbox_readonly]`），不靠矩阵列工具名。
->
-> 反例（2026-10-17 用户纠正）：曾把三者登记成 `dasepData` / `dasepExport` / `dasepDataWrite`
+> 反例：曾把三者登记成 `dasepData` / `dasepExport` / `dasepDataWrite`
 > 组 —— 等于把业务授权写成本地文件（第二真源），且只读档的 `hide` 会**替云端做业务决策**。
 
 #### 机制映射（每档该挂哪条机制）
@@ -147,17 +100,17 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 
 - **工具层（主手段）**：`restrict(deny: write, edit, str_replace_editor, pwsh, bash, web_fetch)` → 模型看不见；`guard` 兜底同名集合（防别处又注册同名工具）。
 - **命令白名单（只读类直放）**：`ls/dir`、`cat/type`、`head/tail/wc/stat/file`、`pwd/where/which`、`grep/rg/find`、`git status|log|diff|show|branch`、`node -v`、`tsc --noEmit`、`echo`；**其余一律 `deny`**。
-- **联网**：`web_search` **保留**（只读检索、不落盘）；`web_fetch` 拒。⚠️ 联网**围栏管不着**（`web_fetch` 不写文件）→ 只读禁网必须写在**策略层**，不能指望围栏。
+- **联网**：`web_search` **保留**（只读检索、不落盘）；`web_fetch` 拒。 联网**围栏管不着**（`web_fetch` 不写文件）→ 只读禁网必须写在**策略层**，不能指望围栏。
 
 #### ② 工作空间写入档配什么
 
 - **不 restrict 任何工具**（模型要看得到才不瞎绕）。
 - **放行（不询问）**：所有读类 + 区内写类 —— `mkdir/touch/cp/mv`、`git add|commit|checkout|switch|stash`、`npm|pnpm run|build|test`、`eslint/prettier`。理由：**区内越界由围栏兜底**（B1 的收益），策略层无需再管一遍。
 - **询问**：
-  - **区外写** → 围栏拒 → 模型带成对 `sandbox_permissions` + `justification` 提权 → `ask`（**唯一审批源**，已落地）。
-  - **危险 / 不可逆**：`rm -rf`、`git reset --hard`、`git clean -fdx`、`git push --force`、`Remove-Item -Recurse -Force` —— ⚠️ **产品取舍待定**：Codex 在区内**直放**；本文档倾向 **ask**（围栏拦不住「删掉自己工作区里未提交的代码」，丢的是用户的活）。
-  - **系统 / 提权**：`reg`、`icacls`、`Set-Acl`、`takeown`、`chmod`、`sudo`、`runas`、`shutdown`、`diskpart`、`format`（大多会先被围栏拒）。
-  - **联网**：`web_fetch`、`curl/wget/iwr/Invoke-RestMethod`、`git clone|pull|push`、`ssh/scp/rsync`、`pip install`、`winget` → `ask`（可做成「问一次，本会话记住」，P4）。
+ - **区外写** → 围栏拒 → 模型带成对 `sandbox_permissions` + `justification` 提权 → `ask`（**唯一审批源**，已落地）。
+ - **危险 / 不可逆**：`rm -rf`、`git reset --hard`、`git clean -fdx`、`git push --force`、`Remove-Item -Recurse -Force` —— **产品取舍待定**：Codex 在区内**直放**；本文档倾向 **ask**（围栏拦不住「删掉自己工作区里未提交的代码」，丢的是用户的活）。
+ - **系统 / 提权**：`reg`、`icacls`、`Set-Acl`、`takeown`、`chmod`、`sudo`、`runas`、`shutdown`、`diskpart`、`format`（大多会先被围栏拒）。
+ - **联网**：`web_fetch`、`curl/wget/iwr/Invoke-RestMethod`、`git clone|pull|push`、`ssh/scp/rsync`、`pip install`、`winget` → `ask`（可做成「问一次，本会话记住」，P4）。
 
 #### ③ 完全访问档配什么
 
@@ -166,43 +119,41 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 
 #### 现状缺口（拦截集）
 
-> **✓ 已修复（2026-10-13，§8）**：这段描述的是 P3 之前的旧状态。现在拦截**不再硬编码工具名**，一律走矩阵的 `toolGroups`，下面这些口子（`web_fetch` / `plugin_manager` / 子智能体 / 工作流 / `run_code`）在只读档已全部被拦（`hide` 或 `deny`）。
->
+> **✓ 已修复**：这段描述的是 P3 之前的旧状态。现在拦截**不再硬编码工具名**，一律走矩阵的 `toolGroups`，下面这些口子（`web_fetch` / `plugin_manager` / 子智能体 / 工作流 / `run_code`）在只读档已全部被拦（`hide` 或 `deny`）。
 > 旧状态（供对照）：`MUTATING_TOOLS` 只有 5 个工具名 —— `write` / `edit` / `str_replace_editor` / `pwsh` / `bash`；composition 里还挂着 `tool-web`（`web_search` / `web_fetch`）、`tool-plugin-manager`（装插件 = 往进程灌代码）、`tool-subagent`（+ `-codex` / `-claude-code` 外部 CLI 委派）、`tool-workflow` / `tool-ralph` / `tool-jobs` —— 只读档下这些全部不设防。
->
 > （仍待确认：委派给**外部 CLI** 的工具调用是否走我们的 `pre-execute` 瀑布 —— `guard` 挂 plain ctx 对**进程内**子代理全局生效，但外部进程未验证。）
 
 ---
 
-## 2. 现状（代码事实，已逐条核实）
+## 2. 实现结构
 
 ### 2.1 决策点（唯一）
 
 `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts`
 
 - 挂钩：`ctx.on('tools/pre-execute', (exec, next) => PreToolDecision)`（DSH 原生瀑布，发射点在 **DSH 进程**）
-- 判据：**读 `config/permission-matrix.json`**（2026-10-13 起，见 §8）—— 每次调用走纯引擎
-  `decideToolCall(matrix, { name, args, mode })`：`tools.<工具分组>` → `commands.<命令类>` →
-  `paths.protected` 依次 `meet` 合并（最严者胜），出 `allow` / `deny` / `ask`。
+- 判据：**读 `config/permission-matrix.json`**—— 每次调用走纯引擎
+ `decideToolCall(matrix, { name, args, mode })`：`tools.<工具分组>` → `commands.<命令类>` →
+ `paths.protected` 依次 `meet` 合并（最严者胜），出 `allow` / `deny` / `ask`。
 - **`hide` 由第二个执行段完成**（`tool-hiding.ts`，同插件同进程）：`agent/created` + 档位订阅时
-  用 `agent.ctx.tools.restrict({ deny })` 把该档 `hide` 的工具**从模型可见清单摘除**；本瀑布层
-  仍把 `hide` 按 `deny` 处理，作为**隐藏失败时的兜底**（详见 §8.6）。
-  矩阵按 **mtime 缓存**读取，用户手改**立即生效**；文件坏了降级到内置兜底表并打 warn，**绝不抛异常**。
+ 用 `agent.ctx.tools.restrict({ deny })` 把该档 `hide` 的工具**从模型可见清单摘除**；本瀑布层
+ 仍把 `hide` 按 `deny` 处理，作为**隐藏失败时的兜底**（详见 §8.6）。
+ 矩阵按 **mtime 缓存**读取，用户手改**立即生效**；文件坏了降级到内置兜底表并打 warn，**绝不抛异常**。
 - **不再硬编码工具名**：旧的 `MUTATING_TOOLS = { write, edit, str_replace_editor, pwsh, bash }` 已退役
-  —— 联网抓取（`web_fetch`）、装插件（`plugin_manager`）、子智能体委派 / 工作流 / 代码执行等
-  **在只读档下同样被拦**（原来这些口子全不设防）。
+ —— 联网抓取（`web_fetch`）、装插件（`plugin_manager`）、子智能体委派 / 工作流 / 代码执行等
+ **在只读档下同样被拦**（原来这些口子全不设防）。
 - **`ask` 复用现有授权通道**：返回 `{ kind: 'ask' }` → `ApprovalService` → `approval/request` 瀑布 →
-  `dasep-approval` answerer 挂 pending → 输入框上方那条授权条（与围栏提权审批**同一个弹条**）。
-- **⭐ 授权作用域 = 本回合 + 同格**（2026-10-13 补）：用户点「本回合允许」后，**本回合内同一矩阵格子**
-  （同一 `toolGroup` / `commandClass` / `protectedPath`）的后续询问由本层直接放行，不再弹条；
-  用户下一条消息 = 新回合 → 记忆清空。用户点「禁止操作」**不写任何记忆**（只否掉那一次）。详见 §8.7。
-- **⭐ 第三个选项「始终允许」= 会话级记忆**（2026-11-10 补）：策略询问（`scope='turn'`）的授权条多一项，
-  `approval/respond` 带 `remember='session'` → `approval-store` 除回合记忆外再写 `sessionGrants`，
-  本层改读 `hasGrant`（回合 ∪ 会话）→ **跨回合**同格直接放行；`noteTurn` 不清它，
-  `agent/disposed` → `clearTurnMarks` 才清，不落盘、不跨会话、不跨进程重启。
-  沙箱提权（`scope='once'`）**没有这一项**（vendor 只认本次，摆出来就是假按钮）。
+ `dasep-approval` answerer 挂 pending → 输入框上方那条授权条（与围栏提权审批**同一个弹条**）。
+- **⭐ 授权作用域 = 本回合 + 同格**：用户点「本回合允许」后，**本回合内同一矩阵格子**
+ （同一 `toolGroup` / `commandClass` / `protectedPath`）的后续询问由本层直接放行，不再弹条；
+ 用户下一条消息 = 新回合 → 记忆清空。用户点「禁止操作」**不写任何记忆**（只否掉那一次）。详见 §8.7。
+- **⭐ 第三个选项「始终允许」= 会话级记忆**：策略询问（`scope='turn'`）的授权条多一项，
+ `approval/respond` 带 `remember='session'` → `approval-store` 除回合记忆外再写 `sessionGrants`，
+ 本层改读 `hasGrant`（回合 ∪ 会话）→ **跨回合**同格直接放行；`noteTurn` 不清它，
+ `agent/disposed` → `clearTurnMarks` 才清，不落盘、不跨会话、不跨进程重启。
+ 沙箱提权（`scope='once'`）**没有这一项**（vendor 只认本次，摆出来就是假按钮）。
 - **⭐ 防双弹窗**：本次调用自带成对 `sandbox_permissions` + `justification` 时，本层把 `ask` 让给围栏
-  （围栏自己会问）—— 否则同一次调用弹两次审批（2026-10-13 事故）。
+ （围栏自己会问）—— 否则同一次调用弹两次审批。
 - 装配入口：`dasep-desktop/host/dasep-skill-guard.ts`（必须挂 DSH 进程；挂 `dasep.patch.yml` 的 host 进程没有 waterfall，会静默失效）
 
 > 注：`approval-store`（pending + 回合级授权记忆）与 `dasep-approval` answerer 现在**同时服务两个来源** ——
@@ -256,77 +207,77 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 
 ---
 
-## 3. 差距矩阵（P0/P1/P2/P7 后）
+## 3. 能力边界与差距
 
 | 格子 | 目标 | 现状 | 差距 |
 |---|---|---|---|
-| 只读 / 写文件 | 硬拦 | ✅ 硬拦（`{kind:'deny'}`） | ✅ 已对齐 |
-| 只读 / 跑命令 | 硬拦 | ✅ 硬拦 | ✅ 已对齐（双审批根因消除） |
-| 写入 / 写·目录内 | 自动 | ✅ 自动 | ✅ |
-| 写入 / 写·目录外 | 需授权 | ✅ **围栏拦 + 提权审批**（fs 侧与 shell 侧同语义） | ✅ 已对齐（P2/B1） |
-| 写入 / 跑命令 | 白名单直放 + 其余询问 | ⚠️ 全放行（仅靠 shell 围栏拦越界） | ❌ 未做（P3） |
-| 联网 | 默认禁 | ❌ 无任何控制 | ❌ 未做（P3） |
-| 保护路径（`.git/` 等） | 强制只读 | ❌ 无 | ❌ 未做（P5） |
-| 授权粒度 | 这一次 / 一直允许 | ⚠️ 一次性提权（仅该次调用） | ⚠️ 无「一直允许」（P4） |
-| 档位事实源 | 单一 | ⚠️ 两份（可能不同步） | ⚠️ 未做（P6） |
+| 只读 / 写文件 | 硬拦 | 硬拦（`{kind:'deny'}`） | 已对齐 |
+| 只读 / 跑命令 | 硬拦 | 硬拦 | 已对齐（双审批根因消除） |
+| 写入 / 写·目录内 | 自动 | 自动 | |
+| 写入 / 写·目录外 | 需授权 | **围栏拦 + 提权审批**（fs 侧与 shell 侧同语义） | 已对齐（P2/B1） |
+| 写入 / 跑命令 | 白名单直放 + 其余询问 | 全放行（仅靠 shell 围栏拦越界） | 未做 |
+| 联网 | 默认禁 | 无任何控制 | 未做 |
+| 保护路径（`.git/` 等） | 强制只读 | 无 | 未做 |
+| 授权粒度 | 这一次 / 一直允许 | 一次性提权（仅该次调用） | 无「一直允许」 |
+| 档位事实源 | 单一 | 两份（可能不同步） | 未做 |
 
 ---
 
-## 4. 改动清单
+## 4. 关键规则与实现决策
 
-### P0 · 只读档改硬拦（对齐目标，顺手消掉双审批）—— ✅ 已落地
+### P0 · 只读档改硬拦（对齐目标，顺手消掉双审批）—— 已落地
 
 - `guards.ts`：只读分支返回 `{ kind: 'deny' }`（去掉 `ask`）；退役 `agent/pre-step` 监听、`turnStateBySession` 与 `getTurnGrantedAt` / `getTurnRejectedAt` / `markTurnRejected` 取用。
 - `host/dasep-prompt.ts`：只读段删掉 "or approve"，改为「别自己重试，让用户切档」。
 - 效果：只读档不再产生任何 approval ask → **与围栏提权审批叠加的双审批从结构上消失**。`PermissionAskBar` 保留（P2 复用）。
 
-### P1 · 修文档漂移（零行为变化）—— ✅ 已落地
+### P1 · 修文档漂移（零行为变化）—— 已落地
 
 - `preset-dasep.yml` 注释重写、`guards.ts` / `dasep-prompt.ts` 头注释对齐、`PermissionPicker.tsx` 只读描述「禁止**读写**」→「禁止**写入/修改**」。
 
-### P2 · 目录外写入 = 需授权 —— ✅ 已落地（路线 **B1 真围栏**）
+### P2 · 目录外写入 = 需授权 —— 已落地（路线 **B1 真围栏**）
 
 **B1（采用）**：`preset-dasep.yml` 撤掉 `fs-sandbox disabled` + `insert: fs-local` → 恢复 `fs-sandbox` → 越界写被围栏拦 → vendor 自动触发 escalation 审批。零新代码。
 - 配套：`dasep-prompt.ts` 的 `workspace-write` / `danger-full-access` 文案改为「区内直接写、区外带 `sandbox_permissions` + `justification` **成对**申请、被拒就停」。
-- ⚠️ **历史坑仍在**：模型只带 `justification`、漏带 `sandbox_permissions` → `write` 工具 **execute 内部**硬抛 `invalid escalation`（pre-execute 拦不到）。缓解 = 提示词明确「二者必须成对」。
+- **历史坑仍在**：模型只带 `justification`、漏带 `sandbox_permissions` → `write` 工具 **execute 内部**硬抛 `invalid escalation`（pre-execute 拦不到）。缓解 = 提示词明确「二者必须成对」。
 
 **B2（未采用，备选）**：skill-guard 读 `exec.arguments` 路径 + `ctx.sandboxPolicy.resolve().workspaceRoot` 判越界 → `ask`。可行（`exec` 含已解析 `arguments` 与 `agent`），但只对 path 可解析的写类工具有效，`pwsh`/`bash` 命令内路径无法静态分析 → 覆盖面不如 B1。
 
 ### P3 · 命令白名单 + 联网 —— ⬜ 未做（需产品决策）
 
-**vendor 能力实测（2026-10-13 核实）**
+**vendor 能力实测**
 
 | 需要的能力 | vendor 有没有 | 证据 |
 |---|---|---|
-| 命令白名单 / 黑名单 | ❌ **完全没有** | `shell/tool-pwsh`、`shell/tool-bash` 只有沙箱围栏 + escalation 广告，无任何规则表 |
-| 联网围栏 | ❌ **完全没有** | `sandbox/sandbox/src/index.ts`：「Network and process visibility are outside this vocabulary」；bwrap profile 无 `--unshare-net`（`sandbox-local/src/profiles.ts`）→ 恒为 `['--ro-bind','/','/','--dev','/dev','--unshare-pid','--proc','/proc','--die-with-parent']`；`sandbox-windows-acl` 亦无 |
-| 可挂的拦截点 | ✅ | `tools/pre-execute` → `PreToolDecision = allow / deny / ask / cancel`（`core/tools/src/index.ts:607`） |
-| 工具名级判定 | ✅ | `exec.name` |
-| 命令串级判定 | ⚠️ 需自己解析 | `exec.arguments.command`（`pwsh` / `bash`） |
+| 命令白名单 / 黑名单 | **完全没有** | `shell/tool-pwsh`、`shell/tool-bash` 只有沙箱围栏 + escalation 广告，无任何规则表 |
+| 联网围栏 | **完全没有** | `sandbox/sandbox/src/index.ts`：「Network and process visibility are outside this vocabulary」；bwrap profile 无 `--unshare-net`（`sandbox-local/src/profiles.ts`）→ 恒为 `['--ro-bind','/','/','--dev','/dev','--unshare-pid','--proc','/proc','--die-with-parent']`；`sandbox-windows-acl` 亦无 |
+| 可挂的拦截点 | | `tools/pre-execute` → `PreToolDecision = allow / deny / ask / cancel`（`core/tools/src/index.ts:607`） |
+| 工具名级判定 | | `exec.name` |
+| 命令串级判定 | 需自己解析 | `exec.arguments.command`（`pwsh` / `bash`） |
 | ⛔ **误记纠正** | —— | `permission-presets` **不是规则引擎**：它只是「sandbox-mode + approval-policy」的组合选择器（`PresetOption` / `PermissionCatalog`），**不提供命令规则** |
 
 **要列的命令（建议四档，不是一张大表）**
 
 1. **只读类**（任何档直放，**只读档也放行** —— 否则问代码问题没法用）
-   `ls` / `dir` / `cat` / `type` / `head` / `tail` / `wc` / `stat` / `file` / `pwd` / `where` / `which` /
-   `grep` / `rg` / `find` / `git status|log|diff|show|branch|remote -v` / `node -v` / `tsc --noEmit` / `echo`
+ `ls` / `dir` / `cat` / `type` / `head` / `tail` / `wc` / `stat` / `file` / `pwd` / `where` / `which` /
+ `grep` / `rg` / `find` / `git status|log|diff|show|branch|remote -v` / `node -v` / `tsc --noEmit` / `echo`
 2. **写·构建类**（工作空间写入档直放；只读档 `deny`）
-   `mkdir` / `touch` / `cp` / `mv` / `git add|commit|checkout|stash` /
-   `npm|pnpm install|run|build|test` / `eslint` / `prettier`
+ `mkdir` / `touch` / `cp` / `mv` / `git add|commit|checkout|stash` /
+ `npm|pnpm install|run|build|test` / `eslint` / `prettier`
 3. **危险 / 不可逆**（**任何档都 `ask`，或直接 `deny`**）
-   `rm -rf` / `del /s` / `format` / `mkfs` / `dd` / `diskpart` /
-   `git push --force` / `git reset --hard` / `git clean -fdx` /
-   `shutdown` / `reboot` / `Stop-Computer` /
-   `reg add|delete` / `takeown` / `icacls` / `Set-Acl` / `chmod` / `chown` /
-   `sudo` / `runas` / `Start-Process -Verb RunAs` / `taskkill /f` / `Stop-Process -Force`
+ `rm -rf` / `del /s` / `format` / `mkfs` / `dd` / `diskpart` /
+ `git push --force` / `git reset --hard` / `git clean -fdx` /
+ `shutdown` / `reboot` / `Stop-Computer` /
+ `reg add|delete` / `takeown` / `icacls` / `Set-Acl` / `chmod` / `chown` /
+ `sudo` / `runas` / `Start-Process -Verb RunAs` / `taskkill /f` / `Stop-Process -Force`
 4. **联网类**（默认 `ask`；只读档 `deny`）
-   `curl` / `wget` / `Invoke-WebRequest`(`iwr`) / `Invoke-RestMethod` / `Start-BitsTransfer` /
-   `git clone|pull|fetch|push` / `ssh` / `scp` / `rsync` /
-   `pip install` / `winget` / `choco` / `scoop` /
-   **管道执行**：`curl … | sh`、`iwr … | iex`（单独盯）
-   + 工具名 **`web_search` / `web_fetch`**（`web/tool-web/src/{search,fetch}.ts` 注册的两个工具；当前 preset `fetch: true`）
+ `curl` / `wget` / `Invoke-WebRequest`(`iwr`) / `Invoke-RestMethod` / `Start-BitsTransfer` /
+ `git clone|pull|fetch|push` / `ssh` / `scp` / `rsync` /
+ `pip install` / `winget` / `choco` / `scoop` /
+ **管道执行**：`curl … | sh`、`iwr … | iex`（单独盯）
+ + 工具名 **`web_search` / `web_fetch`**（`web/tool-web/src/{search,fetch}.ts` 注册的两个工具；当前 preset `fetch: true`）
 
-**⚠️ 根本限制：shell 是图灵完备的，静态白名单天然可绕过**
+** 根本限制：shell 是图灵完备的，静态白名单天然可绕过**
 `pwsh -EncodedCommand <base64>`、`bash -c "…"`、`cmd /c`、`$(…)` / 反引号、变量拼接、`& (gci).Name`、`Set-Alias`、写脚本再跑、`node -e` / `python -c`、`base64 -d | sh` —— **只要放行任意一条命令，就等于放行任意命令**。
 → 因此命令白名单**必须明确声明为「降噪 / 审计」而非安全边界**（安全边界由 P2 的沙箱负责）。想做真边界只剩两条：Linux 自定义 runner 加 `--unshare-net`（只 Linux、且连带禁包管理器），或改成「默认全 ask、白名单只减询问」。
 
@@ -342,21 +293,21 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 
 | 范围 | 现状 | 说明 |
 |---|---|---|
-| 这一次调用 | ✅ vendor 原生 | `allowed-once`，提权审批就是它 |
-| 本回合 | ✅ **已落地**（2026-10-13） | 键 = **矩阵格子**（`tools.<group>` / `commands.<class>` / `paths.protected`），回合边界取 `agent/pre-step` 的 `turn` 号；只记「已批准」，**不记「已拒绝」**。详见 §8.7 |
-| 本会话 | ⚠️ 等价于「切档」 | UI 的 `PermissionPicker` 已有；对文件写来说「一直允许」≈ 切到 `workspace-write` / `danger-full-access` |
-| 永久（记住规则） | ❌ 无 | 真正新的只有这块 |
-| 拒绝 / 超时 | ✅ | `rejected` + 120s 超时 fail-closed |
+| 这一次调用 | vendor 原生 | `allowed-once`，提权审批就是它 |
+| 本回合 | **已落地** | 键 = **矩阵格子**（`tools.<group>` / `commands.<class>` / `paths.protected`），回合边界取 `agent/pre-step` 的 `turn` 号；只记「已批准」，**不记「已拒绝」**。详见 §8.7 |
+| 本会话 | 等价于「切档」 | UI 的 `PermissionPicker` 已有；对文件写来说「一直允许」≈ 切到 `workspace-write` / `danger-full-access` |
+| 永久（记住规则） | 无 | 真正新的只有这块 |
+| 拒绝 / 超时 | | `rejected` + 120s 超时 fail-closed |
 
 **维度 2 · 作用域**
 
 | 作用域 | 现状 |
 |---|---|
-| 哪个工具 | ✅（skill-guard 按 `exec.name`） |
-| 哪个目录（写） | ❌ |
-| 哪个命令 / 前缀 | ❌ |
-| 哪个域名（联网） | ❌（依赖 P3） |
-| 持久化 | ❌ |
+| 哪个工具 | （skill-guard 按 `exec.name`） |
+| 哪个目录（写） | |
+| 哪个命令 / 前缀 | |
+| 哪个域名（联网） | （依赖 P3） |
+| 持久化 | |
 
 **P4 要决策的 5 件事**
 1. 授权条给几个选项：`仅这一次` / `本次会话` / `一直允许`（+ 现有 `禁止`）。现在只有 2 个按钮。
@@ -371,8 +322,8 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 - `ESCALATION_TARGETS` 只有 `workspace-write` / `danger-full-access`，`WIDER_MODES['workspace-write'] = ['danger-full-access']`。
 
 → **「一直允许这个目录」落不到围栏层**。只能：
-  (a) 退化成「本会话切到完全访问」（粗粒度，UI 已有）；或
-  (b) 只在策略层「不再询问」——但 `fs-sandbox` 仍会拒 → **假允许**（把「允许了还写不进去」做成新 bug）。
+ (a) 退化成「本会话切到完全访问」（粗粒度，UI 已有）；或
+ (b) 只在策略层「不再询问」——但 `fs-sandbox` 仍会拒 → **假允许**（把「允许了还写不进去」做成新 bug）。
 → **结论：目录类「一直允许」目前不可实现**。P4 现在能做的「一直允许」只有**不碰围栏的那些**（目录外**读**、联网**域名**、**命令前缀**），或**整体切档**。
 
 **建议最小形态**
@@ -388,35 +339,25 @@ dev 由 `dev-all` 的 `ensureRuntimeConfig()` 播种/合并）。它是三档能
 
 - skill-guard 改为读 `ctx.sandboxPolicy`（用 `ctx.inject(['sandboxPolicy'], cb)` 取服务，**不要**写模块级 `export const inject`），弃用 `sandbox-mode-store` 镜像或降级为缓存。
 
-### P7 · 小修 `dev-all.js` 的跳过表 —— ✅ 已落地
+### P7 · 小修 `dev-all.js` 的跳过表 —— 已落地
 
 - `readUnmanagedRows` 补 `pwsh-sandbox` / `bash-sandbox`（原只有 `fs-sandbox`），否则在 preset 里开关 shell 后端会被旧 patch 残留行盖回。
 
 ---
 
-## 5. 建议的落地顺序
-
-1. ~~**P0 + P1 + P7**~~ —— ✅ 已落地。
-2. ~~**P2（B1）**~~ —— ✅ 已落地。剩 **P5 + P6** —— 保护路径 + 档位单源。
-3. **P3** —— 命令白名单与联网，需先定产品策略。
-4. **P4** —— 授权粒度优化。
-
----
 
 ## 6. 关键结论
 
 - 目标矩阵与 Codex CLI 的 `sandbox_mode × approval_policy` 一致；dasep 相当于**把两条轴焊成一条**。
 - 只读档的「授权」曾是**第二个同意源**，与围栏的 escalation 审批叠加 → 双审批 / 挂起。**P0 消掉它。**
 - 「工作目录之外只读」由 **P2/B1 恢复的真围栏**兑现：fs 侧（纯策略检查、三平台一致）与 shell 侧（OS runner）同语义；越界写走一次用户审批。
-- 仍缺：**命令白名单 / 联网（P3）**、**保护路径（P5）**、**档位单源（P6）**、**授权粒度（P4）**。
+- 仍缺：**命令白名单 / 联网**、**保护路径**、**档位单源**、**授权粒度**。
 
 ---
 
 ## 7. 业务权限层（讨论稿）：与系统权限的合流
 
-> **触发问题**（2026-10-13）：后续要按用户权限精细化控制 **技能 / 内部工具（含云端 RCP）/ 提示词（公司部门）/ 连接器 / HIL 审核**，统称**业务权限**，数据**从云端拉取**。它是否需要纳入模型调用链的权限体系？
->
-> **结论：需要——而且不是"顺带考虑"，是必须在同一个决策管线上合流。** 架构文档早已给它留好位置（`plugin.zh.md` §0.2 / §1.5 / §1.7 / §1.8），**契约层甚至已落地**（`dasep-common/src/types/authorization.types.ts` + `dasep-rbac` 真实现）；缺的是**合流规则与执行**（A / B 两层接缝）。
+> **触发问题**：后续要按用户权限精细化控制 **技能 / 内部工具（含云端 RCP）/ 提示词（公司部门）/ 连接器 / HIL 审核**，统称**业务权限**，数据**从云端拉取**。它是否需要纳入模型调用链的权限体系？
 
 ### 7.0 合流全景（一图）
 
@@ -490,8 +431,8 @@ flowchart TB
 | 层次 | 接缝 | 管什么 | 现状 |
 |---|---|---|---|
 | **A · 工具调用层** | `tools/pre-execute` / `guard` / `restrict`（agent scope） | connector / MCP tool / 内部工具 / 云端 RCP 工具 | 只有系统权限在此；`rbac` 判定是 TODO |
-| **B · 上下文装配层** | `system-prompt/assemble` + **工具 / schema 注册** | **提示词包（公司部门）/ skill 说明 / 连接器 schema** | ❌ 完全未做 |
-| **C · 云端服务层** | 服务端（RCP / SaaS 接口 / 平台托管向量库） | 云端数据与服务的**真实**授权 | ❌ 完全未做 |
+| **B · 上下文装配层** | `system-prompt/assemble` + **工具 / schema 注册** | **提示词包（公司部门）/ skill 说明 / 连接器 schema** | 完全未做 |
+| **C · 云端服务层** | 服务端（RCP / SaaS 接口 / 平台托管向量库） | 云端数据与服务的**真实**授权 | 完全未做 |
 
 这三个层次发生在**不同时刻**，越靠左越"便宜"：
 
@@ -531,10 +472,10 @@ flowchart LR
 | 关注点 | 口径 | 现状 |
 |---|---|---|
 | 落盘 | A 类**禁止落本地文件**（`config.zh.md` §6.5）；`control-plane` 内存缓存 + `control_plane_cache`（本地模式下升级为权威） | 契约已定 |
-| 拉取时机 | **登录 / 打开系统时主动拉**（`refreshAuthorizations`），**不在热路径做网络往返**——判定只读内存（`canUse` 无 IO） | ✅ **已实现**，做对了 |
+| 拉取时机 | **登录 / 打开系统时主动拉**（`refreshAuthorizations`），**不在热路径做网络往返**——判定只读内存（`canUse` 无 IO） | **已实现**，做对了 |
 | 版本 | `revision` + ETag + `dasep/control-plane/policy-updated { domain, version, policy }` | 事件表已定 |
-| 离线 | 失败 → 本地快照兜底 → `degraded` / `stale`；`offlineGraceHours` 预算；无快照时 fail-closed + **显式降级提示** | ✅ `rbac` 已实现（`source: cloud / snapshot / none`） |
-| 临时授权 | `expiresAt` 到期即失效（判定时按当前时间过滤） | ✅ 契约已定 |
+| 离线 | 失败 → 本地快照兜底 → `degraded` / `stale`；`offlineGraceHours` 预算；无快照时 fail-closed + **显式降级提示** | `rbac` 已实现（`source: cloud / snapshot / none`） |
+| 临时授权 | `expiresAt` 到期即失效（判定时按当前时间过滤） | 契约已定 |
 | 审核通道 | `dasep-approval` **注册式回答器**：桌面端收件箱 / IM / 外部 OA 各自注册；插件不反向依赖任何连接器 | 桌面端收件箱 = 今天的 `PermissionAskBar` |
 | HIL 粒度 | 四层（连接器实例 / 动作 / 参数模式 / 风险默认）× 五动作（`pass` / `approve` / `redact` / `limit` / `block`） | 策略模型已定（`plugin.zh.md` §1.8） |
 
@@ -549,7 +490,7 @@ flowchart LR
 | 3 | `rbac.filterVisible()`（装配前裁剪）**未实现**；`entitlement` / `guardrail` / `approval` / `prompt-library` / `skill-registry` / `connector-mcp` 等插件目前是 **29–36 行骨架**（装配入口 + TODO），`rbac` 是唯一有真实现的。 | B 层要从零开始 |
 | 4 | `AuthorizedAssetKind` 只有 `skill / connector / prompt / agent-pack`（`authorization.types.ts:26`）—— **"内部工具 / 云端 RCP"没有对应 kind**。 | 要纳管就得**新增 kind 或归入 connector**，需决策 |
 | 5 | `permission-matrix.json` 是**系统权限的 B 类表**；业务权限是 **A 类云端快照**。结构相似但权威源与生命周期完全不同。 | 必须**两份文件**；合并会违反 `config.zh.md` §6.5 |
-| 6 | ~~`guards.ts` 头注释仍写「dasep 用 `fs-local` 替换 `fs-sandbox`」~~ —— **已消**（2026-10-13 重写 `guards.ts` 时整段替换，文件里已无 `fs-local` 字样）。 | ✅ 已修 |
+| 6 | ~~`guards.ts` 头注释仍写「dasep 用 `fs-local` 替换 `fs-sandbox`」~~ —— **已消**。 | 已修 |
 | 7 | 「公司部门提示词」路径已定（`prompt-library` 是 `AssetRef`，可授权给部门 / 人 → `rbac` → `session` 装配），但零实现。 | B 层 + 资产层都要补 |
 
 ### 7.7 建议的落地顺序（E 系列）
@@ -575,7 +516,7 @@ flowchart LR
 
 ---
 
-## 8. 落地实录：本地系统权限 v1（2026-10-13）
+## 8. 本地实现结构
 
 把矩阵**接进代码**：拦截从「硬编码 5 个工具名」改为「读配置出决策」，`ask` 复用已有授权通道。
 
@@ -591,7 +532,7 @@ flowchart LR
 | 审批 answerer | `dasep-desktop/host/dasep-approval.ts` | 从请求取 `callId` → `takePolicyAsk` 分辨**策略询问**（`scope='turn'`）与**围栏提权**（`scope='once'`）；不再靠文案前缀猜 |
 | 授权条 UI | `dasep-desktop/src/components/chat/PermissionAskBar.tsx`（+ `chat.module.scss`） | 按 `scope` 渲染按钮：`本回合允许` / `仅本次允许`，并加一行作用域说明（`-reason` / `-hint` 两行） |
 | 档位订阅 | `dasep-common/src/types/sandbox-mode-store.ts`（增 `subscribeSandboxMode`） | 档位**真的变了**才通知（同档重复设置不通知），供隐藏集合即时重算 |
-| 指令出口 | `dasep-desktop/host/dasep-skill-guard.ts` | 同时装配 `installSkillGuard`（决策，**无条件先装**）+ `installTurnGrants`（回合边界）+ `installToolHiding`（隐藏，按「当场试 → `ctx.inject(['tools'])` 等就绪 → 降级」三级处理）。⚠️ **刻意不写 `export const inject`**：否则 `tools` 万一不可用会连硬拒一起失效 |
+| 指令出口 | `dasep-desktop/host/dasep-skill-guard.ts` | 同时装配 `installSkillGuard`（决策，**无条件先装**）+ `installTurnGrants`（回合边界）+ `installToolHiding`（隐藏，按「当场试 → `ctx.inject(['tools'])` 等就绪 → 降级」三级处理）。 **刻意不写 `export const inject`**：否则 `tools` 万一不可用会连硬拒一起失效 |
 | 提示词 | `dasep-desktop/host/dasep-prompt.ts` | 三档 runtime context 文案与新行为对齐（危险 / 联网命令、`web_fetch`、装插件、受保护配置会弹授权） |
 | UI | `dasep-desktop/src/components/chat/PermissionPicker.tsx` | 三档描述按矩阵改写（只解释行为，判定不在这层） |
 | 配置真源 | `config/permission-matrix.json` | `decisions.ask` 文案 + 新增 `approvalScope` 说明（记多久 / 键是什么 / 边界在哪） |
@@ -629,35 +570,24 @@ flowchart TB
 
 | 操作 | 只读 | 工作空间写入 | 完全访问 | 依据（矩阵键） |
 |---|:--:|:--:|:--:|---|
-| 读文件 / 检索 | ✅ | ✅ | ✅ | `tools.fsRead` |
-| 写 · 工作目录内 | 🟥 | ✅ | ✅ | `tools.fsWrite` |
-| 写 · 工作目录外 | 🟥 | 🟡 围栏拦 → 提权审批 | ✅ | 归围栏（`enforcement.paths = sandbox`） |
-| 命令 · 只读类 | 🟥 | ✅ | ✅ | `commands.readOnly` |
-| 命令 · 写 / 构建类 | 🟥 | ✅ | ✅ | `commands.mutate` |
-| 命令 · 危险 / 不可逆 | 🟥 | 🟡 **ask** | ✅ | `commands.dangerous` |
-| 命令 · 联网类 | 🟥 | 🟡 **ask** | ✅ | `commands.network` |
-| `web_search` | ✅ | ✅ | ✅ | `tools.webSearch` |
-| `web_fetch` | 🟥 | 🟡 **ask** | ✅ | `tools.webFetch` |
-| 装插件 / 代码执行 / 委派 / 工作流 | 🟥 | ✅ / 🟡 | ✅ | `tools.pluginAdmin` / `codeExec` / `delegate` / `workflow` |
-| 保护路径（`~/.dasep/**`、`*patch.yml`、`.git/`） | 🟥 | 🟡 ask | 🟡 ask | `paths.protected` |
+| 读文件 / 检索 | | | | `tools.fsRead` |
+| 写 · 工作目录内 | 🟥 | | | `tools.fsWrite` |
+| 写 · 工作目录外 | 🟥 | 围栏拦 → 提权审批 | | 归围栏（`enforcement.paths = sandbox`） |
+| 命令 · 只读类 | 🟥 | | | `commands.readOnly` |
+| 命令 · 写 / 构建类 | 🟥 | | | `commands.mutate` |
+| 命令 · 危险 / 不可逆 | 🟥 | **ask** | | `commands.dangerous` |
+| 命令 · 联网类 | 🟥 | **ask** | | `commands.network` |
+| `web_search` | | | | `tools.webSearch` |
+| `web_fetch` | 🟥 | **ask** | | `tools.webFetch` |
+| 装插件 / 代码执行 / 委派 / 工作流 | 🟥 | / | | `tools.pluginAdmin` / `codeExec` / `delegate` / `workflow` |
+| 保护路径（`~/.dasep/**`、`*patch.yml`、`.git/`） | 🟥 | ask | ask | `paths.protected` |
 
-加粗的 🟡 是本次**新引入的询问**（只读档那几格是本次**新补上的拦截**）。只读档的「写 / 命令 / 委派 / 工作流」四组配的是 **`hide`**：工具会**从模型可见清单里消失**（`agent.ctx.tools.restrict`），模型连尝试的机会都没有；`run_code` / `web_fetch` / `plugin_admin` 配的是 `deny`（仍可见，但一调就被硬拒）。`hide` 执行失败时回落成 `deny` 兜底——**只会退化成现状，绝不会放开**。
-
-### 8.4 已知边界（v1 明确不做）
-
-1. **`${workspace}` 占位按「任意位置」保守匹配**：策略层拿不到工作区根（档位/工作区单源 P6 之后才能精确），所以 `${workspace}/.git/**` 等价于「任何 `.git/` 写入都要问」。
-2. **命令分类只是降噪 / 审计，不是安全边界**：`pwsh -EncodedCommand`、`bash -c`、变量拼接、写脚本再跑都能绕。真边界是围栏。
-3. **档位仍是两份事实源**（vendor `ctx.sandboxPolicy` vs `sandbox-mode-store` 镜像）→ P6。
-4. **写入档的「危险 / 联网命令 = ask」是产品取舍**：Codex 在区内直放；矩阵现在配的是 ask。不想问就把 `policy.workspace-write.commands.dangerous/network` 改成 `allow`（改完立即生效，不必重启）。
-5. **`hide` 只对「按 agent 作用域可见」的工具有效**：`restrict` 过滤的是**继承来的**工具面（全局层 + 各祖先层）。若某个工具是被 agent **自己那一层**注册的，restrict 摘不掉它（vendor 语义），此时由 `guards.ts` 的 `deny` 兜底。
-6. **没有「本回合拒绝记忆」**：用户点「禁止操作」只否掉那一次调用；同类操作再次发起**仍会询问**（不替模型把一整类操作封死一整个回合）。超时（120s）同理，不写任何记忆。
-7. **回合记忆只在「策略询问」上生效**：围栏提权那条（越界写）vendor 明写 "applies only to this call"，所以前端按 `scope='once'` 显示「仅本次允许」——**同一个弹条、两种作用域**，别当成 bug。
-8. **未做**：P4 的「一直允许」（目录类**不可实现**，见 §4）、P5 保护路径的**运行期**判定（现在是静态 glob，不是内核级只读）、P6 档位单源。
+加粗的 是本次**新引入的询问**（只读档那几格是本次**新补上的拦截**）。只读档的「写 / 命令 / 委派 / 工作流」四组配的是 **`hide`**：工具会**从模型可见清单里消失**（`agent.ctx.tools.restrict`），模型连尝试的机会都没有；`run_code` / `web_fetch` / `plugin_admin` 配的是 `deny`（仍可见，但一调就被硬拒）。`hide` 执行失败时回落成 `deny` 兜底——**只会退化成现状，绝不会放开**。
 
 ### 8.5 怎么改、怎么验
 
 - **改行为**：改 `~/.dasep/config/permission-matrix.json`（mtime 缓存 → **立即生效**）；仓库侧改 `config/permission-matrix.json` 后重跑 `node scripts/dev-all.js --ensure-dsh-env` 重新播种。
-- ⚠️ 改 `dasep-common/src/**` 后**必须重编 dist**：`node node_modules/typescript/bin/tsc -p dasep-common/tsconfig.json`（DSH 进程 import 的是 `dist`，不重编会出现"导出找不到"）。
+- 改 `dasep-common/src/**` 后**必须重编 dist**：`node node_modules/typescript/bin/tsc -p dasep-common/tsconfig.json`（DSH 进程 import 的是 `dist`，不重编会出现"导出找不到"）。
 - 验：`node --test tests/permission-matrix.test.ts tests/skill-guard-dsh.test.ts`；前端与 host 用 `node node_modules/typescript/bin/tsc -p dasep-desktop/tsconfig.json --noEmit`。
 
 ### 8.6 `hide` 的执行段（真隐藏，2026-10-13 补）
@@ -679,7 +609,7 @@ flowchart TB
 1. `tools.restrict()` 对**未注册的工具名会直接抛异常**（矩阵列了 33 个名字，实际注册的少于此）→ 隐藏集合必须与 `ctx.tools.schemas(agent)` 返回的真实工具名**求交集**（`hiddenToolNames(matrix, mode, available)`）。
 2. **任何一步失败都不抛异常、不阻断调用**，只打 warn 并**回落 `guards.ts` 的硬拒**：`hide` 在拦截层本来就按 `deny` 处理，所以「藏不住」只会退化成现状，不会变成「放开」。这是为了不重演 2026-10-13「拦截器抛异常 → 工具失败 → 模型反复重试」。
 
-**为什么和 skill-guard 同进程**：`agent/created`、`tools/change` 与 `tools/pre-execute` 都在 **DSH 进程**发射；`agent.ctx` 也就是 DSH 里那个 agent 作用域。装配入口 `dasep-desktop/host/dasep-skill-guard.ts` 因此同时装 `installSkillGuard`（决策）+ `installToolHiding`（隐藏）。⚠️ 这里**刻意不写 `export const inject`**：`inject` 是插件级激活前置，`tools` 一旦不可用会连 `guards.ts` 的硬拒一起失效；改为「当场有 `tools` 就装 → 否则 `ctx.inject(['tools'], cb)` 等就绪 → 都没有就降级 warn」。改完跑 `node scripts/dev-all.js --ensure-dsh-env` 由 dsh-hmr 热重载。
+**为什么和 skill-guard 同进程**：`agent/created`、`tools/change` 与 `tools/pre-execute` 都在 **DSH 进程**发射；`agent.ctx` 也就是 DSH 里那个 agent 作用域。装配入口 `dasep-desktop/host/dasep-skill-guard.ts` 因此同时装 `installSkillGuard`（决策）+ `installToolHiding`（隐藏）。 这里**刻意不写 `export const inject`**：`inject` 是插件级激活前置，`tools` 一旦不可用会连 `guards.ts` 的硬拒一起失效；改为「当场有 `tools` 就装 → 否则 `ctx.inject(['tools'], cb)` 等就绪 → 都没有就降级 warn」。改完跑 `node scripts/dev-all.js --ensure-dsh-env` 由 dsh-hmr 热重载。
 
 **日志判据**（`~/.dasep/logs/<date>/app.log`，logger `dasep-skill-guard`）：
 
@@ -687,7 +617,7 @@ flowchart TB
 - `hide 失败：工具未能隐藏，已回落为硬拒` → 看 `error`（多半是未注册名或 agent 作用域不可用）；
 - `档位变化，重算工具隐藏集合`（带 `mode` / `agents`）→ 每次**真变档**一条；同档重复设置不产生日志（`setSandboxMode` 只在真变化时通知）。
 
-### 8.7 回合级授权记忆（2026-10-13 补）
+### 8.7 回合级授权记忆
 
 **问题**：`ask` 落地后是**一次调用一次授权**——同一次回复里命中几个 `ask` 格就弹几次条（写 / 命令类工具没声明并发安全 ⇒ 独占 ⇒ 串行执行，所以是「弹一次、批一次、再弹下一次」）。用户要的是：**授权一次，本回合内同类不再问；下一条消息重新开始问。**
 
@@ -735,9 +665,9 @@ sequenceDiagram
 
 | 情形 | 行为 | 理由 |
 |---|---|---|
-| 同一回合、同一格子 | ✅ 不再询问 | 这就是本次要的 |
-| 同一回合、**不同**格子（`web_fetch` vs `plugin_manager` vs `commands.network`） | 🟡 仍询问 | 用户批准的是「一类」，不是「一切」 |
-| 用户点「禁止操作」 | 🟡 同类再发起**仍会问** | **不记「已拒绝」**：拒绝只否掉那一次，不替模型封死一整类操作 |
+| 同一回合、同一格子 | 不再询问 | 这就是本次要的 |
+| 同一回合、**不同**格子（`web_fetch` vs `plugin_manager` vs `commands.network`） | 仍询问 | 用户批准的是「一类」，不是「一切」 |
+| 用户点「禁止操作」 | 同类再发起**仍会问** | **不记「已拒绝」**：拒绝只否掉那一次，不替模型封死一整类操作 |
 | 120s 超时 | 同上（不写记忆） | 没人表态就不该放行，也不该封死 |
 | 拿不到会话 id / `callId` | 退化为一律询问 | fail-safe：认不出就不许「不再问」 |
 | 围栏提权（越界写） | 仅本次（按钮显示「仅本次允许」） | vendor 只认 per-call |
@@ -751,7 +681,7 @@ sequenceDiagram
 
 **验证**：`tests/skill-guard-dsh.test.ts` 里「回合级授权」6 例（同格放行 / 换回合重置 / 格子粒度 / 拒绝不记忆 / 无会话不记忆 / pre-step 幂等与原样返回 `next`）。
 
-### 8.8 提示词测试语料：把矩阵逐格变成可粘贴的提示词（2026-10-13 补）
+### 8.8 提示词测试语料：把矩阵逐格变成可粘贴的提示词
 
 人工点检三档行为时最麻烦的是「想不起该说什么话才能触发某一格」。于是把矩阵的**每一格**翻译成
 一句可以直接粘进输入框的提示词，并让**判定引擎自己守着这份语料**：
@@ -759,7 +689,7 @@ sequenceDiagram
 | 文件 | 作用 |
 |---|---|
 | `dasep-desktop/data/permission-test-cases.ts` | **语料真源**：19 类 × 3 档 = **57 个 case**（`expect` 决策 + 可复算的 `probe` + 一句 `prompt` + 备注）、**17 条集合操作**提示词 |
-| `dasep-desktop/data/permission-test-prompts.md` | **生成物**（人读）：决策词表 / 三档对照速查 / 逐档明细 / 集合操作 / 覆盖度 / 已知边界。⚠️ 别手改 |
+| `dasep-desktop/data/permission-test-prompts.md` | **生成物**（人读）：决策词表 / 三档对照速查 / 逐档明细 / 集合操作 / 覆盖度 / 已知边界。 别手改 |
 | `scripts/gen-permission-prompts.mjs` | 渲染落盘：`pnpm gen:perm-prompts` |
 | `tests/permission-prompt-corpus.test.ts` | 守护（10 例）：逐格 `decideToolCall()` 复算（`decision` + `source` 双比对）、探针工具名必须在册、三档 × 分类笛卡尔积完整、集合操作覆盖全部类、**md 与渲染结果逐字节一致** |
 | `dasep-desktop/data/permission-user-prompts.json` | **用户输入语料真源**：11 矩阵行 × 3 档 = **33 个 cell**，每个 cell 1–2 句可直接粘进聊天窗口的提示词，另含 6 条复合场景 + 三档综合提示词 |
@@ -776,3 +706,14 @@ sequenceDiagram
 > 语料顺带暴露了一个真实缺口（已记进生成物的「已知边界」）：回合级授权记忆只对**串行**发起的同格调用生效；
 > `web_fetch` / `web_search` / `read` / `subagent` 是并发安全工具，模型把多个同类调用放进**同一条消息**时
 > 会在同一批里各问一次（授权条一次只显示一条）。待办：同格 pending 去重 / 批准后自动放行同格 pending。
+
+## 待优化
+
+- **`${workspace}` 占位按「任意位置」保守匹配**：策略层拿不到工作区根（档位/工作区单源 P6 之后才能精确），所以 `${workspace}/.git/**` 等价于「任何 `.git/` 写入都要问」。
+- **命令分类只是降噪 / 审计，不是安全边界**：`pwsh -EncodedCommand`、`bash -c`、变量拼接、写脚本再跑都能绕。真边界是围栏。
+- **档位仍是两份事实源**（vendor `ctx.sandboxPolicy` vs `sandbox-mode-store` 镜像）→ P6。
+- **写入档的「危险 / 联网命令 = ask」是产品取舍**：Codex 在区内直放；矩阵现在配的是 ask。不想问就把 `policy.workspace-write.commands.dangerous/network` 改成 `allow`（改完立即生效，不必重启）。
+- **`hide` 只对「按 agent 作用域可见」的工具有效**：`restrict` 过滤的是**继承来的**工具面（全局层 + 各祖先层）。若某个工具是被 agent **自己那一层**注册的，restrict 摘不掉它（vendor 语义），此时由 `guards.ts` 的 `deny` 兜底。
+- **没有「本回合拒绝记忆」**：用户点「禁止操作」只否掉那一次调用；同类操作再次发起**仍会询问**（不替模型把一整类操作封死一整个回合）。超时（120s）同理，不写任何记忆。
+- **回合记忆只在「策略询问」上生效**：围栏提权那条（越界写）vendor 明写 "applies only to this call"，所以前端按 `scope='once'` 显示「仅本次允许」——**同一个弹条、两种作用域**，别当成 bug。
+- **未做**：的「一直允许」（目录类**不可实现**，见 §4）、P5 保护路径的**运行期**判定（现在是静态 glob，不是内核级只读）、P6 档位单源。

@@ -1182,6 +1182,8 @@ export interface ITaskBoardStore {
     startAttempt(input: { taskId: string; employeeId: string | null; sessionId?: string | null; source?: string }): Promise<TaskAttempt>
     finishAttempt(input: { taskId: string; outcome: TaskAttemptOutcome; error?: string | null; sessionId?: string | null }): Promise<boolean>
     listAttempts(taskId: string): Promise<TaskAttempt[]>
+    /** 批量统计每个任务的执行次数（任务板列表「执行 N 次」；无记录的任务返回 0）。 */
+    countAttempts(taskIds: readonly string[]): Promise<Record<string, number>>
 }
 
 // ---------------------------------------------------------------------------

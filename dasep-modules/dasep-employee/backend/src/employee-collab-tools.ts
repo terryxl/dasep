@@ -24,7 +24,8 @@ import { askUserQuestion, didUserChooseCreateEmployee, validateFrequency, type U
 import type { Frequency, Validity } from '@dasep-ai/common'
 // 2026-12-01：派活预填草案 + 只读判据收敛到 domain 公共件（拒接回收链路也用同一份，避免漂移）。
 import { draftAssigneeForTask } from './domain/assignee-draft.ts'
-import { isReadonlySandbox, readonlyAssigneeHits } from './domain/employee-sandbox.ts'
+// 2026-12-05：真人拒绝指派 → 管家从现有成员里挑最合适的人（确定性打分 + 可单测）。
+import { pickBestAssigneeForTasks } from './domain/assignee-resolve.ts'
 import {
     EMPLOYEE_COLLAB_TOOL_IDS,
     EMPLOYEE_LEAD_TOOL_IDS,
@@ -400,7 +401,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
      * ------------------------------------------------------------------------ */
     const USER_ASK_TIMEOUT_MS = 50_000
     const CREATE_EMPLOYEE_LABEL = '＋ 创建新员工（加入本群）'
-    const SKIP_ASSIGNEE_LABEL = '跳过 / 我自己来'
+    // 2026-12-05 用户口径：第三选项不再是「跳过/我自己来」（那会留下未分配任务），
+    // 而是「拒绝指定 → 由管家按能力匹配自动指派最合适的人」，且指派后员工不能拒接。
+    const SKIP_ASSIGNEE_LABEL = '拒绝指定（由管家自动指派最合适的人）'
     const CONFIRM_CREATE_LABEL = '确认创建并加入本群'
 
     type EmployeeDraftInput = import('./domain/team-provision/contract.ts').TeamDraftEmployee
@@ -445,7 +448,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
     }
 
     /**
-     * 弹成员选择框：现有成员 / 创建新员工 / 跳过。
+     * 弹成员选择框：现有成员 / 创建新员工 / 拒绝指定（交给管家自动指派）。
+     * 2026-12-05 用户口径：不再以「只读 / 不具备能力」为由拒绝真人选的现有员工 —— 选谁就派谁，
+     * 拒绝权在真人手里（真人选了现有成员 = 真人授权，任务标 human-board，员工不能再拒）。
      * 返回值不含落库副作用 —— 选「创建」只出草案，落库前还要过一次确认（见 confirmAndCreateEmployee）。
      */
     async function askAssigneeChoice(
@@ -466,27 +471,22 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             })
             return { kind: 'create', draft: draftAssigneeForTask(titles, team.name, ''), trusted: true }
         }
-        // 2026-12-04：候选本来就是团队成员（memberIds 过滤出来的），旧文案「加入团队…可承接」
-        // 既说错身份，又对只读员工也写「可承接本次任务」——和标题「请改选可写成员」自相矛盾。
-        // 可写成员排前面，只读岗位沉底并如实说明只能接审查/问答类。
-        const ordered = [...candidates].sort(
-            (a, b) => Number(isReadonlySandbox(a)) - Number(isReadonlySandbox(b)),
-        )
-        const options: UserQuestionItem['options'] = ordered.map((e) => ({
-            // 只读员工也能被选中，但必须标出来 —— 否则真人换了半天又选回一个写不了代码的人。
-            // label 仍以 name 开头，下面 startsWith(e.name) 的命中逻辑不变。
-            label: `${e.name}（${e.role}${isReadonlySandbox(e) ? ' · 只读不可写' : ''}）`,
-            description: isReadonlySandbox(e)
-                ? '团队现有成员 · 只读岗位，写不出代码/文件，仅适合审查、核查、问答类任务'
-                : '团队现有成员 · 可写，能承接写代码/产出文件的任务',
+        // 2026-12-05 用户口径：现有成员一律可选、一律直派，**不再按只读/能力拦截或标注**。
+        // 真人选了就是真人授权（任务落 human-board，员工不能拒）；系统不再替真人判断「不具备能力」。
+        // label 仍以 name 开头，下面 startsWith(e.name) 的命中逻辑不变。
+        const options: UserQuestionItem['options'] = candidates.map((e) => ({
+            label: `${e.name}（${e.role ?? '成员'}）`,
+            description: '团队现有成员 · 直接指派给他，指派后不能拒接',
         }))
-        options.push({ label: CREATE_EMPLOYEE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群' })
-        options.push({ label: SKIP_ASSIGNEE_LABEL, description: '保持当前分配，由我自己处理' })
+        options.push({ label: CREATE_EMPLOYEE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群，再把任务分配给他' })
+        options.push({ label: SKIP_ASSIGNEE_LABEL, description: '由管家按任务内容自动挑最合适的人直接指派，指派后不能拒接' })
         const q: UserQuestionItem = {
             id: 'choose-assignee',
             question: reason ?? `任务「${titles[0] ?? '未命名任务'}」没有可用执行人，请选负责人：`,
             header: '选择负责人',
-            detail: `${reason ?? ''} 团队「${team.name}」可选成员：${ordered.map((e) => e.name).join('、') || '（暂无其他成员）'}。选「${CREATE_EMPLOYEE_LABEL}」会先让你确认岗位与权限，再创建并加入本群。`.trim(),
+            detail: `团队「${team.name}」可选成员：${candidates.map((e) => e.name).join('、') || '（暂无其他成员）'}。` +
+                `选现有成员会直接指派；选「${CREATE_EMPLOYEE_LABEL}」会先让你确认岗位与权限，创建完成后再把任务分配给他；` +
+                `选「${SKIP_ASSIGNEE_LABEL}」由管家按任务内容挑最合适的人。三种方式指派后员工都不能拒接。`.trim(),
             options,
         }
         const answer = await askUserQuestion({
@@ -1513,8 +1513,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 '被指派人不在团队里 → 自动拉进来。派完请用 team_chat_say 在团队聊天室播报分工。' +
                 '【严禁自派】你是 Lead，assignee 不要填你自己的名字：执行活必须派给团队里擅长该项的员工（即使文档/需求由你整理）。' +
                 '团队里确实没有其他在职成员时才允许自派，且要在群里说明原因；否则本条会被系统拒绝。' +
-                '【找不到人】assignee 填了花名册里不存在的人、或你把自己填进去时，系统会在群里弹成员选择框，让真人选现有成员或创建新员工并加入本群；' +
-                '按真人选择的结果派活，不要在文本里编造「已自动拉入」。',
+                '【找不到人】assignee 填了花名册里不存在的人、或你把自己填进去时，系统会在群里弹成员选择框：' +
+                '真人可以选现有成员（直接指派）、选创建新员工（先确认岗位，创建完成后再分配），或拒绝指定（由系统按任务内容挑最合适的人）。' +
+                '选人完成前不要落库任务，也不要在文本里编造「已自动拉入」；经真人确认或真人拒绝后自动指派的活，员工不能拒接。',
             parameters: {
                 type: 'object',
                 properties: {
@@ -1619,7 +1620,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const memberIds = new Set<string>(
                     team.members.filter((m) => m.memberType === 'employee' && m.employeeId !== null).map((m) => m.employeeId as string),
                 )
-                // 2026-12-01 前置选人：自派 / 花名册里根本没有这个人 / 派给只读岗位干写活 → 弹成员选择框。
+                // 2026-12-05 前置选人：自派 / 花名册里没有这个人 → **先弹成员选择框，定好人再落库**。
+                // 用户口径：① 先弹创建框，创建完成后再分配（不提前落库未分配任务）；
+                // ② 真人选现有员工 → 直接指派，不再以「只读 / 不具备能力」拦或标注；
+                // ③ 真人拒绝指定 → 管家按任务内容自动挑最合适的人，指派后员工不能拒接。
                 // 必须放在建容器之前：选人失败直接退回，不让空容器占住 sourceKey 造成死结。
                 const roster = await deps.employees.list()
                 const candidates = roster.filter(
@@ -1632,40 +1636,31 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         return name !== emp.name.trim() && roster.every((e) => e.name !== name || e.status !== 'active')
                     })
                     .map((t) => t.assignee.trim())
-                // 2026-12-04：只读岗位**干写代码/产文件的活**才拦。审查/核查类（如
-                // 「H5 前端代码合入风险审查」）派给只读核查岗是合理分工，不该弹框否掉；
-                // 也不能整批一刀切 —— 逐条命中，改派时只改命中的那几条，保住其余分工。
-                const readonlyHits = readonlyAssigneeHits(parsed.value.tasks, {
-                    selfName: emp.name,
-                    missingNames,
-                    lookup: (name) => roster.find((e) => e.name === name && e.status === 'active'),
-                })
-                const readonlyNames = [...new Set(readonlyHits.map((h) => h.name))]
-                const readonlyIndices = new Set(readonlyHits.map((h) => h.index))
                 const needsChooser =
-                    (selfAssigned && candidates.length > 0) ||
-                    (missingNames.length > 0 && (candidates.length > 0 || deps.employeeProvision !== undefined)) ||
-                    (readonlyNames.length > 0 && (candidates.length > 0 || deps.employeeProvision !== undefined))
+                    (selfAssigned || missingNames.length > 0) &&
+                    (candidates.length > 0 || deps.employeeProvision !== undefined)
+                // 真人（或真人授权管家）拍板过的人选 → 落 human-board，员工不能再「接不了」拒接改派。
+                let decidedByHuman = false
                 if (needsChooser) {
                     const choice = await askAssigneeChoice(
                         exec, team, candidates, parsed.value.tasks.map((t) => t.title),
-                        readonlyNames.length > 0
-                            ? `这些任务需要写代码/文件，但「${readonlyNames.join('、')}」是只读岗位（写不出文件），请改选可写成员或创建新员工：`
-                            : undefined,
                     )
                     const applyTo = (name: string): void => {
-                        for (const [index, t] of parsed.value.tasks.entries()) {
+                        for (const t of parsed.value.tasks) {
                             const current = t.assignee.trim()
-                            if (current === emp.name.trim() || missingNames.includes(current) || readonlyIndices.has(index)) t.assignee = name
+                            if (current === emp.name.trim() || missingNames.includes(current)) t.assignee = name
                         }
                     }
                     if (choice.kind === 'existing') {
+                        // 真人选了现有成员 = 真人授权，直接指派，系统不再判断「能不能干」。
                         applyTo(choice.employee.name)
-                        log().info('task_assign 经成员选择框改派', {
+                        decidedByHuman = true
+                        log().info('task_assign 真人选择现有成员，直接指派', {
                             where: `${WHERE.file}#tool:task_assign()`,
                             fields: { teamId: team.id, leadId: emp.id, assignee: choice.employee.name },
                         })
                     } else if (choice.kind === 'create') {
+                        // 先确认岗位 → 创建落库入群 → 再把任务分配给他（不提前落未分配任务）。
                         // trusted = 真人已在模型自己的问询里拍板建人：直接落库，不再弹第二张确认卡。
                         const created = choice.trusted === true
                             ? await provisionDraft(emp, team, choice.draft)
@@ -1675,15 +1670,29 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                         }
                         applyTo(created.employee.name)
                         memberIds.add(created.employee.id)
-                        log().info('task_assign 经成员选择框创建新员工并派活', {
+                        decidedByHuman = true
+                        log().info('task_assign 真人选择创建新员工，创建后派活', {
                             where: `${WHERE.file}#tool:task_assign()`,
                             fields: {
                                 teamId: team.id, leadId: emp.id, employeeId: created.employee.id,
                                 name: created.employee.name, trusted: choice.trusted === true,
                             },
                         })
+                    } else if (choice.kind === 'skip') {
+                        // 真人拒绝指定 → 管家按任务内容挑最合适的人（确定性打分，不再弹第二张卡）。
+                        // 挑不到就明确失败，绝不落 ownerId=null 的未分配任务。
+                        const best = pickBestAssigneeForTasks(parsed.value.tasks, candidates, [emp.id])
+                        if (best === undefined) {
+                            return '真人拒绝指定负责人，且团队里没有可接手的在职成员。本次未派发，也没有留下未分配任务。请先创建员工，再重新派活。'
+                        }
+                        applyTo(best.name)
+                        decidedByHuman = true
+                        log().info('task_assign 真人拒绝指定，管家自动指派最合适的人', {
+                            where: `${WHERE.file}#tool:task_assign()`,
+                            fields: { teamId: team.id, leadId: emp.id, assignee: best.name, reasons: best.reasons },
+                        })
                     }
-                    // skip / unavailable：落回下面的旧拦截或逐条失败文案，让 Lead 自己纠正。
+                    // unavailable：没人可选也不能建人 → 落到下面的明确失败分支，不落未分配任务。
                 }
                 // Lead 整批自派前置拦截（保留给用户跳过选择框时）：全部 fill 自己时**直接退回、不建容器**。
                 // 否则会走「整批失败→空容器被取消→sourceKey 变终态」的死结：模型在同会话改派给
@@ -1755,40 +1764,18 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 for (const item of parsed.value.tasks) {
                     const assignee = await resolveTeammate(item.assignee)
                     if (assignee === undefined) {
-                        // 方案 A（2026-12-03）：匹配不到在职执行人时，任务**仍落库**为未指派/待认领，
-                        // 不再静默丢弃；挂到汇总容器下，等 Lead 在任务板改派成员或新建员工后再接。
+                        // 2026-12-05 用户口径：不再提前落库「未分配」任务 —— 没有执行人就是本次派发失败，
+                        // 由真人决定创建/改派后重新派。避免「已派发 1 个任务」+ 任务板「未分配」的自相矛盾。
                         const intended = item.assignee.trim()
-                        try {
-                            const descNote = `原定承接：${intended}；当前团队无在职成员可承接，任务待指派（可在任务板改派成员，或新建员工后认领）。`
-                            const task = await deps.taskBoard.create({
-                                teamId: team.id,
-                                title: item.title,
-                                description: [item.description ?? '', descNote].filter(Boolean).join('\n'),
-                                ownerId: null,
-                                assignSource: 'employee' as const,
-                                ...(parsed.value.sourceTaskIds === undefined || parsed.value.sourceTaskIds.length === 0 ? {} : { sourceRefTaskIds: parsed.value.sourceTaskIds }),
-                                ...(containerTask === undefined ? {} : { parentTaskId: containerTask.id }),
-                                sourceKey: `assign:${assignBatchKey({ sid, goal: '', tasks: [{ title: item.title, assignee: intended }] }).slice('assign:'.length)}`,
-                                ...(origin ?? {}),
-                            })
-                            auditLog({
-                                actorKind: 'employee',
-                                employeeId: emp.id,
-                                userId,
-                                teamId: team.id,
-                                action: 'task/assign-tool',
-                                target: task.id,
-                                detailJson: JSON.stringify({ taskId: task.id, title: task.title, assignee: intended, unassigned: true }),
-                            })
-                            done.push({ id: task.id, title: task.title, assignee: intended, notified: 'unassigned' })
-                            log().info('task_assign 无在职执行人，任务落库为待指派', {
-                                where: `${WHERE.file}#tool:task_assign()`,
-                                fields: { teamId: team.id, leadId: emp.id, title: item.title, intended },
-                            })
-                        } catch (err) {
-                            logCatch(log(), { ...WHERE, fn: 'tool:task_assign' }, err, { assignee: intended, title: item.title })
-                            failures.push({ assignee: intended, title: item.title, reason: err instanceof Error ? err.message : String(err) })
-                        }
+                        failures.push({
+                            assignee: intended,
+                            title: item.title,
+                            reason: '花名册里没有这位在职员工，且真人未在成员选择框里确定负责人（或团队无人可接手）；本次未派发，也没有留下未分配任务。请创建员工或指定现有成员后重新派活。',
+                        })
+                        log().info('task_assign 无在职执行人，不落库未分配任务', {
+                            where: `${WHERE.file}#tool:task_assign()`,
+                            fields: { teamId: team.id, leadId: emp.id, title: item.title, intended },
+                        })
                         continue
                     }
                     // Lead 自派闸门（2026-12-01）：主路径提示词已要求不自派，但模型仍可能把自己填进
@@ -1861,9 +1848,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             ownerId: assignee.id,
                             ...(blockedBy === undefined ? {} : { blockedBy }),
                             ...(reviewGate ? { dispatchState: 'proposed' as const } : {}),
-                            // 2026-12-01：这是**数字员工（管家）派的活** —— 员工有拒接权
-                            // （「接不了」会回收并弹成员选择），真人派的则必须执行。见 assign_source。
-                            assignSource: 'employee' as const,
+                            // 2026-12-05 用户口径：经真人选择框拍板（选现有/创建）或真人拒绝后由管家
+                            // 自动指派的任务 = 真人授权的指派 → human-board，员工不能拒接改派。
+                            // 只有完全绕过选择框、由管家直接填了花名册里已有名字的场景才保留 employee。
+                            assignSource: decidedByHuman ? 'human-board' as const : 'employee' as const,
                             ...(parsed.value.sourceTaskIds === undefined || parsed.value.sourceTaskIds.length === 0 ? {} : { sourceRefTaskIds: parsed.value.sourceTaskIds }),
                             // 挂到汇总容器下（2026-11-26）：任务板按 parentTaskId 分组、父行可展开。
                             ...(containerTask === undefined ? {} : { parentTaskId: containerTask.id }),

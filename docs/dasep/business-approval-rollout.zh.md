@@ -1,26 +1,10 @@
-# DASEP 业务审核落地施工单（v3 · 只做云的「两侧」：出站前置 与 入站后置）
+# 业务审核的云端两侧：出站前置与入站后置
 
 > **本篇定位**：[`business-approval.zh.md`](./business-approval.zh.md) 是**机制与设计依据**（vendor 接缝、轨 1/轨 2、四类对象、策略模型）；
 > [`business-approval-layout.zh.md`](./business-approval-layout.zh.md) 是**落点分工**（谁放哪个插件/包/进程）。
-> 本篇是**施工顺序**，只回答一件事：**这一期到底要做哪些能力、砍掉哪些、怎么分别验收。**
 
 ---
 
-## 〇、v3 的改动（相对 v2：删掉"因为还没云"而写的东西）
-
-> 口径来源（用户原话）：**「核心是本地要做到：发送审核到云端之前所有的能力；与收到审批结果（通过、拒审等）的后记操作能力。就这两个。至于哪些需要审核，通过本地测试 mock 数据。」**
-
-| # | v2 里有什么 | v3 怎么处理 | 为什么 |
-|---|---|---|---|
-| 1 | `TicketDecisionSource` 抽象接口（P2-1） | ❌ **删除** | 只有一个实现（本地），**抽象为零收益**。接云时加的是"调用方"，不是"实现类" |
-| 2 | 上行/下行 envelope 预留 + mock channel（P2-2） | ❌ **删除** | **没有任何调用方**。写了只有自己用，就是"没用的代码" |
-| 3 | 单据流转审计独立条目（P2-3） | ❌ **删除** | vendor 已免费留痕（`approval/asked\|decided`）；本轮无合规要求 |
-| 4 | 策略引擎（四层×五动作）排在 P1-1 | ⬇️ **降为 P2** | A 段要的是**判定接口**，不是**策略引擎**。"哪些要审"本期一张名单够（见 §二） |
-| 5 | — | ➕ **新增本版灵魂判据** | 见 §二：**「谁调用它？」** |
-
-**一句话**：v2 花了不少篇幅铺"接云的地基"，而用户要的是"**云的两侧**"。这一段（上行→云裁决→下行）**一行代码都不写**。
-
----
 
 ## 一、边界：切开两段，中间不写
 
@@ -102,8 +86,8 @@
 |---|---|---|
 | 输入 | 一次受控的工具/技能调用 | **手工喂一个结果**（改 SQL 或调本地裁决入口） |
 | 期望 | 单据落盘、字段齐全、回合干净结束、无 pending 泄漏 | 恢复/驳回链路全跑通、一次性、状态与界面同步 |
-| 需要云端吗 | ❌ 不需要 | ❌ 不需要 |
-| 需要重新造单据吗 | — | ❌ 用 A 段落的那张单 |
+| 需要云端吗 | 不需要 | 不需要 |
+| 需要重新造单据吗 | — | 用 A 段落的那张单 |
 
 ⇒ **两段解耦 ⇒ 可并行开发、分别回归。** 中间那段是唯一"无法验证"的部分，而它恰好是唯一"不属于本地能力"的部分。
 
@@ -111,7 +95,7 @@
 
 ---
 
-## 二、★ 本版灵魂判据：「谁调用它？」
+## 二、核心判据：「谁调用它？」
 
 > 用户说"不要因为还没云端写没用的代码"。但"什么算没用"需要一个**可执行的判据**，否则每块代码都能自称"为将来预留"。
 
@@ -119,13 +103,13 @@
 
 | 代码 | 调用方是谁 | 结论 |
 |---|---|---|
-| **判定接口**（`shouldRequireApproval(subject)`） | ★ **闸门（A1 之后那一步）现在就调** | ✅ **必须写** —— 不写 A 段断链 |
-| **裁决入口函数**（`applyDecision({ticketId, decision, approver, comment, source})`） | ★ **本地裁决入口现在就调**（§五） | ✅ **必须写** —— 不写 C 段断链 |
-| 单据表 | A3 写 / C2 读 / 启动对账读 | ✅ 必须写 |
-| **策略引擎**（四层匹配 × 五动作） | ❌ 现在**没人调**（名单就够） | ❌ **不写**（P2） |
-| **`TicketDecisionSource` 抽象** | ❌ 只有一个实现 | ❌ **不写** |
-| **上行 envelope / mock channel** | ❌ 没有发送方 | ❌ **不写** |
-| 收件箱页面 | ❌ 复用现有授权条即可 | ❌ **不写** |
+| **判定接口**（`shouldRequireApproval(subject)`） | ★ **闸门（A1 之后那一步）现在就调** | **必须写** —— 不写 A 段断链 |
+| **裁决入口函数**（`applyDecision({ticketId, decision, approver, comment, source})`） | ★ **本地裁决入口现在就调**（§五） | **必须写** —— 不写 C 段断链 |
+| 单据表 | A3 写 / C2 读 / 启动对账读 | 必须写 |
+| **策略引擎**（四层匹配 × 五动作） | 现在**没人调**（名单就够） | **不写** |
+| **`TicketDecisionSource` 抽象** | 只有一个实现 | **不写** |
+| **上行 envelope / mock channel** | 没有发送方 | **不写** |
+| 收件箱页面 | 复用现有授权条即可 | **不写** |
 
 ### 「抽象接口」和「明确入口」的区别（这条最容易被误判）
 
@@ -136,7 +120,7 @@
 
 ---
 
-## 三、A 段第 ① 步：三类被审对象，一个闸门（实测结论，别再分头造接缝）
+## 三、三类被审对象与统一闸门
 
 用户举的三个例子（工具 / 技能 / 连接器操作）在 DSH 里**全部是「工具调用」**：
 
@@ -148,11 +132,10 @@
 
 ⇒ **不需要为三类分别造接缝**，差异只体现在单据的 `subjectKind` 上。
 
-> ⚠️ 技能审核有两种语义，**必须选一种**：
+> 技能审核有两种语义，**必须选一种**：
 > **(a) 门槛式** —— `skill` 工具被调用即审（拦"要不要让模型用这个技能"）。实现最简，**P0 就做这个**。
 > **(b) 代理式** —— 技能激活后它用的所有工具都审。需要「技能-工具」归属映射（**现在没有**）⇒ 后置。
->
-> ⚠️ 注意 `skill` 工具本身**不执行业务动作**，它只是"加载技能说明书"。所以 **(a) 的语义是"准不准用这个技能"，不是"这个技能要做的操作有没有害"** —— 这个话术要跟产品对齐，否则演示时会被问住。
+> 注意 `skill` 工具本身**不执行业务动作**，它只是"加载技能说明书"。所以 **(a) 的语义是"准不准用这个技能"，不是"这个技能要做的操作有没有害"** —— 这个话术要跟产品对齐，否则演示时会被问住。
 
 ### 三条硬事实（决定"为什么必须落盘 + 挂起"，A3/A4 的全部理由）
 
@@ -172,8 +155,8 @@
 
 | 编号 | 能力 | 具体做什么 | 落点 | 现状 |
 |---|---|---|---|---|
-| **A1a** | **闸门接缝** | 订阅 `tools/pre-execute`，抽 facts（`name` / `args` / `sessionId` / `callId`） | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts`（逻辑）+ `dasep-desktop/host/dasep-skill-guard.ts`（薄壳）· **DSH** | ✅ 接缝已在（当前临时放行） |
-| **A1b** | **单决策合流** | 循环护栏 / 系统权限矩阵 / **业务审核**三条判定**必须合流为一次决策** | 同上（`applyVerdict()` 已是唯一出口） | ⚠️ 加业务分支时不许各自返回 ask（历史事故：`asked×2 / decided×1 / 回合永久挂起`） |
+| **A1a** | **闸门接缝** | 订阅 `tools/pre-execute`，抽 facts（`name` / `args` / `sessionId` / `callId`） | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts`（逻辑）+ `dasep-desktop/host/dasep-skill-guard.ts`（薄壳）· **DSH** | 接缝已在（当前临时放行） |
+| **A1b** | **单决策合流** | 循环护栏 / 系统权限矩阵 / **业务审核**三条判定**必须合流为一次决策** | 同上（`applyVerdict()` 已是唯一出口） | 加业务分支时不许各自返回 ask（历史事故：`asked×2 / decided×1 / 回合永久挂起`） |
 | **A1c** | **三类归一** | `subjectKind`（`tool`/`skill`/`connector`）+ `subjectName` + `subjectArgsSummary` | 同上 + `dasep-common` 的类型 | 🆕 |
 | **A2** | **判定接口** | `shouldRequireApproval(subject) → pass \| approve`。**这是接口，不是一个引擎** | 接口在 `dasep-common`；一期实现读 **一张名单** | 🆕 |
 | **A2-data** | **★ mock 数据（名单）** | `{ enabled, requireApproval: [{kind,name} \| {kind,namePrefix}], defaultTimeoutHours }` | ★ **本地文件**（DSH 可直接读，零跨进程）—— 见下方「策略真源」说明 | 🆕 |
@@ -182,10 +165,10 @@
 | **A3c** | **人读单号** | `AP-YYYYMMDD-####`，落盘时生成 | 同上 | 🆕 |
 | **A4a** | **挂起** | 返回 `deny`，`reason` 明确"该操作已提交人工审核（单号 AP-xxx），请结束本轮，审核通过后会通知你重试" | `guards.ts`（`applyVerdict` 出口） | 🆕 |
 | **A4b** | **回合干净结束** | 不阻塞、不超时、不占内存；**不是报错、不是卡住** | 同上（返回 deny 即可，无需改 vendor） | 🆕 |
-| **A4c** | **会话内锚点** | 会话里留一条「已提交审核 · 单号 X」提示行 / 卡片（**让用户知道发生了什么**） | `src/components/chat/turn/ExecutionBlock.tsx` + `ToolCard.tsx` | ✏️ 按钮已有，改渲染内容 |
+| **A4c** | **会话内锚点** | 会话里留一条「已提交审核 · 单号 X」提示行 / 卡片（**让用户知道发生了什么**） | `src/components/chat/turn/ExecutionBlock.tsx` + `ToolCard.tsx` | ✏ 按钮已有，改渲染内容 |
 | **A5** | **就绪态** | 单据处于 `pending`，字段自洽可序列化 ⇒ **这正是"上行 payload"，不需要另造一份** | — | 🆕 |
 
-> **★ 契约来源（2026-10-15 补）**：A2-data 那张名单**不是自创格式** —— 它是
+> **★ 契约来源**：A2-data 那张名单**不是自创格式** —— 它是
 > [`unified-permission-rbac.zh.md`](./unified-permission-rbac.zh.md) **§6.4 `ApprovalPolicyDto` 的退化子集**：
 > 一期只用到 `rules[].match.layer = 'L1' | 'L2'` 与 `rules[].action = 'approve' | 'pass'`，
 > `params` / `verb` / `sensitiveFields`（L3/L4）留空即可。
@@ -227,8 +210,8 @@ applyDecision(ticketId, {
 
 | 谁调它 | 什么时候 | 本期 |
 |---|---|---|
-| **本地裁决入口**（前端按钮 → RPC → 这里） | 现在 | ✅ **要写**（C 段的唯一入口） |
-| 云端下行处理器 | 将来 | ❌ **不写**（接云时加**一行调用**，不加实现类） |
+| **本地裁决入口**（前端按钮 → RPC → 这里） | 现在 | **要写**（C 段的唯一入口） |
+| 云端下行处理器 | 将来 | **不写**（接云时加**一行调用**，不加实现类） |
 
 **必须的语义**（这是这个函数存在的真正理由）：
 1. **幂等** —— 同一 `ticketId` 重复到达只生效一次（返回"已处理"，不重复恢复）；
@@ -255,21 +238,21 @@ applyDecision(ticketId, {
 | **C3d** | **闸门短路放行** | 闸门第一步先查：`session_id + idempotency_key + decision='approved' + consumed_at IS NULL` ⇒ 命中则写 `consumed_at` 并 `allow` | `guards.ts`（A1a 的同一次订阅里，**在 A2 之前**） | 🆕 |
 | **C4** | **驳回处理** | `rejected` ⇒ 注入驳回原因 ⇒ 模型换策略或停下（**不是"永久禁止"**：同一次调用不许重复建单去骚扰用户） | 同 C3a | 🆕 |
 | **C5a** | **卡片状态刷新** | 会话内锚点从「待审」变「已通过 / 已驳回」 | `ExecutionBlock.tsx` / `ToolCard.tsx` | 🆕 |
-| **C5b** | **本地裁决入口** | 复用**已有**的会话内授权条形态（`PermissionAskBar` 位置），承载单据字段 —— **不新写收件箱页面** | `src/components/chat/PermissionAskBar.tsx` | ✏️ 承载内容改造 |
+| **C5b** | **本地裁决入口** | 复用**已有**的会话内授权条形态（`PermissionAskBar` 位置），承载单据字段 —— **不新写收件箱页面** | `src/components/chat/PermissionAskBar.tsx` | ✏ 承载内容改造 |
 | **C6a** | **启动对账** | 进程启动时扫非终态单据，标出孤儿（会话已删） | `dasep-approval-ticket.ts` 启动钩子 · **DSH** | 🆕 |
 | **C6b** | **惰性过期** | **读时**判定 `now > expires_at`（内存定时器只做提前提醒）—— 靠定时器 ⇒ **休眠/重启/改时区后算错** | 同上 | 🆕 |
 
-### ⚠️ 待实测确认的一处（不写"想当然"的注释）
+### 待实测确认的一处（不写"想当然"的注释）
 
 **"从 Node 侧（DSH）往一个已存在会话注入一条消息"的具体 API 需要开工时实测。**
 已知：前端侧有现成的 `session/prompt`（unary，`src/services/client.ts` L417、L752）；DSH 侧有 `ctx.agents.resume`。
 **两条路要先验证一条能跑通，再动手写 C3** —— 这是 C 段唯一有技术不确定性的地方，**不要基于推测设计**。
 
-⚠️ 另外：`src/services/rpc.ts` L93 有一句「`session/prompt` 重放会重复提问」—— **注入必须是"一次"，且要有幂等保护**（C2c），否则重试会重复触发模型。
+ 另外：`src/services/rpc.ts` L93 有一句「`session/prompt` 重放会重复提问」—— **注入必须是"一次"，且要有幂等保护**（C2c），否则重试会重复触发模型。
 
 ---
 
-## 七、三个必须先定死的前置（P0 开工前）
+## 七、前置条件
 
 | # | 问题 | 选项 | 建议 |
 |---|---|---|---|
@@ -279,42 +262,8 @@ applyDecision(ticketId, {
 
 ---
 
-## 八、优先级（只按 A / C 两段排）
 
-```
-P0  A 段全通 + C 段全通   ← 必须成对！只做 A = 单据能看不能办；只做 C = 没有单可喂
-      ├ A1a A1b A1c  A2 A2-data  A3a A3b A3c  A4a A4b A4c  A5
-      └ C1 C2a C2b C2c  C3a C3b C3c C3d  C4  C5a C5b
-      跨天维度：C6a C6b
-
-P1  体验与健壮     ── 完整审核单渲染 / pending 队列化（并发丢单真 bug）/ 提示行打磨
-P2  「哪些要审」升级 ── 判定接口的实现从"名单"换成"策略引擎"（四层×五动作）；闸门调用点不动
-P3  云与后置       ── 云端实际接入 / 多级审核人 / 资产维度 / 结果侧脱敏 / 子 agent / 模型预审 / 回复审核
-```
-
-### P0 的验收（**两段分开验，合起来验一次跨天**）
-
-**A 段（不需要任何裁决）**
-1. 让模型调用一个受控工具/技能 → 会话出现「已提交审核 · 单号 AP-…」；
-2. **回合正常结束**（不卡、不报错、无 120s 超时）；
-3. 表里有一条 `pending`，字段齐全（幂等键、绝对 `expires_at`、`tenant_id='local'`）；
-4. 同一次调用**不重复建单**（唯一索引生效）；日志里**只有一条** `approval/asked`。
-
-**C 段（不需要重新造单，手工喂结果）**
-5. 喂 `approved` → 会话被 resume → 注入消息 → 模型重发 → **闸门短路放行** → 执行成功；
-6. 单据转 `approved` 且 `consumed_at` 已写；**再喂一次同结果 → 无第二次副作用**；
-7. 喂 `rejected` → 模型收到驳回原因（措辞让它"停"，不是"换招再试"）；
-8. 造一条 `expires_at` 已过的单 → 读时被判 `expired`，界面与状态一致。
-
-**跨天（真关机，A+C 合并）**
-9. 走到第 3 步后 **杀掉 DSH 进程 → 次日重开** → 单据仍在 `pending`、收件箱还在；
-10. 从第 5 步继续，全部跑通。
-
-> **做不到第 9/10 条，一期等于没做。**
-
----
-
-## 九、单据表（A3a 的落地契约）
+## 八、单据表
 
 ```ts
 CREATE TABLE IF NOT EXISTS <approval_task> (
@@ -353,7 +302,7 @@ CREATE INDEX idx_scan ON <approval_task>(decision, expires_at);
 
 ---
 
-## 十、风险与「不做清单」
+## 九、风险与范围边界
 
 | # | 风险 / 不做什么 | 后果 | 对策 |
 |---|---|---|---|
@@ -364,15 +313,15 @@ CREATE INDEX idx_scan ON <approval_task>(decision, expires_at);
 | **R5** | 用"剩余时长"存超时 | 休眠/重启/改时区后算错 | 存绝对 `expires_at`；读时惰性判定（C6b） |
 | **R6** | `deny` 被模型绕开（换工具/改参数） | 重复建单、用户被反复打扰 | 唯一索引；reason 明确"停止本轮，等通知" |
 | **R7** | 单据里塞原始数据 | 违反「原始报文明文不落盘」+ 泄漏面扩大 | 只存摘要 + `args_truncated` |
-| **R8** | ❌ 写 `TicketDecisionSource` 抽象 | 白写（§二） | 不写 |
-| **R9** | ❌ 写上行 envelope / mock channel | 白写，没有发送方 | 不写；单据表就是 payload |
-| **R10** | ❌ 写策略引擎（四层×五动作） | 本期无人调用；名单够用 | P2 |
-| **R11** | ❌ 新写收件箱页面 | 复用现有授权条即可；架构上它只是 answerer 注册位 | 不写 |
-| **R12** | ❌ 一期去碰 `post-execute` 人批 / 子 agent ask 冒泡 / 模型回复审核 | vendor 机制上做不到 ⇒ 白干 | P3 |
+| **R8** | 写 `TicketDecisionSource` 抽象 | 白写（§二） | 不写 |
+| **R9** | 写上行 envelope / mock channel | 白写，没有发送方 | 不写；单据表就是 payload |
+| **R10** | 写策略引擎（四层×五动作） | 本期无人调用；名单够用 | P2 |
+| **R11** | 新写收件箱页面 | 复用现有授权条即可；架构上它只是 answerer 注册位 | 不写 |
+| **R12** | 一期去碰 `post-execute` 人批 / 子 agent ask 冒泡 / 模型回复审核 | vendor 机制上做不到 ⇒ 白干 | P3 |
 
 ---
 
-## 十一、待拍板（本轮真正需要定的）
+## 待优化
 
 1. **§七 三个前置**（单据表落点 / rbac 跨进程 / 技能语义）—— **不定就没法开工**。
 2. **`deny` 的 reason 文案**：必须让模型"**停**"而不是"**换招**"。建议单测固化。
@@ -385,28 +334,4 @@ CREATE INDEX idx_scan ON <approval_task>(decision, expires_at);
 
 ## 附录 · 实测坐标
 
-| 主题 | 文件 | 关键行 |
-|---|---|---|
-| ★ `PreToolDecision` 只有 4 值（无 defer） | `vendor/deepseek-harness/packages/core/tools/lib/types/index.d.ts` | 445–460 |
-| ★ `tools/pre-execute` 是 async waterfall | `vendor/deepseek-harness/packages/core/tools/src/index.ts` | 153、1506 |
-| ★ 技能 = 一个工具（`name: 'skill'`） | `vendor/deepseek-harness/packages/skill/tool-skill/src/index.ts` | 82、161 |
-| ★ outcome 词表（非词表值归一 `unavailable`） | `vendor/deepseek-harness/packages/interaction/user-approval/src/index.ts` | 55、288 |
-| ★ `askForApproval` = 内存 Promise + 120s 超时 | `dasep-common/src/types/approval-store.ts` | 87、192–232 |
-| ★ `respondApproval`（现有"批"入口，C 段可对照） | 同上 | 247–257 |
-| `ctx.agents.resume`（恢复会话的 API） | `vendor/deepseek-harness/packages/core/agent/lib/types/index.d.ts` | 172–184 |
-| `AgentHandle`（只有 `agent` + `dispose`） | 同上 | 143–146 |
-| 前端投递消息通道（`session/prompt` unary） | `dasep-desktop/src/services/client.ts` | 417、752 |
-| ⚠️ `session/prompt` 重放会重复提问 | `dasep-desktop/src/services/rpc.ts` | 93 |
-| RPC 方法名唯一真源 | `dasep-common/src/types/dsh-tools.types.ts` | 60–66 |
-| 合流点（现有唯一决策出口） | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts` | 157–237（`applyVerdict`） |
-| 闸门订阅点 + facts 抽取 | 同上 | 103–153 |
-| 连接器工具注册（也是工具） | `dasep-plugins/connectors/dasep-connector-core/src/tool-bridge.ts` | 78–104、137 |
-| 卡片内嵌审批（callId 精确匹配） | `dasep-desktop/src/components/chat/turn/ExecutionBlock.tsx` | 178–179 |
-| 卡片内嵌审批按钮 | `dasep-desktop/src/components/chat/turn/ToolCard.tsx` | 291–303 |
-| sqlite 底座 + 幂等建表范式 | `dasep-storage/src/db/meta-schema.ts` / `meta-store.ts` | 10–40 / 全文 |
-| sqlite 已在 DSH 进程打开 | `dasep-desktop/host/dasep-meta.ts` | 56–59、478–481 |
-| 启动对账范式（照抄对象） | `dasep-desktop/host/task-center/projection.ts#reconcile` | `job-bridge.ts:191, 374` |
-| 跨进程公告板范式（照抄对象） | `dasep-desktop/host/cloud-link.ts` | 全文 |
-| `approval_task` 已在 store-sql 表清单里 | `dasep-plugins/persistence/dasep-store-sql/README.md` | 功能清单段 |
-| DSH 侧插件注册表 | `dasep-desktop/scripts/dev-all.js` | `DASEP_HOST_PLUGINS` |
-| 两进程能力差异（为何只在 DSH 能拦） | 同上 | 130–147 |
+| 主题 | 文件 | 关键行 ||---|---|---|| ★ `PreToolDecision` 只有 4 值（无 defer） | `vendor/deepseek-harness/packages/core/tools/lib/types/index.d.ts` | 445–460 || ★ `tools/pre-execute` 是 async waterfall | `vendor/deepseek-harness/packages/core/tools/src/index.ts` | 153、1506 || ★ 技能 = 一个工具（`name: 'skill'`） | `vendor/deepseek-harness/packages/skill/tool-skill/src/index.ts` | 82、161 || ★ outcome 词表（非词表值归一 `unavailable`） | `vendor/deepseek-harness/packages/interaction/user-approval/src/index.ts` | 55、288 || ★ `askForApproval` = 内存 Promise + 120s 超时 | `dasep-common/src/types/approval-store.ts` | 87、192–232 || ★ `respondApproval`（现有"批"入口，C 段可对照） | 同上 | 247–257 || `ctx.agents.resume`（恢复会话的 API） | `vendor/deepseek-harness/packages/core/agent/lib/types/index.d.ts` | 172–184 || `AgentHandle`（只有 `agent` + `dispose`） | 同上 | 143–146 || 前端投递消息通道（`session/prompt` unary） | `dasep-desktop/src/services/client.ts` | 417、752 || `session/prompt` 重放会重复提问 | `dasep-desktop/src/services/rpc.ts` | 93 || RPC 方法名唯一真源 | `dasep-common/src/types/dsh-tools.types.ts` | 60–66 || 合流点（现有唯一决策出口） | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts` | 157–237（`applyVerdict`） || 闸门订阅点 + facts 抽取 | 同上 | 103–153 || 连接器工具注册（也是工具） | `dasep-plugins/connectors/dasep-connector-core/src/tool-bridge.ts` | 78–104、137 || 卡片内嵌审批（callId 精确匹配） | `dasep-desktop/src/components/chat/turn/ExecutionBlock.tsx` | 178–179 || 卡片内嵌审批按钮 | `dasep-desktop/src/components/chat/turn/ToolCard.tsx` | 291–303 || sqlite 底座 + 幂等建表范式 | `dasep-storage/src/db/meta-schema.ts` / `meta-store.ts` | 10–40 / 全文 || sqlite 已在 DSH 进程打开 | `dasep-desktop/host/dasep-meta.ts` | 56–59、478–481 || 启动对账范式（照抄对象） | `dasep-desktop/host/task-center/projection.ts#reconcile` | `job-bridge.ts:191, 374` || 跨进程公告板范式（照抄对象） | `dasep-desktop/host/cloud-link.ts` | 全文 || `approval_task` 已在 store-sql 表清单里 | `dasep-plugins/persistence/dasep-store-sql/README.md` | 功能清单段 || DSH 侧插件注册表 | `dasep-desktop/scripts/dev-all.js` | `DASEP_HOST_PLUGINS` || 两进程能力差异（为何只在 DSH 能拦） | 同上 | 130–147 |

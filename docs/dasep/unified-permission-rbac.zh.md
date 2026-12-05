@@ -4,15 +4,12 @@
 > - `permission-model.zh.md` §1–§6：**系统权限**（本机能力边界、三档、沙箱围栏）—— 本文不重复。
 > - `permission-model.zh.md` §7：**五源合流铁律**（`hide > deny > ask > allow`、meet 单调、单决策单审批）—— 本文**继承**，不重写。
 > - **本文负责 §7 缺的那一半**：① **组织层级（商户/部门/团队/个人）**；② **资源分类与授权面**（含三方业务系统 / MCP）；
->   ③ **资产安装生命周期与审批**（自装技能自动发起审批）；④ **云端统一 MCP 暴露与管理员接口授权**；
->   ⑤ 与之配套的**契约升级清单**与**落地顺序**；
->   ⑥ **云端下发的「当前用户权限对象模型」**（字段级契约 —— **mock 依此构造**），见 **§六**。
+> ③ **资产安装生命周期与审批**（自装技能自动发起审批）；④ **云端统一 MCP 暴露与管理员接口授权**；
+> ⑤ 与之配套的**契约升级清单**与**落地顺序**；
+> ⑥ **云端下发的「当前用户权限对象模型」**（字段级契约 —— **mock 依此构造**），见 **§六**。
 > - 策略语义归 [`plugin.zh.md`](./plugin.zh.md) §0.2 / §1.5 / §1.7 / §1.8；HITL 实现归 [`business-approval.zh.md`](./business-approval.zh.md)。
->
-> **范围口径**：本文是**设计稿（未落地）**。`permission-model.zh.md` §7 已声明「云端 E 系列本轮先不做」，
+> **范围口径**：本文描述统一 RBAC 的目标模型。`permission-model.zh.md` §7 声明云端 E 系列暂不纳入，
 > 本文属同一批，**写设计不写代码**；但契约层缺口（§7.6 #4 的 kind 缺失等）建议**先补契约、后补实现**。
->
-> **本轮复核（2026-10-14）**：对初稿做了「逐条读源码」核验，结论见 **§十一**。
 > 一句话：**契约缺口 G1–G6 全部属实**；§1.2 的措辞建议**已被采纳**（`plugin.zh.md` §0.2 已写入，见 §1.2）；
 > 另发现 **7 处需修正/补充**（C1–C7），其中 **C1（网关不能承载「服务端二次校验」）与 C2（清单版本必须与角色变更同源）影响架构选型，建议先看**。
 
@@ -26,11 +23,11 @@
 三条定调（已与产品确认）：
 
 1. **层级维持三层：商户 → 部门 → 个人**；**团队 = 角色组，是可被授权的标签集合，不构成第四层实体**
-   （对齐 `plugin.zh.md` §0.2「角色不构成第四层」）。授权按「部门默认 → 角色并集 → 个人覆盖」求解。
+ （对齐 `plugin.zh.md` §0.2「角色不构成第四层」）。授权按「部门默认 → 角色并集 → 个人覆盖」求解。
 2. **数据级授权做两级**：**动作级**（哪个 action 可用）+ **数据范围标签**（如 `dept-self` / `all` / `region:cn-east`），
-   具体过滤器由**连接器实现侧**解释。云端**不**落地行级规则表达式。
+ 具体过滤器由**连接器实现侧**解释。云端**不**落地行级规则表达式。
 3. **安装即审批 + 首次使用再确认**：来源决定是否必审；审批通过后计入授权清单；首次调用若命中高危动作再走一次使用审批。
-   云端 MCP 聚合**逐工具授权**（每个上游业务系统 action = 一个 MCP 工具 = 一个 `AssetRef`）。
+ 云端 MCP 聚合**逐工具授权**（每个上游业务系统 action = 一个 MCP 工具 = 一个 `AssetRef`）。
 
 ---
 
@@ -40,18 +37,18 @@
 
 | 已定项 | 出处 | 本文如何用 |
 |---|---|---|
-| 层级维度 `租户 → 部门 → 用户` 树形；**角色是扁平标签，不构成第四层** | `plugin.zh.md` §0.2 | ✅ **保留**。团队落地为「角色组」= 一组角色的命名集合 |
-| 五源合流：系统权限 / rbac / entitlement / approval / guardrail → **meet** → 单决策单审批 | `permission-model.zh.md` §7.2 | ✅ **继承**。本文新增的「层级求解」在 rbac 源**内部**完成，不新增第六源 |
-| `rbac` 是授权判定唯一 owner；`canUse(kind, name)` 只读内存、fail-closed | `dasep-rbac/src/service/authorization.ts` | ✅ **扩展其入参**（见 §3.5），不改其「唯一 owner」地位 |
-| 三层前置校验：资产白名单 → 角色权限 → 员工开关 | `plugin.zh.md` §4 第 8 项⑤ | ✅ 本文把「层级求解」嵌进第 2 层 |
-| 四个作用层次：A 工具调用 / B 装配期裁剪 / C 云端服务 | `permission-model.zh.md` §7.3 | ✅ 本文资源分类按这三层归位（§3.6） |
-| 客户端不可信：云端资产必须服务端二次校验 | `permission-model.zh.md` §7.4 | ✅ 云端 MCP 聚合层由此获得正当性（§5） |
+| 层级维度 `租户 → 部门 → 用户` 树形；**角色是扁平标签，不构成第四层** | `plugin.zh.md` §0.2 | **保留**。团队落地为「角色组」= 一组角色的命名集合 |
+| 五源合流：系统权限 / rbac / entitlement / approval / guardrail → **meet** → 单决策单审批 | `permission-model.zh.md` §7.2 | **继承**。本文新增的「层级求解」在 rbac 源**内部**完成，不新增第六源 |
+| `rbac` 是授权判定唯一 owner；`canUse(kind, name)` 只读内存、fail-closed | `dasep-rbac/src/service/authorization.ts` | **扩展其入参**（见 §3.5），不改其「唯一 owner」地位 |
+| 三层前置校验：资产白名单 → 角色权限 → 员工开关 | `plugin.zh.md` §4 第 8 项⑤ | 本文把「层级求解」嵌进第 2 层 |
+| 四个作用层次：A 工具调用 / B 装配期裁剪 / C 云端服务 | `permission-model.zh.md` §7.3 | 本文资源分类按这三层归位（§3.6） |
+| 客户端不可信：云端资产必须服务端二次校验 | `permission-model.zh.md` §7.4 | 云端 MCP 聚合层由此获得正当性（§5） |
 
-### 1.2 「团队 = 角色组」的措辞 —— ✅ **已被采纳（已落地在文档层）**
+### 1.2 「团队 = 角色组」的措辞 —— **已被采纳（已落地在文档层）**
 
 `plugin.zh.md` §0.2 原文只写「层级决定资源归属与隔离范围，只有租户 / 部门 / 用户三层」。
 
-**复核结果：该节现在已写入本文的建议**（2026-10-14 核对）：
+**复核结果：该节现在已写入本文的建议**：
 
 ```
 - **层级**决定资源归属与隔离范围，只有租户 / 部门 / 用户三层。
@@ -93,11 +90,11 @@ flowchart TB
 
 | 主体 | 标识 | 是层级实体？ | 可被授权？ | 说明 |
 |---|---|---|---|---|
-| **商户 / 租户** | `merchantId` | ✅ 根 | ✅（商户级默认） | SaaS 一级隔离；跨商户**永不可见** |
-| **部门** | `departmentId` | ✅ | ✅（部门级默认） | 树形可嵌套（可选）；**继承方向向下** |
-| **用户** | `userId` | ✅ 叶子 | ✅（个人级，最高优先） | 最终判定主体 |
-| **团队 / 角色组** | `teamId` | ❌ **不是** | ✅（作为**主体批量**下发） | = 一组 `roleId`；跨部门可组队；不拥有资源 |
-| 角色 | `roleId` | ❌ | ❌（不直接授资源） | 权限模板；通过团队或直接挂用户生效 |
+| **商户 / 租户** | `merchantId` | 根 | （商户级默认） | SaaS 一级隔离；跨商户**永不可见** |
+| **部门** | `departmentId` | | （部门级默认） | 树形可嵌套（可选）；**继承方向向下** |
+| **用户** | `userId` | 叶子 | （个人级，最高优先） | 最终判定主体 |
+| **团队 / 角色组** | `teamId` | **不是** | （作为**主体批量**下发） | = 一组 `roleId`；跨部门可组队；不拥有资源 |
+| 角色 | `roleId` | | （不直接授资源） | 权限模板；通过团队或直接挂用户生效 |
 
 > **为什么团队不做层级实体**：层级实体要参与「资源归属 + 隔离范围」计算（`plugin.zh.md` §0.2），
 > 而团队的典型形态是**跨部门临时组队**（如「Q3 财报专项组」包含财务 + 法务 + IT 的人）。
@@ -118,19 +115,18 @@ flowchart TB
 **求解规则（建议升为不变量）**：
 
 1. **顺序只解决「谁更具体」，不解决「谁能放宽」**。个人级**可以**覆盖部门级 —— 这符合「个人是最终主体」。
-2. ⚠️ **但个人级不得放宽上层（商户 / 部门）的硬约束**。上层可标记 `mandatory: true`（如「合规黑名单连接器」），
-   该标记下的 `deny` **任何下层都无法解除**。**`mandatory` 是「主体层级属性」，不是「商户层独有」**（见 §2.3 修正 1）。
+2. **但个人级不得放宽上层（商户 / 部门）的硬约束**。上层可标记 `mandatory: true`（如「合规黑名单连接器」），
+ 该标记下的 `deny` **任何下层都无法解除**。**`mandatory` 是「主体层级属性」，不是「商户层独有」**（见 §2.3 修正 1）。
 3. **`deny` 优先于 `allow`**（对齐 `plugin.zh.md` §4 第 8 项③「`allow/deny` 双向，`deny` 优先」）。
-   合并算子：先把所有命中的条目按序收集 → **任一 `deny` ⇒ 结果 `deny`**。
+ 合并算子：先把所有命中的条目按序收集 → **任一 `deny` ⇒ 结果 `deny`**。
 4. **多团队并集 = `allow` 取并、`deny` 取并**，然后交给规则 3。
-   ⚠️ 当同一资源对同一用户存在**多条** `allow` 时，**必须按「交集（最窄）」合并 `actions` 与 `dataScope`**，
-   不能任取一条 —— 否则「部门给全量导出、团队只给单条查询」会被放宽成全量导出（见 §2.3 修正 2）。
+ 当同一资源对同一用户存在**多条** `allow` 时，**必须按「交集（最窄）」合并 `actions` 与 `dataScope`**，
+ 不能任取一条 —— 否则「部门给全量导出、团队只给单条查询」会被放宽成全量导出（见 §2.3 修正 2）。
 5. **求解结果必须带 `trace`**（命中哪几条、各来自哪层），落审计。
-   合规场景要能回答「他为什么能用这个」/「为什么不能用」（`permission-model.zh.md` §7.2 规则 5 的延伸）。
+ 合规场景要能回答「他为什么能用这个」/「为什么不能用」（`permission-model.zh.md` §7.2 规则 5 的延伸）。
 
 ### 2.3 求解伪码（可直译为 `dasep-rbac` 的纯函数）
 
-> **⚠️ 本节已按复核修正**（2026-10-14）。初稿伪码有 **两处会放宽权限** 的漏洞，与「`deny` 优先 + 最严者胜」自相矛盾。
 > 修正点已内联标注「修正 1 / 修正 2」。
 
 ```ts
@@ -209,11 +205,9 @@ function resolve(ctx: SubjectContext, assetId: string, rules: readonly GrantRule
 > **补充口径 A（`mandatory` 的可信度）**：`mandatory` 是**策略语言**，不是**安全边界**。
 > 它约束的是「管理员不能用界面把平台设的合规限制关掉」；真正的边界是**云端二次校验**（§5.2 约束 1）。
 > 但客户端仍应严格实现 —— 否则会出现「界面显示已拦截、实际照发」的**假安全**（比不拦更糟）。
->
 > **补充口径 B（`trace` 与零存储的交互）**：`trace` 会透出「本条来自 dept-grant#42」这类**授权拓扑**。
 > 它在客户端只用于**本地 UI 解释**；**上报云端审计时必须先降级为不透明 id 或哈希**，
 > 否则遥测会回流「谁被拒了、商户有哪些规则」的全貌（与 §3.2 G3「客户端不持有规则集」同源）。
->
 > **`no rule ⇒ deny`（fail-closed）** 与现有 `authorization.types.ts` 口径一致：
 > 「清单未就绪时 `canUse` 恒 `false`」。**别改成默认放行** —— 那是把权限模型变成装饰。
 
@@ -225,25 +219,24 @@ function resolve(ctx: SubjectContext, assetId: string, rules: readonly GrantRule
 
 | # | 资源 | 现状 kind | 归属 | 授权面 | 主战场层次 |
 |---|---|---|---|---|---|
-| R1 | **商户自创提示词** | `prompt` ✅ | 本地资产 | 部门/团队/个人 | **B 装配期裁剪** |
-| R2 | **技能（skill）** | `skill` ✅ | 本地资产 | 同上 + 来源控制 | **B + 安装闸门** |
-| R3 | **预设技能包（agent-pack）** | `agent-pack` ✅ | 本地资产 | 整包授权，内部资产展开 | **B** |
-| R4 | **连接器** | `connector` ✅ | 本地配置 + 云端模板 | 连接器实例级 + action 级 | A + B |
+| R1 | **商户自创提示词** | `prompt` | 本地资产 | 部门/团队/个人 | **B 装配期裁剪** |
+| R2 | **技能（skill）** | `skill` | 本地资产 | 同上 + 来源控制 | **B + 安装闸门** |
+| R3 | **预设技能包（agent-pack）** | `agent-pack` | 本地资产 | 整包授权，内部资产展开 | **B** |
+| R4 | **连接器** | `connector` | 本地配置 + 云端模板 | 连接器实例级 + action 级 | A + B |
 | R5 | **MCP（外部 MCP Server 工具）** | `connector`（建议拆出） | 本地连接配置 | 按桥接后的工具 | A + B |
-| R6 | **三方业务系统（增删改查 + 审批 + 数据级）** | ⚠️ **无 kind** | 云端聚合 | **动作级 + 数据范围标签** | A + **C** |
-| R7 | **外部技能连接器（第三方市场/用户自装）** | ⚠️ **无 kind / 无来源态** | 混合 | 来源分档 + 安装审批 | **安装闸门 + B** |
+| R6 | **三方业务系统（增删改查 + 审批 + 数据级）** | **无 kind** | 云端聚合 | **动作级 + 数据范围标签** | A + **C** |
+| R7 | **外部技能连接器（第三方市场/用户自装）** | **无 kind / 无来源态** | 混合 | 来源分档 + 安装审批 | **安装闸门 + B** |
 
 ### 3.2 契约缺口（必须补，否则一切无从表达）
 
 对照 `dasep-common/src/types/authorization.types.ts` 与 `dtos/authorization.dto.ts` 的实际形态：
 
-> **✅ 复核结论（2026-10-14，逐条读源码）：G1–G6 全部属实。** 复核证据见本节末。
 
 | # | 缺口 | 现状 | 建议 |
 |---|---|---|---|
 | G1 | **`AuthorizedAssetKind` 只有 4 种** | `'skill' \| 'connector' \| 'prompt' \| 'agent-pack'` | 新增可授权动作的 kind；**本文建议统一名 `'operation'`**（见 §3.4 命名裁决）；§六 **收敛为 5 种**（原 4 种 + `'operation'`）—— `module` / `view` **只作目录、不落授权**（§6.2 裁决） |
 | G2 | **`AuthorizationEntry` 无主体维度** | 只有 `assetId/kind/name/grantedAt/expiresAt/actions/includes` | 增 `subject`（层级/团队/个人）、`effect`（allow/deny）、`mandatory`、`dataScope`、`sourceOrigin`（见 §4.3/§4.4） |
-| G3 | **DTO 头部三 id 是「当前用户快照」，不是规则集** | `AuthorizedAssetsDto { merchantId, departmentId, userId, revision, fetchedAt, assets }` | 「按当前用户拉**已求值**的扁平清单」这一设计**要保留**（判定只读内存、无 IO ★）。**但**云端需**额外**下发**规则集**供管理员界面展示与回溯，或在下发时把 `trace` 一并压进条目。⚠️ **`revision` 的语义必须与「角色/团队变更」同源**（见 §3.5 修正 C2） |
+| G3 | **DTO 头部三 id 是「当前用户快照」，不是规则集** | `AuthorizedAssetsDto { merchantId, departmentId, userId, revision, fetchedAt, assets }` | 「按当前用户拉**已求值**的扁平清单」这一设计**要保留**（判定只读内存、无 IO ★）。**但**云端需**额外**下发**规则集**供管理员界面展示与回溯，或在下发时把 `trace` 一并压进条目。 **`revision` 的语义必须与「角色/团队变更」同源**（见 §3.5 修正 C2） |
 | G4 | **无资产来源/安装态** | `AuthorizationEntry` 无 `origin` | 增 `origin: 'official' \| 'market' \| 'local-import' \| 'cloud-aggregated'` + `installState`（§4.4） |
 | G5 | **`connector` 的 action 白名单过粗** | `actions?: readonly string[]` | 表达力够用（动作级），**但缺数据范围**；与 §4.3 的 `dataScope` 合流 |
 | G6 | **无「待审批」条目形态** | `AuthorizationEntry` 全是已生效授权 | 待审条目是**另一张表**（`dasep-installations` / 审批单），**不要塞进授权清单**（否则判定要过滤状态，慢且易错） |
@@ -253,16 +246,16 @@ function resolve(ctx: SubjectContext, assetId: string, rules: readonly GrantRule
 > - **规则集**（留在云端 + 管理员界面）：完整的「主体 × 资源 × effect × 条件」矩阵 → 供授权管理与审计。
 > - 客户端**不持有**规则集（既省内存，也避免把「谁被拒了」的全貌暴露到本机）。
 
-**✅ G1–G6 的复核证据**（读的是当前工作区代码，不是文档转述）：
+** G1–G6 的复核证据**（读的是当前工作区代码，不是文档转述）：
 
 | # | 复核方式 | 结果 |
 |---|---|---|
-| G1 | `authorization.types.ts` 的 `AuthorizedAssetKind` 字面量联合 | ✅ 确为 4 种，无 `tool`/`operation`/`rpc`/`mcp` |
-| G2 | 逐字段比对 `AuthorizationEntry` | ✅ 无 `subject`/`effect`/`mandatory`/`dataScope` |
-| G3 | 逐字段比对 `AuthorizedAssetsDto` | ✅ 头部三 id + `revision`/`fetchedAt` + `assets[]`，**无规则集字段** |
-| G4 | 同上 | ✅ 无 `origin` / `installState` |
-| G5 | 同上 | ✅ `actions?: readonly string[]` 存在，无并列的 `dataScope` |
-| G6 | 同上 | ✅ 只有已生效条目形态 |
+| G1 | `authorization.types.ts` 的 `AuthorizedAssetKind` 字面量联合 | 确为 4 种，无 `tool`/`operation`/`rpc`/`mcp` |
+| G2 | 逐字段比对 `AuthorizationEntry` | 无 `subject`/`effect`/`mandatory`/`dataScope` |
+| G3 | 逐字段比对 `AuthorizedAssetsDto` | 头部三 id + `revision`/`fetchedAt` + `assets[]`，**无规则集字段** |
+| G4 | 同上 | 无 `origin` / `installState` |
+| G5 | 同上 | `actions?: readonly string[]` 存在，无并列的 `dataScope` |
+| G6 | 同上 | 只有已生效条目形态 |
 
 ### 3.3 复核补充：`authorization.types.ts` 的 API 需要「补形」而非「换形」
 
@@ -278,7 +271,7 @@ function resolve(ctx: SubjectContext, assetId: string, rules: readonly GrantRule
 - **`AuthorizationAccess`（保留）**：只表达「已求值清单的读面」；它对 `resolve()` 的输出做**缓存**。
 - **`GrantRule[]` + `resolve()`（新增）**：完整规则与求值；输入是主体上下文，输出是**可直接喂给 `AuthorizationAccess` 的扁平条目**。
 - 即：`resolve` → 得到 `AuthorizationEntry[]` → `createAuthorizationAccess(...)` → `canUse`。**一条流水线，两个阶段**，
-  上层插件只调 `canUse`，**不感知 `resolve` 的存在**（`dasep-rbac` 内部完成）。
+ 上层插件只调 `canUse`，**不感知 `resolve` 的存在**（`dasep-rbac` 内部完成）。
 
 **（2）`ready()` / `refresh()` 的语义要在文档里定死，因为它决定「fail-closed 何时触发」。**
 
@@ -291,7 +284,7 @@ function resolve(ctx: SubjectContext, assetId: string, rules: readonly GrantRule
 | **拉取失败但有快照** | `fetchedAt` 旧、`ready()=true` | 「权限可能不是最新」（软提示，**不阻断**） | 后台退避重试 |
 | **拉取失败且无快照** | `ready()=false` | 「权限未就绪，暂时无法使用受控资产」 | 重试 + 高优提示管理员 |
 
-⚠️ 第三行是**最容易做错**的：如果静默 `deny`，用户会认为「技能坏了 / 买的功能没了」。
+ 第三行是**最容易做错**的：如果静默 `deny`，用户会认为「技能坏了 / 买的功能没了」。
 `permission-model.zh.md` §7.8 #3 已挂此待决（「全 fail-closed vs 按资产类型分级」），**本文倾向全 fail-closed，
 但必须显式提示原因**（即：**决策 fail-closed，文案不要 fail-silent**）。
 
@@ -302,14 +295,14 @@ function resolve(ctx: SubjectContext, assetId: string, rules: readonly GrantRule
 
 | 候选 | 评价 |
 |---|---|
-| `'tool'` | ⚠️ 与内核既有概念**正面冲突**：`exec.name` 层面的「工具」包含 `read`/`write`/`pwsh`/`web_search` 等**系统工具**，它们**不可被业务授权**（归 `skill-guard` 三档管）。用 `'tool'` 会让「业务可授权动作」与「系统工具」在同一词上打架 |
-| `'rpc'` | ⚠️ 只覆盖云端 RCP，覆盖不了「本地连接器的 action」（同样是业务动作，也走同一套授权） |
-| **`'operation'`** ✅ | 语义 = 「**一次可被授权的业务操作**」，同时容纳 `connectorId.action`（本地/云端）与 RCP 端点；与内核「工具」概念无重叠 |
+| `'tool'` | 与内核既有概念**正面冲突**：`exec.name` 层面的「工具」包含 `read`/`write`/`pwsh`/`web_search` 等**系统工具**，它们**不可被业务授权**（归 `skill-guard` 三档管）。用 `'tool'` 会让「业务可授权动作」与「系统工具」在同一词上打架 |
+| `'rpc'` | 只覆盖云端 RCP，覆盖不了「本地连接器的 action」（同样是业务动作，也走同一套授权） |
+| **`'operation'`** | 语义 = 「**一次可被授权的业务操作**」，同时容纳 `connectorId.action`（本地/云端）与 RCP 端点；与内核「工具」概念无重叠 |
 
 **配套口径**（与 §5.4 一致）：
 - `connector` = **容器**（连接器实例本身，含配置与凭据）；`operation` = **容器内的可授权动作**。
 - 命名空间 `connectorId.action` 与 `dasep-connector-mcp` 已定的前缀规则**完全一致** ⇒ 桥接层**无需改动**。
-- ⚠️ **名一旦定就难改**（会进 DTO / 云端 / 客户端 / 审计日志），所以**先拍板再写代码**（本文 §十一 C6）。
+- **名一旦定就难改**（会进 DTO / 云端 / 客户端 / 审计日志），所以**先拍板再写代码**（本文 §十一 C6）。
 
 ### 3.5 ⭐ 清单版本与失效（原稿缺失，复核补充 —— 修正 C2）
 
@@ -324,25 +317,25 @@ G3 里的 `revision` 初稿只当它是「拉取批次号」。但**权限体系
 **建议（三条，按成本从低到高）**：
 
 1. **`revision` 语义定死为「授权集合的内容版本」**，且必须**与角色/团队成员变更同源**（同一事务里自增）。
-   ⚠️ 若 `revision` 只反映「资产目录」变更、**不反映「张三被移出团队」**，热更新就会静默失效 ——
-   这是复核发现的具体隐患（C2）。
+ 若 `revision` 只反映「资产目录」变更、**不反映「张三被移出团队」**，热更新就会静默失效 ——
+ 这是复核发现的具体隐患（C2）。
 2. **会话级授权快照 + 版本戳**：会话记录「装配时的 `revision`」；`revision` 变化时**不静默失效**，而是
-   ① 在下一次 **A 层判定**（`pre-execute`）时**按新清单重新求值**（A 层本就零 IO 读内存 ⇒ 天然最新）；
-   ② 若新清单**收窄**了已注入内容，**在下一次用户输入前重装配一次**（或至少发一条「权限已变更，本次会话的 X 已失效」提示）。
+ ① 在下一次 **A 层判定**（`pre-execute`）时**按新清单重新求值**（A 层本就零 IO 读内存 ⇒ 天然最新）；
+ ② 若新清单**收窄**了已注入内容，**在下一次用户输入前重装配一次**（或至少发一条「权限已变更，本次会话的 X 已失效」提示）。
 3. **撤销的语义分级**（建议写进契约）：
-   - `allow → deny`：**立即在 A 层生效**（下一次调用即 `deny`）；已注入内容**不追溯**，但要在 UI 标「已失效」。
-   - `deny → allow`：**下一次装配**才可见（不主动往会话里塞东西 —— 否则等于云端往活跃会话推内容，越权风险）。
+ - `allow → deny`：**立即在 A 层生效**（下一次调用即 `deny`）；已注入内容**不追溯**，但要在 UI 标「已失效」。
+ - `deny → allow`：**下一次装配**才可见（不主动往会话里塞东西 —— 否则等于云端往活跃会话推内容，越权风险）。
 4. **离线/失败语义沿用现契约**：`refreshAuthorizations` 拉取失败时**用最后快照**；**再失败**才退回「空清单 = 全 deny」。
-   ⚠️ **不要退回「空清单 = 全 deny 但静默」** —— 会让用户以为技能坏了。应**显式提示「权限未就绪」**（对齐 `permission-model.zh.md` §7.8 #3）。
+ **不要退回「空清单 = 全 deny 但静默」** —— 会让用户以为技能坏了。应**显式提示「权限未就绪」**（对齐 `permission-model.zh.md` §7.8 #3）。
 
 ### 3.6 资源分类的落地位置（按三层归位）
 
 | 资源 | B 装配期裁剪（主） | A 运行期拦截（兜） | C 云端二次校验 |
 |---|---|---|---|
-| 提示词 / 技能 / 技能包 | ✅ `filterVisible` 裁掉注入 | ✅ 兜"裁漏了" | — |
-| 连接器 / MCP | ✅ 裁 schema（未授权连接器的工具不出现在清单里） | ✅ `pre-execute` 判定 | ✅（云端聚合时） |
-| 三方业务系统 action | ✅ 裁工具清单 | ✅ `pre-execute` + 数据范围注入 | ✅✅ **必须**（客户端开源） |
-| 外部技能连接器 | ✅ 裁 + 安装闸门 | ✅ | ✅（市场下发时） |
+| 提示词 / 技能 / 技能包 | `filterVisible` 裁掉注入 | 兜"裁漏了" | — |
+| 连接器 / MCP | 裁 schema（未授权连接器的工具不出现在清单里） | `pre-execute` 判定 | （云端聚合时） |
+| 三方业务系统 action | 裁工具清单 | `pre-execute` + 数据范围注入 | **必须**（客户端开源） |
+| 外部技能连接器 | 裁 + 安装闸门 | | （市场下发时） |
 
 ---
 
@@ -353,16 +346,16 @@ G3 里的 `revision` 初稿只当它是「拉取批次号」。但**权限体系
 - **归属**：创建者所在部门；可**逐级下发**（部门 → 子部门）。
 - **授权主体**：部门 / 团队 / 个人。**不授权给商户级**（除非做成"公司规范"，见下）。
 - **公司级提示词**：`plugin.zh.md` §7.6 #7 提到「公司部门提示词」路径已定（`prompt-library` 是 `AssetRef`）。
-  建议加一个 `scope: 'company' | 'department' | 'personal'` 字段：`company` 的提示词默认全商户可见（但仍可被 `deny`）。
+ 建议加一个 `scope: 'company' | 'department' | 'personal'` 字段：`company` 的提示词默认全商户可见（但仍可被 `deny`）。
 - **B 层裁剪是唯一正确位置**：未授权用户的系统提示里**不该出现**这段文本（省 token + 堵提示注入面）。
 
 ### 4.2 技能 / 预设技能包
 
 - **技能包 = 授权单元**：`agent-pack` 的 `includes` 已支持"视同授权内部资产"（`createAuthorizationAccess` 的 `includedBy`）。
-  **保留此语义**，但补一条：**包内某个高危技能可被单独 `deny`**（`deny` 优先，见 §2.2 规则 3）。
+ **保留此语义**，但补一条：**包内某个高危技能可被单独 `deny`**（`deny` 优先，见 §2.2 规则 3）。
 - **`allow_tools` 声明**：`plugin.zh.md` §14 给 `skill-guard` 的职责是「skill 声明 `allow_tools` → 工具过滤器 + 写类强制审核」。
-  这与本文的**动作级授权**是同向的：技能声明的 `allow_tools` 是**该技能的上限**，
-  用户授权是**在这个上限内再裁**（两者取交集，不互相放宽）。
+ 这与本文的**动作级授权**是同向的：技能声明的 `allow_tools` 是**该技能的上限**，
+ 用户授权是**在这个上限内再裁**（两者取交集，不互相放宽）。
 
 ### 4.3 ⭐ 三方业务系统：两级授权（动作级 + 数据范围标签）
 
@@ -381,20 +374,20 @@ type DataScope =
 
 | 动作（示例） | 默认数据范围 | 需审批？ | 备注 |
 |---|---|---|---|
-| `querySalesOrder` | `dept` | ❌ | 查询类默认放行 |
-| `createPurchaseApply` | `self` | ✅ | **写类强制审核**（对齐 `skill-guard` 的既有职责） |
-| `updateCustomer` | `dept` | ✅ | 写类 |
-| `deleteOrder` | `self` | ✅✅ | 高危：需**双人**（策略可配） |
-| `exportFinancials` | `named` | ✅ | **导出=数据出境**，最敏感 |
+| `querySalesOrder` | `dept` | | 查询类默认放行 |
+| `createPurchaseApply` | `self` | | **写类强制审核**（对齐 `skill-guard` 的既有职责） |
+| `updateCustomer` | `dept` | | 写类 |
+| `deleteOrder` | `self` | | 高危：需**双人**（策略可配） |
+| `exportFinancials` | `named` | | **导出=数据出境**，最敏感 |
 
 **关键设计**：
 
 1. **`dataScope` 由云端下发、连接器实现侧解释**。DASEP 只传标签，**不拼 SQL**。
-   —— 避免"客户端拼过滤条件可被改"的越权风险（`permission-model.zh.md` §7.4 客户端不可信）。
+ —— 避免"客户端拼过滤条件可被改"的越权风险（`permission-model.zh.md` §7.4 客户端不可信）。
 2. **云端必须二次校验**：客户端传的 `dataScope` 只是**意图**，云端按会话身份**重新求值**。
-   客户端声明 `all` 而云端只给 `dept` ⇒ 云端按 `dept` 过滤（**不报错、静默收窄**，避免暴露授权规则）。
+ 客户端声明 `all` 而云端只给 `dept` ⇒ 云端按 `dept` 过滤（**不报错、静默收窄**，避免暴露授权规则）。
 3. **动作级联**：`delete*` 隐含需要 `update*` 与 `query*` 的授权（避免"能删不能看"的怪状态）；
-   这条**建议放进云端规则**，不要在客户端做（客户端会被人改）。
+ 这条**建议放进云端规则**，不要在客户端做（客户端会被人改）。
 4. **写类默认需审批**已在 `skill-guard` 有实现母本；本文只需把"审批策略"接到 §5 的 HITL 四层粒度。
 
 ### 4.4 ⭐ 外部技能连接器：来源分档（安装闸门的基础）
@@ -425,16 +418,16 @@ const INSTALL_APPROVAL_BY_ORIGIN: Record<AssetOrigin, 'auto' | 'required'> = {
 
 | 层 | 拦截动作 | 是否足够 |
 |---|---|---|
-| **安装期** | 未审/被拒 ⇒ **不落盘 / 不回滚到可执行位置** | ❌ 不够（本地导入的技能文件已在磁盘上） |
-| **注册期**（扫描→注册） | 未授权 ⇒ **不注册进技能注册表**（`dasep-skill-registry`） | ✅ 必要 |
-| **装配期**（B 层） | 未授权 ⇒ `filterVisible` 裁掉，模型**看不见** | ✅ **主战场** |
-| **调用期**（A 层） | 未授权 ⇒ `pre-execute` 硬 `deny` | ✅ **兜底（必须留）** |
-| **网络期**（guardrail） | 未授权技能出网 ⇒ 白名单拒绝 | ✅ 纵深 |
+| **安装期** | 未审/被拒 ⇒ **不落盘 / 不回滚到可执行位置** | 不够（本地导入的技能文件已在磁盘上） |
+| **注册期**（扫描→注册） | 未授权 ⇒ **不注册进技能注册表**（`dasep-skill-registry`） | 必要 |
+| **装配期**（B 层） | 未授权 ⇒ `filterVisible` 裁掉，模型**看不见** | **主战场** |
+| **调用期**（A 层） | 未授权 ⇒ `pre-execute` 硬 `deny` | **兜底（必须留）** |
+| **网络期**（guardrail） | 未授权技能出网 ⇒ 白名单拒绝 | 纵深 |
 
 > **四层都要做**，但**优先级**：装配期（B）> 调用期（A）> 注册期 > 安装期。
 > 理由：B 层裁掉后模型根本不知道有这技能，既安全又省 token；A 层是防"B 层漏了"的必然兜底。
 
-**⚠️ 安装态的归属（已核实）**：现有的 `dasep-installation` **不是**资产管理插件 —— 它的职责是
+** 安装态的归属（已核实）**：现有的 `dasep-installation` **不是**资产管理插件 —— 它的职责是
 「实例身份与 Profile」（`instanceId`、租户绑定、心跳、本机角色），**不管资产的安装**。
 因此 §4.4 的「资产安装生命周期」需要**新归属**，建议二选一：
 
@@ -449,15 +442,15 @@ const INSTALL_APPROVAL_BY_ORIGIN: Record<AssetOrigin, 'auto' | 'required'> = {
 **首次使用再确认（已确认口径）**：
 - 触发条件：已授权但**首次调用**，且该技能**声明了高危能力**（写文件 / 出网 / 调连接器 / 读凭据）。
 - 与「安装审批」的区别：安装审批审的是**资产可信度**（谁做的、要什么能力）；
-  首次使用确认的是**这一次的上下文**（在这个会话、对这个数据、现在做）。
+ 首次使用确认的是**这一次的上下文**（在这个会话、对这个数据、现在做）。
 - **两者都走同一条 approval 通道**（`dasep-approval`），**别开第二套**（`permission-model.zh.md` §7.2 铁律）。
 
 ### 4.5 连接器 / MCP
 
 - **连接器实例级**（`plugin.zh.md` §1.8 的 L1）与**动作级**（L2）都要支持；
-  `AuthorizationEntry.actions` 已能表达动作白名单，**实例级**用 `assetId` 区分。
+ `AuthorizationEntry.actions` 已能表达动作白名单，**实例级**用 `assetId` 区分。
 - **MCP 工具命名**：`connectorId.action`（`dasep-connector-mcp` README 已定）→ **与 `AssetRef` 天然对齐**，
-  逐工具授权即逐 `assetId` 授权。**不要为 MCP 另造一套授权模型**。
+ 逐工具授权即逐 `assetId` 授权。**不要为 MCP 另造一套授权模型**。
 - **MCP 的 `Permission mapping`**：README 已写「MCP 工具 → `AssetRef`，纳入 rbac + Skill `allow_tools`」——**正是本文所需**。
 
 ---
@@ -498,39 +491,39 @@ flowchart TB
 ### 5.2 ⭐ 四条硬约束（第 4 条为复核新增，**影响架构选型**）
 
 1. **客户端判定只是 fail-fast，云端才是边界**。
-   `plugin.zh.md` §1.1 定死桌面版「完全开源，客户可自行编译、修改、二次分发」⇒ 客户端闸门**可被绕过**。
-   云端聚合层**必须**按会话身份重新求值（`permission-model.zh.md` §7.4）。
+ `plugin.zh.md` §1.1 定死桌面版「完全开源，客户可自行编译、修改、二次分发」⇒ 客户端闸门**可被绕过**。
+ 云端聚合层**必须**按会话身份重新求值（`permission-model.zh.md` §7.4）。
 2. **零存储承诺不能破**。`plugin.zh.md` §1.2「SaaS 绝对不做」包括
-   ❌ 不中转业务系统请求、❌ 不存原始文档、❌ 不存业务会话内容与工具调用返回报文。
-   ⇒ MCP 聚合网关**是"协议转换 + 授权判定"，不是"数据中转存储"**：
-   - ✅ 允许：协议转换（业务 REST → MCP）、**流式透传**、授权判定、审计元数据（谁、何时、哪个工具、成功与否）
-   - ❌ 禁止：落盘业务返回报文、缓存业务数据、记录工具返回内容
-   - ⚠️ **这条会与"审计"诉求冲突**：审计要记"调了什么"，但零存储禁止记"返回了什么"。
-     口径建议沿用 `dasep-audit` 的既有克制：**记元数据 + 参数名，不记参数值与返回体**（须开关 + 脱敏）。
+ 不中转业务系统请求、 不存原始文档、 不存业务会话内容与工具调用返回报文。
+ ⇒ MCP 聚合网关**是"协议转换 + 授权判定"，不是"数据中转存储"**：
+ - 允许：协议转换（业务 REST → MCP）、**流式透传**、授权判定、审计元数据（谁、何时、哪个工具、成功与否）
+ - 禁止：落盘业务返回报文、缓存业务数据、记录工具返回内容
+ - **这条会与"审计"诉求冲突**：审计要记"调了什么"，但零存储禁止记"返回了什么"。
+ 口径建议沿用 `dasep-audit` 的既有克制：**记元数据 + 参数名，不记参数值与返回体**（须开关 + 脱敏）。
 3. **凭据归属**：上游业务系统的凭据**留在云端**（网关持有），客户端**不接触**。
-   若某客户要求 BYO 凭据，则走 `dasep-vault` 本机托管 + 网关不做凭据落库（`plugin.zh.md` L-6）。
-4. ⚠️ **（复核新增 C1）网关「只能拦『调哪个工具』，拦不住『工具内部的数据范围』」。**
-   这是初稿 §5.1 图上那条 `Agg -.-> 服务端二次校验` 虚线**表达不出来的结构性事实**，必须先认清再选型：
+ 若某客户要求 BYO 凭据，则走 `dasep-vault` 本机托管 + 网关不做凭据落库（`plugin.zh.md` L-6）。
+4. **（复核新增 C1）网关「只能拦『调哪个工具』，拦不住『工具内部的数据范围』」。**
+ 这是初稿 §5.1 图上那条 `Agg -.-> 服务端二次校验` 虚线**表达不出来的结构性事实**，必须先认清再选型：
 
-   - MCP 网关看得到的：**会话身份 + 请求调用的工具名 + 客户端传的参数**（`region:'east'` 等）。
-   - MCP 网关**看不到**的：**上游业务系统内部真正的数据边界**（ERP 里这张单属于哪个组织、这个客户归谁）。
-     网关**没有**上游的业务数据模型，也**不应有**（有就破 L-5 零存储）。
-   - ⇒ 网关的二次校验**只能做到两件事**：
-     ① **工具级**：这个身份**能不能调这个工具**（真实、可信、可阻断）；
-     ② **参数级**：参数是否**显式越权**（如客户端声明 `all` 但规则只给 `dept` ⇒ 改写/收窄/拒绝）。
-   - ⇒ **行级数据过滤的真正落点在「上游连接器实现侧」**：网关把 `dataScope` 标签 + 会话身份**透传**给上游对接层
-     （`dasep-connector-*` 的上游适配 / 或上游系统自己的账号体系），由它把标签翻成上游的查询条件。
-   - **因此 §4.3 的「两级授权」其实是三段执行**：
-     `① 客户端 A 层（意图校验，可绕过）→ ② 网关（工具级 + 参数级，可信）→ ③ 上游连接器（行级，可信但依赖上游支持）`。
-   - ⚠️ **对架构的推论**：若某上游系统**不支持**按组织/标签过滤（只能给它账号看全部），
-     那么**只能靠「给该用户配一个权限受限的上游账号」**来实现数据隔离（或干脆不接入）。
-     ⇒ **接入评估时必须加一问：这个业务系统支不支持细粒度数据过滤？** 不支持的，`dataScope` 就是纸面的。
-     **这条建议写进 `dasep-connector-*` 的接入检查清单**，并在管理员授权台上**标注**（避免管理员以为配了标签就隔离了）。
-   - 📌 **落地现状核对（2026-10-14）**：`dasep-saas/api/dasep-mcp-server/` 目前只有 NestJS 骨架
-     （`app.controller/module/service` + 健康检查，`src/index.ts` 为空，README 为空）；`dasep-connector-hub`
-     已有 **WS 长连接网关 + 通用定时器**（"三方业务系统上下行通道"），`dasep-console-api` 也是骨架。
-     ⇒ C3（MCP 聚合 + 逐工具授权）**是全新工程**，不是"补几个接口"；且**可以复用 connector-hub 的 WS 通道**做下行，
-     不要重造。另：部署侧 `deploy/docker-compose.prod.yml` 与 `deploy/k8s/README.md` **均为 0 字节** ⇒ 运维基线也还没有。
+ - MCP 网关看得到的：**会话身份 + 请求调用的工具名 + 客户端传的参数**（`region:'east'` 等）。
+ - MCP 网关**看不到**的：**上游业务系统内部真正的数据边界**（ERP 里这张单属于哪个组织、这个客户归谁）。
+ 网关**没有**上游的业务数据模型，也**不应有**（有就破 L-5 零存储）。
+ - ⇒ 网关的二次校验**只能做到两件事**：
+ ① **工具级**：这个身份**能不能调这个工具**（真实、可信、可阻断）；
+ ② **参数级**：参数是否**显式越权**（如客户端声明 `all` 但规则只给 `dept` ⇒ 改写/收窄/拒绝）。
+ - ⇒ **行级数据过滤的真正落点在「上游连接器实现侧」**：网关把 `dataScope` 标签 + 会话身份**透传**给上游对接层
+ （`dasep-connector-*` 的上游适配 / 或上游系统自己的账号体系），由它把标签翻成上游的查询条件。
+ - **因此 §4.3 的「两级授权」其实是三段执行**：
+ `① 客户端 A 层（意图校验，可绕过）→ ② 网关（工具级 + 参数级，可信）→ ③ 上游连接器（行级，可信但依赖上游支持）`。
+ - **对架构的推论**：若某上游系统**不支持**按组织/标签过滤（只能给它账号看全部），
+ 那么**只能靠「给该用户配一个权限受限的上游账号」**来实现数据隔离（或干脆不接入）。
+ ⇒ **接入评估时必须加一问：这个业务系统支不支持细粒度数据过滤？** 不支持的，`dataScope` 就是纸面的。
+ **这条建议写进 `dasep-connector-*` 的接入检查清单**，并在管理员授权台上**标注**（避免管理员以为配了标签就隔离了）。
+ - 📌 **落地现状核对**：`dasep-saas/api/dasep-mcp-server/` 目前只有 NestJS 骨架
+ （`app.controller/module/service` + 健康检查，`src/index.ts` 为空，README 为空）；`dasep-connector-hub`
+ 已有 **WS 长连接网关 + 通用定时器**（"三方业务系统上下行通道"），`dasep-console-api` 也是骨架。
+ ⇒ C3（MCP 聚合 + 逐工具授权）**是全新工程**，不是"补几个接口"；且**可以复用 connector-hub 的 WS 通道**做下行，
+ 不要重造。另：部署侧 `deploy/docker-compose.prod.yml` 与 `deploy/k8s/README.md` **均为 0 字节** ⇒ 运维基线也还没有。
 
 ### 5.3 管理员授权台的最小能力面
 
@@ -566,10 +559,10 @@ flowchart TB
 
 1. **一个主体一份快照**。快照按 `(merchantId, departmentId, userId)` **求值后**下发，判定侧**零 IO**（沿用 §3.3 的两阶段流水线）。客户端**不持有授权规则集**（§3.2 G3 不变）。
 2. **⭐ 但审批策略是个例外：必须下发。**
-   - **授权**下发的是**结果**（「这个人命中了哪些条目」）—— 客户端只需要 `canUse` 判「能不能用」；
-   - **审批**下发的是**规则**（「什么操作要人批」）—— 因为**闸门在本地**（A 层 `pre-execute`），**不下发就没法判「这次要不要批」**。
-   - 两者形态不同是**刻意的**，不矛盾：授权规则集泄露的是「谁被拒了 / 商户的全部规则」（§2.3 口径 B 禁止）；审批规则泄露的只是「什么要审批」——**这件事员工本来就该知道**。
-   - ⚠️ 真正不能下发的是 `trace`（哪条 grant 命中）与「别人被拒了什么」，与审批规则无关。
+ - **授权**下发的是**结果**（「这个人命中了哪些条目」）—— 客户端只需要 `canUse` 判「能不能用」；
+ - **审批**下发的是**规则**（「什么操作要人批」）—— 因为**闸门在本地**（A 层 `pre-execute`），**不下发就没法判「这次要不要批」**。
+ - 两者形态不同是**刻意的**，不矛盾：授权规则集泄露的是「谁被拒了 / 商户的全部规则」（§2.3 口径 B 禁止）；审批规则泄露的只是「什么要审批」——**这件事员工本来就该知道**。
+ - 真正不能下发的是 `trace`（哪条 grant 命中）与「别人被拒了什么」，与审批规则无关。
 3. **wire 即领域**。DTO 与 `dasep-common/src/types/*` 同构（现有 `AuthorizedAssetsDto` / `AuthorizedAssetDto` 就是这个范式）——**不发明第二套字段名**，也不为 MCP 单开一套模型（§4.5 已定：逐工具授权 = 逐 `assetId` 授权）。
 
 **逻辑上一份、物理上平包**：
@@ -625,7 +618,7 @@ interface RevisionStamp {
 }
 ```
 
-⚠️ **`departmentPath` 为什么可选却又建议必须下发**：没有它，客户端**只能**对「精确等于本部门 id」的规则求值，
+ **`departmentPath` 为什么可选却又建议必须下发**：没有它，客户端**只能**对「精确等于本部门 id」的规则求值，
 部门树的**向下继承**就退化成「云端单方面算好的事」；而 §3.5 要求「下一次 A 层判定**按新清单重新求值**」——
 那时拿不到祖先链就只能 fail-closed。**建议下发**（它不含敏感信息，就是本部门祖先的 id 列表）。
 
@@ -635,28 +628,24 @@ interface RevisionStamp {
 
 在既有 4 种 kind 上**只加第 5 种** `'operation'`（§3.4 命名裁决），字段**补形不换形**：
 
-> ★★ **裁决（2026-10-15 用户拍板）：`module` 与 `view` 不落授权。**
+> ★★ **裁决：`module` 与 `view` 不落授权。**
 > **可授权 kind 就 5 种**：`prompt` / `skill` / `agent-pack` / `connector` / `operation`。
 > `module`（§6.3.2）与 `view`（§6.3.4）**降为纯目录** —— 它们回答「这是什么、归在哪」，**不产生 `AuthorizationEntry`**。
->
 > | 层 | 是授权对象吗 | 作用 |
 > |---|---|---|
-> | `connector` | ✅ **是**（容器级：整个系统可用 / 不可用） | 「这个员工完全用不了飞书」 |
-> | `module` | ❌ **否**（分类） | 树的分组、批量勾选的 UI 分组、审核卡标题的一段 |
-> | `view` | ❌ **否**（分组） | 同上（一张表单 = 其 `bindings` 下那批 `operation` 的集合） |
-> | `operation` | ✅ **是**（最小粒度 = 一个 MCP 工具） | **主战场** —— 逐工具授权 |
->
+> | `connector` | **是**（容器级：整个系统可用 / 不可用） | 「这个员工完全用不了飞书」 |
+> | `module` | **否**（分类） | 树的分组、批量勾选的 UI 分组、审核卡标题的一段 |
+> | `view` | **否**（分组） | 同上（一张表单 = 其 `bindings` 下那批 `operation` 的集合） |
+> | `operation` | **是**（最小粒度 = 一个 MCP 工具） | **主战场** —— 逐工具授权 |
 > **为什么不给 `module` / `view` 授权对象身份**（三条，都指向「单一真源」）：
 > 1. **会造出第二条表达同一件事的路**：`yonyou-erp-prod.gl` 授权 ≡ 该模块下所有 `operation` 逐个授权。
->    两条路并存 ⇒ 必须再定一套「谁优先」的规则（上一版为此绕了 `agent-pack.includes` 的语义，那是补丁），
->    而**这套规则没有任何业务场景在要它**。
+> 两条路并存 ⇒ 必须再定一套「谁优先」的规则（上一版为此绕了 `agent-pack.includes` 的语义，那是补丁），
+> 而**这套规则没有任何业务场景在要它**。
 > 2. **「批量勾选」不需要靠授权对象实现**：UI 上勾「总账」= 前端把该模块下的 `operation` 全勾上，
->    落库仍是逐条 `operation` —— **「批量」是 UI 交互，不是数据模型**。
+> 落库仍是逐条 `operation` —— **「批量」是 UI 交互，不是数据模型**。
 > 3. **「只准用总账」照样表达得出来**：`gl.*` 那几条 `operation` 置 `allow`、其余置 `deny`（`deny` 已有优先级）。
->
-> ⚠️ **`module` / `view` 仍要下发**（§6.3 目录）—— 没有它们，树建不起来、审核卡标题拼不出来。
-> **「目录与授权分表」本来就是本章原则**（§6.3.3 末尾 ⚠️），这里只是**不把它们塞进 `assets`**。
->
+> **`module` / `view` 仍要下发**（§6.3 目录）—— 没有它们，树建不起来、审核卡标题拼不出来。
+> **「目录与授权分表」本来就是本章原则**（§6.3.3 末尾 ），这里只是**不把它们塞进 `assets`**。
 > **§3.1 的资源总表不动**：资源形态仍是七类（提示词 / 技能 / 预设技能包 / 连接器 / 三方业务系统 action + 补齐两类）。
 
 ```ts
@@ -720,17 +709,14 @@ type DataScope =
 
 > ★ **`operation` 的 `assetId` 就是 MCP 工具名**（§4.5 的 `connectorId.action`）⇒ 桥接层**零改动**、
 > `pre-execute` 拿到工具名即可寻址、审计日志与授权台对得上。
-> ⚠️ **别和「连接器 `assetId`」搞混**：`yonyou-erp-prod` 是**容器**（授权 = 整个连接器可用）；
+> **别和「连接器 `assetId`」搞混**：`yonyou-erp-prod` 是**容器**（授权 = 整个连接器可用）；
 > `yonyou-erp-prod.order.export` 是**容器内一个动作**（授权 = 只准导出）。**逐工具授权 = 逐 `assetId` 授权。**
->
 > ★ **授权粒度是两级**：`connector`（整个系统可用 / 不可用）→ `operation`（只准某个动作）。
 > **判定时回落到最具体的一条**（动作 → 连接器；`deny` 优先、`mandatory` 不可解）。
-> ⚠️ 这是**资产维度内的粒度回落**，与 §2.2 的**主体四层求解**是两回事，别混。
->
+> 这是**资产维度内的粒度回落**，与 §2.2 的**主体四层求解**是两回事，别混。
 > **那「只准用总账」「只准看这张表单」怎么办？** —— 两条都通，**且都不动客户端模型**：
 > - **逐条表达**：`gl.*` 那批 `operation` 置 `allow`、其余 `deny`；
 > - **云端求值期展开**：管理员在云端按模块 / 表单勾选（人机交互友好），云端在下发前**展开成逐 `operation` 的条目**。
->
 > ⇒ **下发到客户端的永远是扁平 `operation` 清单**，客户端**不做任何「模块 → 动作」推导**。
 > 「按模块授权」是**云端的产品能力**，不是客户端的数据模型 —— 这样两边的复杂度各归各位。
 
@@ -754,7 +740,7 @@ type DataScope =
 | **表单**（全域数映的叶子） | **表单目录 `ViewDescriptor`**（6.3.4）—— ★ **不是新事实**，是既有 `ResourceSpec` 的目录投影 | 表单契约早就在（`dasep-common/src/schema`）；但**「这张表单属于哪个系统/模块」它自己没有** ⇒ 必须补（6.3.4 的「缺什么」） |
 | 想放 **MCP 侧** | 看是问什么：**「表单 ← MCP 工具」可以**（`OperationTarget{kind:'tool'}` 已绑好）；**「系统 / 模块」不行** | MCP 协议 tool 只有 `name` / `description` / `inputSchema`（6.3.5） |
 
-> **⚠️ 别和 `business.type` 搞混**：`business.type` 是**业务实体**（`order` / `customer` / `invoice`），
+> ** 别和 `business.type` 搞混**：`business.type` 是**业务实体**（`order` / `customer` / `invoice`），
 > `module` 是**系统功能模块**（总账 / 应收 / 应付）—— 两者**正交**，都要。
 > 例：「总账模块（`gl`）里操作的是『凭证』实体（`business.type: 'voucher'`）」。
 
@@ -855,13 +841,13 @@ interface OperationDescriptor {
 }
 ```
 
-> **⚠️ 为什么目录与授权必须分表**（与 §3.2 G6 同源）：
+> ** 为什么目录与授权必须分表**（与 §3.2 G6 同源）：
 > - **目录 = 资产维度**：「这个世界上有哪些操作」—— 与**谁**无关，可整包缓存、可由本地 MCP 桥接现算（`tools/list`）。
 > - **授权 = 主体 × 资产维度**：「**这个人**能用哪些」—— 云端求值后下发。
 > - 混成一张表 ⇒ 要么判定时被迫带上「目录是否就绪」的状态过滤（慢且易错），要么目录得按用户重复下发 N 份。
 > - **四级之间不做物理 join**：`connectorId` / `moduleId` / `viewId` 是**引用**，**展示时才拼** ——
->   审核卡上「用友 U8 · 用友 ERP（生产） · 销售管理 · 导出订单」= 三处 join 的结果
->   ⇒ **别在下发报文里拼成一个 string 字段**（否则筛选 / i18n / 按系统或按模块批量授权全做不了）。
+> 审核卡上「用友 U8 · 用友 ERP（生产） · 销售管理 · 导出订单」= 三处 join 的结果
+> ⇒ **别在下发报文里拼成一个 string 字段**（否则筛选 / i18n / 按系统或按模块批量授权全做不了）。
 
 #### 6.3.4 表单目录（`ViewDescriptor`）——「哪个表单」
 
@@ -906,14 +892,14 @@ export type OperationTarget =
 ```
 
 ⇒ `bindings` 就是 `ResourceSpec.ops[k].target` 的归一投影。
-⚠️ `target: 'http'` 的那些**不是可授权对象**（没有 `toolId`）—— 按「随表单」处理，不单独进授权清单。
+ `target: 'http'` 的那些**不是可授权对象**（没有 `toolId`）—— 按「随表单」处理，不单独进授权清单。
 
 **★ 缺什么（必须补，否则三级树建不起来）**：
 
 | 缺口 | 为什么 | 补在哪 |
 |---|---|---|
 | **表单 → 连接器 / 模块 的归属** | `ResourceSpec` 只有 `source.ref`（OpenAPI 的 server+path / MCP 的 server·tool），**没有 `connectorId`** | 连接器侧登记（`connector_instance` 扩展 **or** 随云端下发）—— **契约上必须携带，落库位置待定** |
-| **上游工具名 → DASEP 规范名** | `OperationTarget.name` 是**上游**工具名；`assetId` 要的是 `connectorId.action` | 桥接层归一（`dasep-connector-mcp` 的「工具名空间隔离」段）—— ⚠️ **开工时实测，别猜** |
+| **上游工具名 → DASEP 规范名** | `OperationTarget.name` 是**上游**工具名；`assetId` 要的是 `connectorId.action` | 桥接层归一（`dasep-connector-mcp` 的「工具名空间隔离」段）—— **开工时实测，别猜** |
 
 > ★ **可授权性**：只有 `bindings[].toolId` 对应 `AuthorizationEntry{kind:'operation'}` 的 `assetId`。
 > ★ **表单不落授权**（§6.2 裁决，与「模块级」同一条）：`ViewDescriptor` 是**目录 + 分组**，
@@ -925,24 +911,24 @@ export type OperationTarget =
 
 - **MCP 协议的 tool 只有 `name` / `description` / `inputSchema`** —— 没有任何「系统」「模块」位置。
 - `dasep-mcp/`（Go）是**管道**：「一个 action 一个 MCP tool」，产出的是 `ConnectorAction`
-  （`connector-core/src/tool-bridge.ts` L77：只有 `name` / `description` / `parameters` / `effect` / `businessIdFields` / `timing`）
-  —— **没有系统与模块**。
-- ⚠️ **但不是「MCP 什么都带不出来」**：`OperationTarget{kind:'tool', name}` 已经把
-  「**表单的每个能力 → 一个 MCP 工具**」绑好了（6.3.4）—— **表单 ← MCP 的关系是现成的**。
+ （`connector-core/src/tool-bridge.ts` L77：只有 `name` / `description` / `parameters` / `effect` / `businessIdFields` / `timing`）
+ —— **没有系统与模块**。
+- **但不是「MCP 什么都带不出来」**：`OperationTarget{kind:'tool', name}` 已经把
+ 「**表单的每个能力 → 一个 MCP 工具**」绑好了（6.3.4）—— **表单 ← MCP 的关系是现成的**。
 - ⇒ 精确结论：**MCP 侧贡献「有哪些动作」＋「表单靠哪些动作支撑」；不贡献「动作属于哪个系统、哪个模块」。**
-  后两者必须来自我们自己的元数据：`connector_instance` + `adapter_profile`（本地）/ 云端下发（授权面）。
+ 后两者必须来自我们自己的元数据：`connector_instance` + `adapter_profile`（本地）/ 云端下发（授权面）。
 - 本节开头说目录「可由本地 MCP 桥接现算（`tools/list`）」，但 **`tools/list` 带不出系统 / 模块** ⇒ 这两项必须补。
 
 **示例（用友订单系统 —— 可直接作 mock 蓝本，覆盖用户点名的全部动作形态）**：
 
 | `toolId` | `moduleId` | displayName | verb | writeLike | risk | defaultDataScope |
 |---|---|---|---|---|---|---|
-| `yonyou-erp-prod.order.list` | `so` | 查看订单列表 | `query` | ❌ | low | `dept` |
-| `yonyou-erp-prod.order.detail` | `so` | 订单详情 | `query` | ❌ | low | `dept` |
-| `yonyou-erp-prod.order.update` | `so` | 修改订单 | `update` | ✅ | medium | `dept` |
-| `yonyou-erp-prod.order.export` | `so` | 导出订单 | `export` | ✅ | **high** | `named:region:cn-east` |
-| `yonyou-erp-prod.order.approve` | `so` | 审批订单 | `approve` | ✅ | **high** | `self` |
-| `yonyou-erp-prod.gl.voucher.export` | `gl` | 导出凭证 | `export` | ✅ | **high** | `dept` |
+| `yonyou-erp-prod.order.list` | `so` | 查看订单列表 | `query` | | low | `dept` |
+| `yonyou-erp-prod.order.detail` | `so` | 订单详情 | `query` | | low | `dept` |
+| `yonyou-erp-prod.order.update` | `so` | 修改订单 | `update` | | medium | `dept` |
+| `yonyou-erp-prod.order.export` | `so` | 导出订单 | `export` | | **high** | `named:region:cn-east` |
+| `yonyou-erp-prod.order.approve` | `so` | 审批订单 | `approve` | | **high** | `self` |
+| `yonyou-erp-prod.gl.voucher.export` | `gl` | 导出凭证 | `export` | | **high** | `dept` |
 
 > 最后一行有意落在**另一个模块**（`gl` 总账）—— 说明「同一个连接器实例下跨模块」是常态，
 > 这正是模块信息**必须挂在操作侧**的实证；也说明审核卡要拼「实例 · 模块 · 动作」三段才读得懂。
@@ -1047,13 +1033,12 @@ type ApprovalSubject =
 | **业务操作（MCP action）** | tool call `yonyou-erp-prod.order.export` | `pre-execute` | `{ kind:'operation', id:'yonyou-erp-prod.order.export' }` |
 | **技能** | tool call **`skill`**，技能名在 `args.name` | `pre-execute` | `{ kind:'skill', id:'third-party-crm-sync' }` |
 | **连接器实例** | 其下任意 action 的 tool call | `pre-execute` | `{ kind:'connector', id:'yonyou-erp-prod' }` |
-| ~~业务模块（§6.3.2）~~ | — | — | ❌ **不设此键**：模块不落授权（§6.2），其下动作一律按上一行 `{ kind:'operation', toolId }` 判 |
+| ~~业务模块（§6.3.2）~~ | — | — | **不设此键**：模块不落授权（§6.2），其下动作一律按上一行 `{ kind:'operation', toolId }` 判 |
 
 > —— 这就是「**大模型调用了一个 tool 要审 / 用了一个技能要审 / 员工连接了用友发起的操作要审**」**三件事一套机制**的原因：
 > **技能激活本身就是一个工具调用**（内核 `skill` 工具的 `name === 'skill'`），所以它天然进**同一个**闸门，**不需要第二个接缝**。
 > `ApprovalSubject.kind` 的作用只剩两个：**策略表里写规则**、**审核卡上写标题**。
->
-> ⚠️ **O2 的「生效前」形态不在此模型内**：装 / 启用一个技能属于**管理面审批流**（`dasep-rbac` 的 `grant()` 前置，§1.6.2），
+> **O2 的「生效前」形态不在此模型内**：装 / 启用一个技能属于**管理面审批流**（`dasep-rbac` 的 `grant()` 前置，§1.6.2），
 > 只在**管理面**跑，不在对话内。本模型只承载 O2 的「**每次用**」形态 —— 而它**自动**就是 O1。
 
 #### 6.5.2 审核单（`ApprovalTask`）—— 在 §3.3 上补「跨天必需」的字段
@@ -1108,7 +1093,7 @@ interface ApprovalTask {
 }
 ```
 
-**⚠️ 本节最重要的一条「不写」**：`ApprovalTask` 里**没有** `dataScope`、**没有** `effect`。
+** 本节最重要的一条「不写」**：`ApprovalTask` 里**没有** `dataScope`、**没有** `effect`。
 那是**授权**的字段（在 `AuthorizationEntry` 里）。审核单只说「这次要人批」，**不重复声明数据范围** ——
 否则同一件事有两个真源，必然漂移（`plugin.zh.md` L-7：授权 ≠ 审核）。
 
@@ -1124,7 +1109,7 @@ interface ApprovalTask {
 | **审批策略未就绪** ★新增 | `approvalPolicy` 缺失 | 「审批服务未就绪，已按最保守策略处理」 | 退到**平台默认策略**（只含 L4 风险默认：写 / 导出 ⇒ `approve`）；**仍拿不到 ⇒ 只读放行、写类 `block` + 提示管理员** |
 
 > **口径：决策 fail-closed，文案不许 fail-silent**（§3.3 / `permission-model.zh.md` §7.8 #3）。
-> ⚠️ **审批策略缺失时不能「全 `pass`」** —— 那是把审核体系变成装饰；也**不能「全 `approve`」** —— 没有审核人就会**死锁**。
+> **审批策略缺失时不能「全 `pass`」** —— 那是把审核体系变成装饰；也**不能「全 `approve`」** —— 没有审核人就会**死锁**。
 > 所以退到 **L4 风险默认**（最小可信集）。
 
 ---
@@ -1287,10 +1272,10 @@ interface ApprovalTask {
 
 | 场景 | 求值结果 | 依据 |
 |---|---|---|
-| 模型调 `yonyou-erp-prod.order.list`（`rows = 50`） | **`pass`**（直接返回数据） | 授权 ✅ + 无规则命中 ⇒ `defaultAction` |
-| 模型调 `yonyou-erp-prod.order.export` | **`approve`** ⇒ 建单 ⇒ 弹审核卡「导出订单 · 需主管审批」 | 授权 ✅（含 `named:region:cn-east`）+ L2 命中 |
+| 模型调 `yonyou-erp-prod.order.list`（`rows = 50`） | **`pass`**（直接返回数据） | 授权 + 无规则命中 ⇒ `defaultAction` |
+| 模型调 `yonyou-erp-prod.order.export` | **`approve`** ⇒ 建单 ⇒ 弹审核卡「导出订单 · 需主管审批」 | 授权 （含 `named:region:cn-east`）+ L2 命中 |
 | 模型调 `yonyou-erp-prod.order.delete` | **`block`**（不是 `ask`） | `mandatory: true` 的 `deny` ⇒ 授权侧就不通过，**根本到不了审批** |
-| 模型调 `skill`，`args.name = 'third-party-crm-sync'` | **`approve`** | 授权 ✅ + L4 `writeLike`（技能声明高危）命中 |
+| 模型调 `skill`，`args.name = 'third-party-crm-sync'` | **`approve`** | 授权 + L4 `writeLike`（技能声明高危）命中 |
 | **打开全域数映** | 左树出现「**用友 U8 › 总账 › 凭证管理 + 科目余额表**」 | 两者的 `bindings` 各 ≥1 条 `allow`（§6.9.1） |
 | ↳ 选「凭证管理」 | 右侧按钮：**导出 / 刷新 / 新建**亮；**删除不亮**（且无「删除」这个按钮） | `delete` 是 `mandatory` 的 `deny` ⇒ 能力闸门为 false |
 | ↳ **飞书 / 泛微 OA 不出现** | 树里没有它们 | 两个连接器**没有可用的表单** ⇒ 空系统不展示（§6.9.1） |
@@ -1322,7 +1307,7 @@ interface ApprovalTask {
 | `GrantRule` / `resolve()`（RB1 / RB2，尚未落地） | **本章不重复定义**，字段与之对齐 | `types/authorization.types.ts` |
 | — | **`PermissionScope` + `RevisionStamp`**（共用信封，§6.1） | **新建** `types/permission-scope.types.ts` —— ★ 落地裁决：**不并进 `authorization.types.ts`**；它被资产授权 / 系统权限 / 审批策略 / 全域数映树**四个 DTO 共用**，塞进授权文件会让另外两处去 import「授权」，语义倒挂 |
 
-#### 6.8.1 落地状态（2026-10-15）
+#### 6.8.1 落地状态
 
 **上表「新建 / 扩展」已全部落地** `dasep-common`（**6 个新文件 + 3 处扩展**），并配契约自检
 [`tests/permission-object-model.test.ts`](../../tests/permission-object-model.test.ts)（20 条）：
@@ -1337,12 +1322,12 @@ interface ApprovalTask {
 | **`src/permission/` 一个字不改** | 它是**本地沙箱三档矩阵**（`PermissionMatrix` / `PermissionDecisionKind`）的专属目录，语义是「agent 能力边界」（能不能写文件 / 跑命令 / 联网），**不随云端信封下发**；它有目录是因为有**加载器 + 引擎**，本章**只有类型**。混进去会让人误以为「矩阵也归云端下发」 |
 | **审批不另开目录** | `approval-policy.types.ts`（规则）+ `approval-task.types.ts`（单据）与既有 `approval-store.ts`（**回合内** pending）**并列紧邻**，靠文件名区分两类「审批」—— 比散到另一个目录更好找 |
 
-> ⚠️ **待拍板（本节暴露的缺口）**：**资产目录三类（`connectors` / `views` / `operations`）没有端点 DTO**。
+> **待拍板（本节暴露的缺口）**：**资产目录三类（`connectors` / `views` / `operations`）没有端点 DTO**。
 > §6.0 只说「物理上平包四个端点」，本节也只定义了**领域类型** —— 目录的 wire 形态未定：
 > ① 随某个端点下发（如挂进 assets 响应）？② 还是**纯本地现算**（`connector_instance` + `adapter_profile` + MCP `tools/list`，不经网络）？
 > 契约自检里因此**回避了完整引用完整性断言**（`operations[]` 在 §6.7.2 明说是「片段：只列被授权的那几个」）。
 
-> ⚠️ **`ApprovalTask` 与 `ApprovalAskView` 是两个东西，别合并**：
+> **`ApprovalTask` 与 `ApprovalAskView` 是两个东西，别合并**：
 > `ApprovalAskView` 是**回合内、内存、120s** 的授权条（系统权限场景）；
 > `ApprovalTask` 是**跨天、落盘、一次性**的业务审核单。
 > **共用 UI 与 respond RPC**（§3.3 的结论），但**模型不合并** —— 前者随进程消失，后者必须活得比进程久。
@@ -1433,7 +1418,7 @@ interface ReflectViewNode {
 > **两张表为什么都要留**（而不是合成一张）：
 > - `query` → **两个** capability（`list` / `get`）；`create` ← **两个** verb（`create` / `import`）⇒ **不是双射**；
 > - `capability` 是**既有契约**（`resource.types.ts` L93；`compose.ts#buildCapabilities()` 已消费；
->   `page-model.ts#opIntent(op: OpKind)` 直接吃 `OpKind`）⇒ **不改**；
+> `page-model.ts#opIntent(op: OpKind)` 直接吃 `OpKind`）⇒ **不改**；
 > - `verb` 承载 `approve` / `exec` 这两个**没有表单闸门**的业务动作，`capability` 表达不了。
 > ⇒ **`verb` 管「审批策略怎么写」**（§6.4 的 `match.verb`，`[]` = 任意）；**`capability` 管「按钮亮不亮」。**
 > ❗ 因为**多对多**，归一**不能反推** —— `OperationDescriptor.capability` **必须显式写**。
@@ -1443,13 +1428,13 @@ interface ReflectViewNode {
 > 口径：**求解 `get` 时，若同一 `viewId` 的授权清单里没有任何 `get` 条目，则 `get` 继承 `list` 的判定。**
 
 - **理由**：列表本身就是「入口」—— **能看列表却点不开详情，在业务上几乎总是事故**；
-  而「只准看列表、不准点开」这种需求的稀有度，远低于它的实现与解释成本。
+ 而「只准看列表、不准点开」这种需求的稀有度，远低于它的实现与解释成本。
 - **可覆盖**：想要严格分离，在下发清单里**显式给一条 `get`**（`allow` / `deny` 都行）——
-  **继承只在「缺席」时生效，绝不覆盖显式条目**（§6.7.2 的 mock 就显式给了 `order.detail`，可直接对照）。
+ **继承只在「缺席」时生效，绝不覆盖显式条目**（§6.7.2 的 mock 就显式给了 `order.detail`，可直接对照）。
 - **不破 L-7**：这是**求值期的一条规则**，不是第二份数据（清单里始终只有 `list` 那一条）。
 - **范围**：只作用于**同一份表单内**的 `list` → `get`；**不跨表单、不跨 connector**（跨系统继承没有语义）。
 - **前提**：表单**契约上得先有 `get`**（`ResourceSpec.ops.get` / `bindings` 里有它）——
-  读继承解决的是「**授权缺席**」，**不创造能力**。契约没有 `get` ⇒ 授权写什么都不会出现详情按钮。
+ 读继承解决的是「**授权缺席**」，**不创造能力**。契约没有 `get` ⇒ 授权写什么都不会出现详情按钮。
 
 **③ 字段级可见性**（与上面无关，并列的一条）
 
@@ -1460,12 +1445,12 @@ interface ReflectViewNode {
 #### 6.9.3 端点与落点
 
 - **建议端点**：`GET /api/v1/authorization/business-tree`（与 assets **共用同一 `revision`**）。
-  它是**视图**、不是新事实源 —— 若客户端已持有 `assets` + 目录，**本地派生亦可**（两条路都通、不互斥）。
+ 它是**视图**、不是新事实源 —— 若客户端已持有 `assets` + 目录，**本地派生亦可**（两条路都通、不互斥）。
 - **本地落点**：`dasep-desktop/data/reflect.ts` 的 `REFLECT_SYSTEMS` 从常量改为**取数**；
-  类型从 `RfSystem` / `RfModule` / `RfBusiness` 收敛到本节的 `Reflect*Node`
-  （**保留旧名不改**：`RfBusiness.id` 即 `viewId` —— 改名是纯 churn）。
+ 类型从 `RfSystem` / `RfModule` / `RfBusiness` 收敛到本节的 `Reflect*Node`
+ （**保留旧名不改**：`RfBusiness.id` 即 `viewId` —— 改名是纯 churn）。
 - **mock 位置**：同 §6.7.2 —— 只换 `fetchAuthorizedAssets()` / `fetchApprovalPolicy()` 的返回值，
-  **树由真逻辑派生**。⚠️ **别把树写死成第二份 mock**（那就是第二个真源）。
+ **树由真逻辑派生**。 **别把树写死成第二份 mock**（那就是第二个真源）。
 
 #### 6.9.4 树与右侧：权限怎么读（★ 分开读，但**不是两套权限对象**）
 
@@ -1485,7 +1470,7 @@ interface ReflectViewNode {
 |---|---|
 | 树这一层 UI **读得到**它吗？ | 只读三件事：**出不出**、**标题**、**有哪些按钮** ⇒ 只用到 `capabilities` |
 | 嵌完整 `AuthorizationEntry` 会怎样？ | `effect` / `subject` / `mandatory` / `dataScope` / `fieldPolicy` / `trace` 全量进树 ⇒ **与 `assets` 构成第二真源**（违反 L-7），**同一份授权存两处、必然漂移** |
-| `fieldPolicy`（字段级）嵌不嵌？ | ❌ **绝不嵌**。一张表单几十个字段 × N 张表单 ⇒ 树体积爆炸；字段级是「**选中之后**」的事 |
+| `fieldPolicy`（字段级）嵌不嵌？ | **绝不嵌**。一张表单几十个字段 × N 张表单 ⇒ 树体积爆炸；字段级是「**选中之后**」的事 |
 | 那让前端自己算行不行？ | 行，但要跑 join；而 **「这张表单出不出」这个判断本身就需要它**（要有 `list`）⇒ 既然非算不可，顺手把 7 个布尔一起给，**成本 ≈ 0** |
 
 ⇒ **树节点带的是「投影」（`capabilities: CapabilityKind[]`），不是「对象」。** 这是刻意的，不是图省事。
@@ -1597,7 +1582,6 @@ interface ReflectViewNode {
 → `RB4 + RB16`（清单版本闭环）→ `RB10 + RB10b + RB11`（云端闭环，**全新工程**）
 → `RB8 + RB9` → 其余。
 
-> ⚠️ **顺序上的一个提醒（复核新增）**：`RB10/RB11` 看起来是 P1，但**它们是全新服务**
 > （`dasep-mcp-server` 目前只有骨架），工作量与"补接口"不是一个量级。
 > 若近期目标是**让客户端权限体系跑起来**，`RB1–RB9 + RB15/RB16`（全部在客户端侧与契约层）**已构成可交付闭环**
 > —— 代价是 `dataScope` 只做"意图校验"，真正的数据边界要等 `RB10b`。**建议按这个批次切**（§十一 C7）。
@@ -1606,91 +1590,90 @@ interface ReflectViewNode {
 
 ## 九、风险与坑
 
-1. **⚠️ 不要把「已求值清单」与「规则集」混成一个东西**（§3.2 G3）。
-   客户端要的是**扁平结果**（零 IO 判定）；云端要的是**规则矩阵**（管理 + 审计）。
-   混在一起 ⇒ 要么客户端判定变慢（要遍历规则），要么管理员看不到全貌。
-2. **⚠️ 团队绝不能做成层级实体**（§2.1）。一旦成为实体，就要回答"资源属于哪个团队、隔离范围怎么算"，
-   而团队天然跨部门 ⇒ 组织树无法自洽。**标签集合是唯一正确形态**。
-3. **⚠️ 层级求解不得裂出多个 ask**（§7.2）。四层是**求解顺序**，不是四个决策源。
-   每条 grant 各自 ask ⇒ 一次调用四个弹窗，正是 §7.2 修掉的病。
+1. ** 不要把「已求值清单」与「规则集」混成一个东西**（§3.2 G3）。
+ 客户端要的是**扁平结果**（零 IO 判定）；云端要的是**规则矩阵**（管理 + 审计）。
+ 混在一起 ⇒ 要么客户端判定变慢（要遍历规则），要么管理员看不到全貌。
+2. ** 团队绝不能做成层级实体**（§2.1）。一旦成为实体，就要回答"资源属于哪个团队、隔离范围怎么算"，
+ 而团队天然跨部门 ⇒ 组织树无法自洽。**标签集合是唯一正确形态**。
+3. ** 层级求解不得裂出多个 ask**（§7.2）。四层是**求解顺序**，不是四个决策源。
+ 每条 grant 各自 ask ⇒ 一次调用四个弹窗，正是 §7.2 修掉的病。
 4. **个人级能覆盖部门级，但不能解上层的 `mandatory`**（§2.2 规则 2）。
-   没有 `mandatory` 这个口子，平台/部门级合规限制会被任意下层绕过。
-   ⚠️ 但记住 `mandatory` 是**策略语言不是安全边界**（§2.3 口径 A）—— 真正的边界是云端二次校验。
+ 没有 `mandatory` 这个口子，平台/部门级合规限制会被任意下层绕过。
+ 但记住 `mandatory` 是**策略语言不是安全边界**（§2.3 口径 A）—— 真正的边界是云端二次校验。
 5. **无规则 = deny，别改**（§2.3）。fail-closed 是 `authorization.types.ts` 的既有口径。
 6. **数据范围只传标签、云端重新求值**（§4.3）。客户端拼过滤条件 = 越权入口。
-   云端收窄时**静默**处理，不返回"你没权限看 all"，避免暴露规则。
+ 云端收窄时**静默**处理，不返回"你没权限看 all"，避免暴露规则。
 7. **零存储与审计的冲突**（§5.2 约束 2）。审计要记"调了什么"，零存储禁止记"返回了什么"。
-   **口径：记元数据 + 参数名，不记值**。这条要在网关设计时**先定死**，否则后期加审计会破 L-5。
+ **口径：记元数据 + 参数名，不记值**。这条要在网关设计时**先定死**，否则后期加审计会破 L-5。
 8. **`operation` kind 一旦定名就难改**。它会出现在 DTO、云端、客户端、审计日志里。
-   命名裁决已给（§3.4），要**先拍板再动手**。
+ 命名裁决已给（§3.4），要**先拍板再动手**。
 9. **`allow_tools`（技能声明）与用户授权是交集，不是替代**（§4.2）。
-   技能说"我能调 A/B"，用户只授权 A ⇒ 只能用 A；用户授权 A/C ⇒ 还是只能用 A。
+ 技能说"我能调 A/B"，用户只授权 A ⇒ 只能用 A；用户授权 A/C ⇒ 还是只能用 A。
 10. **离职回收要全覆盖**：个人直接授权 + 团队授权（间接）+ 临时授权（自然失效）+ 安装态（禁用）。
-    漏一条就会出现"人走了技能还能用"。
+ 漏一条就会出现"人走了技能还能用"。
 11. **安装审批不能只拦"安装动作"**（§4.4）。本地导入的技能文件**已经在磁盘上**；
-    真正的闸门是**注册期 + 装配期 + 调用期**三层。只拦安装 = 纸面安全。
+ 真正的闸门是**注册期 + 装配期 + 调用期**三层。只拦安装 = 纸面安全。
 12. **云端 MCP 网关的定位必须是"协议转换 + 授权"，不是"数据通道"**。
-    一旦开始缓存业务数据，就破了 SaaS 零存储（`plugin.zh.md` §1.2）与 L-5。
+ 一旦开始缓存业务数据，就破了 SaaS 零存储（`plugin.zh.md` §1.2）与 L-5。
 
-**以下 #13–#19 为复核（2026-10-14）新增：**
+**以下 #13–#19 为复核新增：**
 
-13. **⚠️⚠️ 网关拦不住"工具内部的数据范围"**（§5.2 约束 4，**最容易被误判为"已解决"的一条**）。
-    网关只知道"谁调了哪个工具、传了什么参数"，**不知道上游 ERP 里那张单属于谁**。
-    ⇒ 若上游系统不支持按组织/标签过滤，**`dataScope` 全是纸面的**。
-    接入每个三方系统时**必须**回答："它支不支持细粒度数据过滤？不支持的话隔离靠什么（受限上游账号？）"
-    —— 建议写进 `dasep-connector-*` 接入清单 + 在授权台**显式标注**（否则管理员以为配了标签就隔离了）。
-14. **⚠️ 清单版本与角色变更必须同源**（§3.5 / C2）。
-    若 `revision` 只随"资产目录"变、不随"张三被移出团队"变，**热更新静默失效**：撤销了但还在用。
-15. **⚠️ 撤销权限不能只改内存**（§3.5）。上下文是**装配时**快照的：清了内存清单，
-    当前会话里已注入的提示词 / schema **不会自动消失**。⇒ 必须在 A 层按新清单重新求值 + 必要时重装配。
-16. **⚠️「权限未就绪」不能静默 deny**（§3.3 / RB15）。用户会以为"技能坏了/功能没了"。
-    **决策可以 fail-closed，文案不许 fail-silent** —— 三种原因要给三种文案。
-17. **⚠️ `trace` 会泄露授权拓扑**（§2.3 口径 B）。它是给**本地 UI 解释**用的；
-    上报云端审计前必须降级为不透明 id/哈希，否则遥测回流"谁被拒了 + 商户规则全貌"。
-18. **⚠️ 云端那一半是全新工程，别按"补接口"估工作量**（§5.2 约束 4 末段）。
-    `dasep-mcp-server` 仅骨架（README 为空、`src/index.ts` 为 0 字节）、`deploy/` 全空、`marketplace/` 为空目录。
-    ⇒ 要把 RB10/RB11 当**独立服务立项**，并**优先复用 `connector-hub` 已有的 WS 通道**（别重造长连接）。
-19. **⚠️ 复核时注意「文档已写」≠「代码已有」**。本次逐条核验发现：
-    §1.2 那条"建议"**已写进 `plugin.zh.md` §0.2**（文档层已落地）；
-    而 §4.4 描述的资产市场 / 目录 / 注册 / 审计**全是 29–36 行骨架**（`dasep-asset-market`/`hub`/`skill-registry`/
-    `prompt-library`/`approval`/`audit`），`rbac` 是**唯一**有真实现的。
-    ⇒ 排期时**以代码为准**，不要被文档完整度误导；也**不要**把这些骨架算成"已有能力"。
+13. ** 网关拦不住"工具内部的数据范围"**（§5.2 约束 4，**最容易被误判为"已解决"的一条**）。
+ 网关只知道"谁调了哪个工具、传了什么参数"，**不知道上游 ERP 里那张单属于谁**。
+ ⇒ 若上游系统不支持按组织/标签过滤，**`dataScope` 全是纸面的**。
+ 接入每个三方系统时**必须**回答："它支不支持细粒度数据过滤？不支持的话隔离靠什么（受限上游账号？）"
+ —— 建议写进 `dasep-connector-*` 接入清单 + 在授权台**显式标注**（否则管理员以为配了标签就隔离了）。
+14. ** 清单版本与角色变更必须同源**（§3.5 / C2）。
+ 若 `revision` 只随"资产目录"变、不随"张三被移出团队"变，**热更新静默失效**：撤销了但还在用。
+15. ** 撤销权限不能只改内存**（§3.5）。上下文是**装配时**快照的：清了内存清单，
+ 当前会话里已注入的提示词 / schema **不会自动消失**。⇒ 必须在 A 层按新清单重新求值 + 必要时重装配。
+16. **「权限未就绪」不能静默 deny**（§3.3 / RB15）。用户会以为"技能坏了/功能没了"。
+ **决策可以 fail-closed，文案不许 fail-silent** —— 三种原因要给三种文案。
+17. ** `trace` 会泄露授权拓扑**（§2.3 口径 B）。它是给**本地 UI 解释**用的；
+ 上报云端审计前必须降级为不透明 id/哈希，否则遥测回流"谁被拒了 + 商户规则全貌"。
+18. ** 云端那一半是全新工程，别按"补接口"估工作量**（§5.2 约束 4 末段）。
+ `dasep-mcp-server` 仅骨架（README 为空、`src/index.ts` 为 0 字节）、`deploy/` 全空、`marketplace/` 为空目录。
+ ⇒ 要把 RB10/RB11 当**独立服务立项**，并**优先复用 `connector-hub` 已有的 WS 通道**（别重造长连接）。
+19. ** 复核时注意「文档已写」≠「代码已有」**。本次逐条核验发现：
+ §1.2 那条"建议"**已写进 `plugin.zh.md` §0.2**（文档层已落地）；
+ 而 §4.4 描述的资产市场 / 目录 / 注册 / 审计**全是 29–36 行骨架**（`dasep-asset-market`/`hub`/`skill-registry`/
+ `prompt-library`/`approval`/`audit`），`rbac` 是**唯一**有真实现的。
+ ⇒ 排期时**以代码为准**，不要被文档完整度误导；也**不要**把这些骨架算成"已有能力"。
 
 ---
 
 ## 十、待决问题
 
-> 前 10 条为初稿；**#11–#15 为复核新增**。
 
 1. **`operation` kind 的命名**（§3.4）：新增 `'operation'` / `'tool'` / `'rpc'`，还是归入 `connector`？
-   ← 与 `permission-model.zh.md` §7.8 #1 是**同一个问题**，需一并拍板。**本文已给建议：`'operation'`**（§3.4）。
+ ← 与 `permission-model.zh.md` §7.8 #1 是**同一个问题**，需一并拍板。**本文已给建议：`'operation'`**（§3.4）。
 2. **`mandatory` 标记谁能设**：只有我们（平台）还是商户管理员也行？（影响合规责任划分）
 3. **团队（角色组）谁维护**：商户管理员自建，还是对接 OA 的组织架构（`dasep-connector-oa` 的 `OrgSourceProvider`）？
 4. **`dataScope` 的标签词表谁定义**：平台统一（如 `dept-self` / `all`）还是各连接器自定义？
-   —— 建议**平台定一套基础词表 + 连接器可扩展命名空间**。
+ —— 建议**平台定一套基础词表 + 连接器可扩展命名空间**。
 5. **首次使用确认是否可"记住选择"**：记多久（本回合 / 本会话 / 永久）？
-   `permission-model.zh.md` §4 P4 已有「本回合」实现（§8.7），可复用。
+ `permission-model.zh.md` §4 P4 已有「本回合」实现（§8.7），可复用。
 6. **策略模板是否一期就做**（§5.3）：不做则管理员效率低，做则要先设计模板体系。
 7. **云端 MCP 网关的上游凭据模型**：统一由我们持有，还是允许客户 BYO？影响 `dasep-vault` 与 L-6。
 8. **审计粒度 vs 零存储的边界**：参数名要不要记？记了会不会从参数名推测出业务数据？
 9. **`filterVisible` 是否也裁 `operation` 工具清单**（§3.6）：裁则省 token 但每次装配要算；
-   不裁则模型看得见调不了。**建议裁**（与 §7.3 一致）。
+ 不裁则模型看得见调不了。**建议裁**（与 §7.3 一致）。
 10. **跨部门团队的资源可见性**：团队被授权某部门资产后，团队成员（外部门）能否访问该资产的实际数据？
-    —— 授权可得 ≠ 数据可见（数据范围还要过 §4.3 的第二级）。这条要在实现前讲清。
+ —— 授权可得 ≠ 数据可见（数据范围还要过 §4.3 的第二级）。这条要在实现前讲清。
 11. **（新）上游系统支不支持细粒度数据过滤**（§5.2 约束 4）。不支持时 `dataScope` 怎么落地
-    （受限上游账号？只读账号池？还是不接入）？**建议做完全的接入评估模板 + 授权台标注**。
+ （受限上游账号？只读账号池？还是不接入）？**建议做完全的接入评估模板 + 授权台标注**。
 12. **（新）`dataScope` 透传协议谁定**（RB10b）：MCP 网关 → 上游对接层之间用什么形态传
-    `{identity, dataScope}`？放在 MCP 请求头、工具参数，还是网关侧会话上下文？**影响 RB10 的实现形态**。
+ `{identity, dataScope}`？放在 MCP 请求头、工具参数，还是网关侧会话上下文？**影响 RB10 的实现形态**。
 13. **（新）`revision` 的取值范围**（§3.5 / C2）：是「全局单调号」还是「每用户清单的哈希」？
-    前者便于比较先后，后者便于命中缓存。**建议：每用户清单哈希 + 一个全局 `policyRevision` 并列**。
+ 前者便于比较先后，后者便于命中缓存。**建议：每用户清单哈希 + 一个全局 `policyRevision` 并列**。
 14. **（新）会话级重装配的激进度**（§3.5）：清单收窄时，是「下次用户输入前重装配」还是「只提示、等用户手动刷新」？
-    重装配更安全但会打断；只提示更平滑但留窗口。**建议：收窄（deny 增量）⇒ 立即在 A 层生效 + 提示；放宽 ⇒ 下次装配**。
+ 重装配更安全但会打断；只提示更平滑但留窗口。**建议：收窄（deny 增量）⇒ 立即在 A 层生效 + 提示；放宽 ⇒ 下次装配**。
 15. **（新）本机三档角色与商户级权限的关系**（`plugin.zh.md` §0.2 末）：本机管理员在**商户权限**面前是"最大"还是"也是普通用户"？
-    —— 单机无租户时是本机管理员说了算；一旦接入云端租户，**本机角色不能放宽商户级 `mandatory`**（否则绕过了合规）。
+ —— 单机无租户时是本机管理员说了算；一旦接入云端租户，**本机角色不能放宽商户级 `mandatory`**（否则绕过了合规）。
 
 ---
 
-## 十一、复核结论（2026-10-14，逐条读源码）
+## 十一、复核结论
 
 > 本节记录**对初稿的核验结果**，供后续评审时快速对齐"哪些已确认、哪些要改"。
 
@@ -1698,31 +1681,31 @@ interface ReflectViewNode {
 
 | 初稿结论 | 核验方式 | 结果 |
 |---|---|---|
-| §3.2 **G1–G6 六个契约缺口** | 逐字段比对 `authorization.types.ts` + `authorization.dto.ts` | ✅ **全部属实**（证据见 §3.2 表） |
-| §1.1「`rbac` 是唯一有真实现的插件」 | 统计各插件 `src/index.ts` 行数 | ✅ 属实：`rbac` 有 `service/authorization.ts` 真实现；`asset-market`(31)/`asset-hub`(29)/`skill-registry`(31)/`prompt-library`(29)/`approval`(36)/`audit`(33)/`entitlement`(29)/`guardrail`(35)/`vault`(29) **全是骨架** |
-| §4.4「`dasep-installation` 不是资产管理插件」 | 读其职责描述（实例身份 / Profile / 心跳 / 本机角色） | ✅ 属实（§4.4 的归属建议成立：**推荐方案 A**，挂在 `asset-hub`/`asset-market`） |
-| §7.2「不构成第六个决策源」 | 对照 `permission-model.zh.md` §7.2 | ✅ 与铁律一致，**必须坚持** |
-| §4.2「`allow_tools` 与用户授权取交集」 | 对照 `plugin.zh.md` §14 第 7 项（"市场安装权限 = 声明 ∩ 租户授权"） | ✅ 一致 |
+| §3.2 **G1–G6 六个契约缺口** | 逐字段比对 `authorization.types.ts` + `authorization.dto.ts` | **全部属实**（证据见 §3.2 表） |
+| §1.1「`rbac` 是唯一有真实现的插件」 | 统计各插件 `src/index.ts` 行数 | 属实：`rbac` 有 `service/authorization.ts` 真实现；`asset-market`(31)/`asset-hub`(29)/`skill-registry`(31)/`prompt-library`(29)/`approval`(36)/`audit`(33)/`entitlement`(29)/`guardrail`(35)/`vault`(29) **全是骨架** |
+| §4.4「`dasep-installation` 不是资产管理插件」 | 读其职责描述（实例身份 / Profile / 心跳 / 本机角色） | 属实（§4.4 的归属建议成立：**推荐方案 A**，挂在 `asset-hub`/`asset-market`） |
+| §7.2「不构成第六个决策源」 | 对照 `permission-model.zh.md` §7.2 | 与铁律一致，**必须坚持** |
+| §4.2「`allow_tools` 与用户授权取交集」 | 对照 `plugin.zh.md` §14 第 7 项（"市场安装权限 = 声明 ∩ 租户授权"） | 一致 |
 
 ### 11.2 需要更正 / 补充（C1–C7）
 
 | # | 位置 | 问题 | 处置 |
 |---|---|---|---|
-| **C1** ⭐ | §5.1 图 / §5.2 | 图上「Agg → 服务端二次校验」的虚线**误导**：网关**看不到上游业务数据模型**，做不到行级过滤；`dataScope` 的落点在**上游连接器侧** | ✅ 已新增 **§5.2 约束 4**（含"三段执行"与接入反问），并改写 §7.1 旅程 |
-| **C2** ⭐ | §3.2 G3 / §3.5 | `revision` 语义未定，**若不含"角色/团队变更"则热更新静默失效** | ✅ 新增 **§3.5 清单版本与失效**（四条建议）+ 风险 #14/#15 |
-| **C3** | §2.3 伪码 | 初稿伪码有**两处放宽权限**的漏洞：① `mandatory` 只看 merchant 层（部门层设的被忽略）② 多条 `allow` 任取一条而不取交集；另**漏了 asset 匹配**与**部门祖先链匹配** | ✅ 伪码已重写并标注「修正 1 / 修正 2」 |
-| **C4** | §1.2 | 该"建议"**已被采纳**（`plugin.zh.md` §0.2 已写入），初稿仍写"请确认"，会让人重复决策 | ✅ §1.2 改为「✅ 已被采纳」+ 记录改动点在 `plugin.zh.md` |
-| **C5** | §3.3（新增） | 初稿没说清**现有 `AuthorizationAccess` 读面与新 `GrantRule` 求值面的分层关系**，也没区分「未就绪」的三种原因 | ✅ 新增 **§3.3**（两阶段流水线 + 三态文案表）+ RB15 |
-| **C6** | §3.4 / §5.4 | kind 命名建议散在 §5.4 且给了两个候选（`operation`/`tool`），未论证 | ✅ 前移为 **§3.4 命名裁决**，明确选 `'operation'` 并给出否掉 `tool`/`rpc` 的理由；§5.4 改为指针 |
-| **C7** | §八 落地清单 | 把云端 RB10/RB11 与客户端 RB1–RB9 并列成"P1"，**低估了工作量**（云端是全新服务，`mcp-server` 仅骨架） | ✅ 新增 **RB10b/RB15/RB16/RB17** + 顺序提醒（客户端批次**已构成可交付闭环**） |
+| **C1** ⭐ | §5.1 图 / §5.2 | 图上「Agg → 服务端二次校验」的虚线**误导**：网关**看不到上游业务数据模型**，做不到行级过滤；`dataScope` 的落点在**上游连接器侧** | 已新增 **§5.2 约束 4**（含"三段执行"与接入反问），并改写 §7.1 旅程 |
+| **C2** ⭐ | §3.2 G3 / §3.5 | `revision` 语义未定，**若不含"角色/团队变更"则热更新静默失效** | 新增 **§3.5 清单版本与失效**（四条建议）+ 风险 #14/#15 |
+| **C3** | §2.3 伪码 | 初稿伪码有**两处放宽权限**的漏洞：① `mandatory` 只看 merchant 层（部门层设的被忽略）② 多条 `allow` 任取一条而不取交集；另**漏了 asset 匹配**与**部门祖先链匹配** | 伪码已重写并标注「修正 1 / 修正 2」 |
+| **C4** | §1.2 | 该"建议"**已被采纳**（`plugin.zh.md` §0.2 已写入），初稿仍写"请确认"，会让人重复决策 | §1.2 改为「 已被采纳」+ 记录改动点在 `plugin.zh.md` |
+| **C5** | §3.3（新增） | 初稿没说清**现有 `AuthorizationAccess` 读面与新 `GrantRule` 求值面的分层关系**，也没区分「未就绪」的三种原因 | 新增 **§3.3**（两阶段流水线 + 三态文案表）+ RB15 |
+| **C6** | §3.4 / §5.4 | kind 命名建议散在 §5.4 且给了两个候选（`operation`/`tool`），未论证 | 前移为 **§3.4 命名裁决**，明确选 `'operation'` 并给出否掉 `tool`/`rpc` 的理由；§5.4 改为指针 |
+| **C7** | §八 落地清单 | 把云端 RB10/RB11 与客户端 RB1–RB9 并列成"P1"，**低估了工作量**（云端是全新服务，`mcp-server` 仅骨架） | 新增 **RB10b/RB15/RB16/RB17** + 顺序提醒（客户端批次**已构成可交付闭环**） |
 
 ### 11.3 与另两份文档的一致性核对
 
 | 文档 | 交叉点 | 核对结果 |
 |---|---|---|
-| `permission-model.zh.md` | §7.6 #4 / §7.8 #1（kind 缺失）、#3（未就绪语义）、§7.2（五源铁律）、§7.3（三层）、§7.4（客户端不可信） | ✅ 全部对齐；本文对 #4 给了**收敛结论**（`module` / `view` / `operation`），对 #3 给了**三态文案**（§3.3 / RB15） |
-| `business-approval.zh.md` | §1.6（O1–O4 四类审批对象、资产三态）、§3.13（单据持久化）、§3.14（租户多级 + 覆盖规则） | ✅ 对齐，且**两处覆盖规则方向不同是有意的**：rbac/授权 = 下层可放宽（除 `mandatory`）；审批 = **更严者胜**、只有**显式例外**可放宽（§3.14(b)）。⚠️ **两套规则不能共用一段代码**（§3.14(b) 已注明） |
-| `plugin.zh.md` | §0.2（团队=角色组 ✅ 已采纳）、§4 第 8/11/12/14 项、§1.8 HITL | ✅ 对齐；§1.2 的建议已在 §0.2 生效 |
+| `permission-model.zh.md` | §7.6 #4 / §7.8 #1（kind 缺失）、#3（未就绪语义）、§7.2（五源铁律）、§7.3（三层）、§7.4（客户端不可信） | 全部对齐；本文对 #4 给了**收敛结论**（`module` / `view` / `operation`），对 #3 给了**三态文案**（§3.3 / RB15） |
+| `business-approval.zh.md` | §1.6（O1–O4 四类审批对象、资产三态）、§3.13（单据持久化）、§3.14（租户多级 + 覆盖规则） | 对齐，且**两处覆盖规则方向不同是有意的**：rbac/授权 = 下层可放宽（除 `mandatory`）；审批 = **更严者胜**、只有**显式例外**可放宽（§3.14(b)）。 **两套规则不能共用一段代码**（§3.14(b) 已注明） |
+| `plugin.zh.md` | §0.2（团队=角色组 已采纳）、§4 第 8/11/12/14 项、§1.8 HITL | 对齐；§1.2 的建议已在 §0.2 生效 |
 
 > **唯一需要在实现时特别注意的"文档间张力"**：`mandatory` 这个机制（本文）与审批的「更严者胜」（`business-approval.zh.md`）
 > 描述的是**两条不同的链**（授权 vs 审批），但两者都叫"不可被下层放宽"。
@@ -1779,17 +1762,14 @@ interface ReflectViewNode {
 
 ---
 
-> **状态**：设计稿。本文所有「建议/需拍板」项**尚未落地**；§十 的 15 个待决问题需产品/架构确认后方可开工。
+> 文中「建议 / 需拍板」项属于待确认设计，未决问题见文末「待优化」。
 > 契约层（RB1/RB2）**零依赖可先行**，建议作为下一步。
->
-> **新增（2026-10-15）**：**§六「云端下发的当前用户权限对象模型」** —— 补上「云端到底发什么」这一层**字段级契约**
+> **新增**：**§六「云端下发的当前用户权限对象模型」** —— 补上「云端到底发什么」这一层**字段级契约**
 > （资产授权 5 类 kind / 操作目录 / 审批策略四层五动作 / 审核单与三类被审对象）。
 > 该章**不新增任何实现要求**，只把既有口径落成可照抄的字段名；**mock 依 §6.7.2 的载荷构造**；落地顺序仍以 §八（RB 系列）为准。
->
-> **复核状态（2026-10-14）**：初稿已**逐条读源码核验**（见 §十一）。
 > - **契约缺口 G1–G6 全部属实**（可直接开工补契约）；
 > - **7 处需更正/补充（C1–C7）已全部写入本文**，其中 **C1（网关拦不住行级数据范围）与 C2（清单版本与角色变更同源）
->   影响架构与选型，开工前必须先看**；
+> 影响架构与选型，开工前必须先看**；
 > - 一个容易被文档完整度误导的事实：**除 `dasep-rbac` 外，本文涉及的所有插件都是 29–36 行骨架**，
->   云端 `dasep-mcp-server` / `dasep-console-api` 同样是骨架，`deploy/` 与 `marketplace/` 为空。
->   ⇒ **排期以代码为准**。
+> 云端 `dasep-mcp-server` / `dasep-console-api` 同样是骨架，`deploy/` 与 `marketplace/` 为空。
+> ⇒ **排期以代码为准**。

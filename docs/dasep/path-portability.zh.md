@@ -3,7 +3,6 @@
 > 主题：`dasep-desktop/host/dasep-frontend.patch.yml` 等仓库文件曾写死 `E:/Project/dasep` 绝对路径，
 > 用户要求**所有绝对目录都改**。方案：仓库文件用**占位符**，运行时由 `dev-all` / `make-overlay.mjs`
 > 按当前项目根动态填充。
-> 状态：**已实施（2026-10-11）**。
 
 ---
 
@@ -60,7 +59,7 @@ node scripts/make-overlay.mjs [port]   # 生成运行时 overlay，路径打到 
 ## 四、其它绝对路径清理
 
 - `dasep-desktop/package.json`：`dsh:setup` / `dsh:host` 的 `DSH_HOME` 由写死路径改为
-  `%USERPROFILE%\.dasep\dsh`；`dsh:host` 先跑 `make-overlay.mjs` 再 `--patch` 运行时 overlay。
+ `%USERPROFILE%\.dasep\dsh`；`dsh:host` 先跑 `make-overlay.mjs` 再 `--patch` 运行时 overlay。
 - `scripts/verify-docscan.ts`：`configDir: 'E:/Project/dasep/config'` → `fileURLToPath(new URL('../config', import.meta.url))`。
 
 验证：两脚本 `node --check` 通过；Grep 确认 `dasep-desktop`、`scripts` 目录已无 `E:/Project/dasep` 残留

@@ -32,6 +32,8 @@
 import { splitQuotes, type UserQuestionAnswer, type UserQuestionItem } from '@dasep-ai/common'
 import type { TeamDraftEmployee } from './domain/team-provision/contract.ts'
 import { draftAssigneeForTask } from './domain/assignee-draft.ts'
+// 2026-12-05：真人拒绝指定 → 管家按任务内容自动挑最合适的人，不再弹第二张卡。
+import { pickBestAssigneeForTasks } from './domain/assignee-resolve.ts'
 
 /** 意图创建后多久内产出的任务算「本轮已判定」（给 Lead 判定 + 派活留足余量）。 */
 export const TASK_SETTLE_WINDOW_MS = 30 * 60 * 1000
@@ -176,7 +178,8 @@ export interface LeadIntentAssigneeChooserDeps {
 }
 
 const CREATE_LABEL = '＋ 创建新员工（加入本群）'
-const SKIP_LABEL = '跳过（不建任务）'
+// 2026-12-05 用户口径：第三选项从「跳过（不建任务）」改为「拒绝指定 → 管家自动指派最合适的人」。
+const SKIP_LABEL = '拒绝指定（由管家自动指派最合适的人）'
 const CONFIRM_CREATE_LABEL = '确认创建并加入本群'
 const QUESTION_ID = 'lead-intent-assignee'
 const CONFIRM_ID = 'lead-intent-assignee-confirm'
@@ -397,14 +400,15 @@ export function createLeadIntentAssigneeChooser(
                 return
             }
 
+            // 2026-12-05：真人选谁就派谁，不再按只读/能力拦截或标注「不具备能力」。
             const options: UserQuestionItem['options'] = candidates.map((c) => ({
-                label: `${c.name}（${c.role}${c.readonly ? ' · 只读不可写' : ''}）`,
-                description: c.readonly ? '只读岗位写不出文件，建议优先选可写成员或创建新员工' : '承接这条任务',
+                label: `${c.name}（${c.role}）`,
+                description: '团队现有成员 · 直接指派给他，指派后不能拒接',
             }))
             if (deps.provision !== undefined) {
-                options.push({ label: CREATE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群' })
+                options.push({ label: CREATE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群，再把任务分配给他' })
             }
-            options.push({ label: SKIP_LABEL, description: '不建任务，保持现状（稍后可自行在任务板指派）' })
+            options.push({ label: SKIP_LABEL, description: '由管家按任务内容自动挑最合适的人直接指派，指派后不能拒接' })
 
             const preview = clip(event.goal, 48) || '这条任务意图'
             const question: UserQuestionItem = {
@@ -415,8 +419,8 @@ export function createLeadIntentAssigneeChooser(
                 // 但真人在群里看到的应当是「管家在问我」，否则不知道回给谁。
                 detail:
                     event.trigger === 'timeout'
-                        ? '管家未能在限定时间内完成判定，这条任务意图没有落成任务。选一位现有成员，或创建新员工后由系统立即建单派活；也可以跳过。'
-                        : '管家没有为这条任务找到/指派合适的执行人。选一位现有成员，或创建新员工后由系统立即建单派活；也可以跳过。',
+                        ? '管家未能在限定时间内完成判定，这条任务意图没有落成任务。选现有成员会直接指派；选创建员工会先确认岗位、创建完成后再分配；拒绝指定则由管家按任务内容挑最合适的人。三种方式指派后员工都不能拒接。'
+                        : '管家没有为这条任务找到/指派合适的执行人。选现有成员会直接指派；选创建员工会先确认岗位、创建完成后再分配；拒绝指定则由管家按任务内容挑最合适的人。三种方式指派后员工都不能拒接。',
                 options,
             }
             const answer = await deps.ask({ sessionId: event.teamId, questions: [question], timeoutMs, ifIdle: true })
@@ -428,7 +432,22 @@ export function createLeadIntentAssigneeChooser(
                 return
             }
             if (label === SKIP_LABEL) {
-                log('选择框：真人选择跳过，不建任务', { intentId: event.intentId })
+                // 真人拒绝指定 → 管家按任务内容挑最合适的人（确定性打分），建单派活一步闭环。
+                // 挑不到人就如实播报，绝不回退给管家自己承接（Lead 只拆解/派发）。
+                const best = pickBestAssigneeForTasks([{ title: event.goal }], candidates, [event.leadEmployeeId])
+                if (best === undefined) {
+                    log('选择框：真人拒绝指定，但团队无可用成员', { intentId: event.intentId })
+                    await deps
+                        .sendMessage(event.teamId, `「${preview}」没有可接手的成员，未创建任务。请先创建员工，再重新发起。`)
+                        .catch(() => undefined)
+                    return
+                }
+                log('选择框：真人拒绝指定，管家自动指派最合适的人', {
+                    intentId: event.intentId, ownerId: best.id, ownerName: best.name, reasons: best.reasons,
+                })
+                await handOff(event, best.id, best.name).catch((err) => {
+                    log('选择框：自动指派后闭环失败', { intentId: event.intentId, ownerId: best.id, error: String(err) })
+                })
                 return
             }
 
@@ -444,12 +463,7 @@ export function createLeadIntentAssigneeChooser(
                 log('选择框：选项无法匹配成员，不建任务', { intentId: event.intentId, label })
                 return
             }
-            if (hit.readonly) {
-                // 真人明知只读仍选了它：尊重选择，但播报里说清「它可能还会拒绝」。
-                await deps
-                    .sendMessage(event.teamId, `已按你的选择指派给 ${hit.name}（只读岗位，可能无法产出代码/文件）。`)
-                    .catch(() => undefined)
-            }
+            // 2026-12-05：真人选谁就派谁，不再附加「只读岗位可能写不出」这类能力判断文案。
             await handOff(event, hit.id, hit.name).catch((err) => {
                 log('选择框：选现有成员后闭环失败', { intentId: event.intentId, employeeId: hit.id, error: String(err) })
             })

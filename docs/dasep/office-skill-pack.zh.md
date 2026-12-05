@@ -6,7 +6,6 @@
 > 模型上下文，仅当用户显式 `/xxx` 或 `@` 引用时才加载**。`~/.dasep/dsh/skills` 保留给**用户自定义
 > 安装**（默认注入）。
 > 每个技能 = SKILL.md + MCP 工具后端，并纳入既有 Skill 安全管控。
-> 状态：**方案（待评审）**。**设计决策已锁定（2026-10-17，二次修订——改用 provider 通道）**：
 > ① 内置 9 技能**全部放程序安装资源（asset）**，由 `dasep-skill-pack` provider 插件注册，**零拷贝进
 > `.dasep`**；`~/.dasep/dsh/skills` 纯留给用户自定义安装；
 > ② **9 个全部** `modelInvocable:false`（统一「仅用户引用」，含 docx/pptx/xlsx）；
@@ -25,14 +24,14 @@
 | 默认不让加载/注入 | provider 直接设 **`modelInvocable:false`** → 从模型侧工具/目录**排除** |
 | `/引用 才能使用` | **`userInvocable:true`** → 仅出现在用户侧 `/` 命令目录，显式引用才加载正文 |
 
-**本轮已锁定（2026-10-17，二次修订——改用 provider 通道）**
+**本轮已锁定**
 - **通道**：9 个 SKILL.md **全部打包进程序安装资源（asset）**，由 `dasep-skill-pack` 这个 dasep
-  provider 插件在加载时读取并注册；**不往 `.dasep` 拷贝任何文件**（比上一版「拷到 builtin-skills」
-  更干净：零拷贝、无升级/覆盖/篡改治理）。
+ provider 插件在加载时读取并注册；**不往 `.dasep` 拷贝任何文件**（比上一版「拷到 builtin-skills」
+ 更干净：零拷贝、无升级/覆盖/篡改治理）。
 - **9 个统一「仅用户引用」**：provider 直接设 `modelInvocable:false` + `userInvocable:true`
-  （不依赖 frontmatter 解析，更稳）。docx/pptx/xlsx 因 skill-office 硬编码 `modelInvocable:true` 且靠
-  动态注入运行时，故这 3 个在自有 asset **自建 SKILL.md + dasep MCP 工具**（复用 skill-office 资产作
-  参考，LibreOffice Kit 作后端可选引擎，不注入正文）。
+ （不依赖 frontmatter 解析，更稳）。docx/pptx/xlsx 因 skill-office 硬编码 `modelInvocable:true` 且靠
+ 动态注入运行时，故这 3 个在自有 asset **自建 SKILL.md + dasep MCP 工具**（复用 skill-office 资产作
+ 参考，LibreOffice Kit 作后端可选引擎，不注入正文）。
 - **隔离**：`~/.dasep/dsh/skills` 纯留给用户自定义安装（默认注入），与不可变的内置技能彻底分开。
 
 > **核心机制**：`dsh-skill` 注册表把「目录（catalog）」与「加载（load）」分离——技能只以
@@ -92,11 +91,11 @@ dasep-audit            加载/调用/审批全量落盘
 
 **关键决策**
 1. **内置技能来源**：9 个 SKILL.md 打包在程序安装资源（asset），由 `dasep-skill-pack` provider 读取注册
-   （source=`bundled`、首方信任）。**零拷贝进 `.dasep`**。
+ （source=`bundled`、首方信任）。**零拷贝进 `.dasep`**。
 2. **默认不注入**：provider 统一设 `modelInvocable:false` + `userInvocable:true`（不依赖 frontmatter 解析）。
 3. **docx/pptx/xlsx**：不直接挂载 `@deepseek-ai/dsh-skill-office`（它硬编码 invocation=true 且靠动态
-   注入运行时）；在自有 asset **自建 SKILL.md + dasep MCP 工具**，复用其 `assets/` 作参考、
-   LibreOffice Kit 作后端可选引擎，见 §三注记。
+ 注入运行时）；在自有 asset **自建 SKILL.md + dasep MCP 工具**，复用其 `assets/` 作参考、
+ LibreOffice Kit 作后端可选引擎，见 §三注记。
 
 ---
 
@@ -127,30 +126,29 @@ dasep-audit            加载/调用/审批全量落盘
 
 ### 阶段 0 —— 打包资产 + provider 注册（核心，最先做）
 
-> **执行状态（2026-10-17）**：✅ 已落地。9 个 SKILL.md 已写入 `dasep-desktop/assets/<skill-id>/`；
 > `scripts/build-skill-pack.js` 校验通过并生成 `dasep-desktop/assets/skill-pack.json`；
 > `dasep-desktop/host/dasep-skill-pack.ts` 已写好并挂进 `DASEP_HOST_PLUGINS`；`pnpm typecheck:host`
 > 对 provider 零错误（`dasep-auto-tool-profile.ts` / `dasep-capability.ts` / `dasep-meta.ts` 的
 > `*SessionFormRef` 报错为仓库预存问题，与本文件无关）。重跑 `pnpm dev:all` 生效。
 
 1. 新建 `dasep-desktop/assets/<skill-id>/`，存放 **9 个技能的全部打包资产**（含 docx/pptx/xlsx
-   自建版，见 §三注）：
-   - `SKILL.md`（frontmatter 含 `name / description / triggers / allow_tools / permission / risk /
-     write_ops / output_format`；invocation 由 provider 代码统一设，不依赖 frontmatter）；
-   - `skill-pack.json`（build 脚本生成：id / version / risk / slash / tools / permission，供审计与
-     registry 消费）；
-   - docx/pptx/xlsx 的 `SKILL.md` 正文走 dasep MCP 工具（复用 `skill-office/assets/` 作参考，
-     不依赖其动态运行时注入）。
+ 自建版，见 §三注）：
+ - `SKILL.md`（frontmatter 含 `name / description / triggers / allow_tools / permission / risk /
+ write_ops / output_format`；invocation 由 provider 代码统一设，不依赖 frontmatter）；
+ - `skill-pack.json`（build 脚本生成：id / version / risk / slash / tools / permission，供审计与
+ registry 消费）；
+ - docx/pptx/xlsx 的 `SKILL.md` 正文走 dasep MCP 工具（复用 `skill-office/assets/` 作参考，
+ 不依赖其动态运行时注入）。
 2. 写 `scripts/build-skill-pack.js`：
-   - 校验 frontmatter 完整、`allow_tools` 合法、无硬编码密钥 / shell / 高危域名；
-   - 生成 `skill-pack.json`（id / version / risk / slash / tools）；
-   - 写入 `dasep-desktop/assets/skill-pack.json`，随桌面安装资源分发。
+ - 校验 frontmatter 完整、`allow_tools` 合法、无硬编码密钥 / shell / 高危域名；
+ - 生成 `skill-pack.json`（id / version / risk / slash / tools）；
+ - 写入 `dasep-desktop/assets/skill-pack.json`，随桌面安装资源分发。
 3. 新建 **`dasep-skill-pack` provider 插件**（`dasep-desktop/host/dasep-skill-pack.ts`，
-   参照 `skill-office/src/index.ts` 的 provider 契约）：
-   - 读取安装资源 `dasep-desktop/assets/<skill-id>/SKILL.md`，注册 9 个候选技能；
-   - **统一 `invocation: { modelInvocable: false, userInvocable: true }`**（模型不注入、用户 `/` 可引用）；
-   - 经 `scripts/dev-all.js` 的 `DASEP_HOST_PLUGINS` 挂进 **DSH 进程**（同 `dasep-skill-guard`；
-     不是 `dasep.patch.yml`，后者在 dasep-host MiniContext 无 `ctx.skills`）。
+ 参照 `skill-office/src/index.ts` 的 provider 契约）：
+ - 读取安装资源 `dasep-desktop/assets/<skill-id>/SKILL.md`，注册 9 个候选技能；
+ - **统一 `invocation: { modelInvocable: false, userInvocable: true }`**（模型不注入、用户 `/` 可引用）；
+ - 经 `scripts/dev-all.js` 的 `DASEP_HOST_PLUGINS` 挂进 **DSH 进程**（同 `dasep-skill-guard`；
+ 不是 `dasep.patch.yml`，后者在 dasep-host MiniContext 无 `ctx.skills`）。
 4. **不往 `.dasep` 拷贝任何文件**；`~/.dasep/dsh/skills` 保持用户自定义安装通道不变。
 
 **验收**：host 启动后 `ctx.skills` 目录出现 9 个内置技能；模型侧工具/目录**不出现**这 9 个；
@@ -160,15 +158,13 @@ dasep-audit            加载/调用/审批全量落盘
 
 7. 逐个补齐 9 个 `SKILL.md`（触发、依赖工具、权限策略、输出格式、审计要求）。
 8. `dasep-skill-registry` 入库闸门读取 provider 注册的 9 个技能：静态扫描 → 标风险 → 版本快照 →
-   白名单（内置技能走 trusted 通道，仍留审计痕迹）。
+ 白名单（内置技能走 trusted 通道，仍留审计痕迹）。
 9. 斜杠命令：内置技能因 `userInvocable: true` 天然进用户 `/` 菜单（ui-skill）；另在
-   `dasep-common/src/command/config.ts` 登记 9 条 `CommandDescriptor`（`mode='intercept'`）兜底，
-   执行器经 `ctx` 调用对应 MCP 工具。
+ `dasep-common/src/command/config.ts` 登记 9 条 `CommandDescriptor`（`mode='intercept'`）兜底，
+ 执行器经 `ctx` 调用对应 MCP 工具。
 
 ### 阶段 2 —— MCP 工具后端（工作量最大）
 
-> **执行状态（2026-10-17）—— 目录已锁定 + 骨架已落地**：用户拍板**9 个工具全部收进 `dasep-desktop`**
-> （只有 desktop 使用；`dasep-doc-engine` 未来留给知识库，办公工具不蹭它）。已落地：
 > ① `dasep-desktop/tools/office/*.ts` —— 9 技能共 **42 个工具**骨架（name/description/parameters/
 > output/execute 占位 + timeoutMs），工具名与各 SKILL.md `allow_tools` 一一对应；
 > ② `dasep-desktop/host/dasep-office-tools.ts` —— 注册桥（挂 DSH `ctx.tools`，缺失安全 no-op）；
@@ -178,35 +174,35 @@ dasep-audit            加载/调用/审批全量落盘
 > dasep-doc-engine（知识库）+ rag-bridge + rbac。
 
 10. 按 §三映射落地后端（execute 真实现），**归口约定**：
-    - docx/pptx/xlsx → dasep 自有 MCP 工具（word / ppt / sheet 引擎），正文不依赖 skill-office
-      动态注入；`skill-office/assets/` 脚本与检查器作**参考**；LibreOffice Kit 作**可选渲染引擎**（装了才用）；
-    - pdf-tool → pdf 引擎（解析 OCR/拆分合并/抽表/旋转/抽图；禁止自动改加密 PDF）；
-    - xlsx-analyze → sheet 能力（沙箱只读）；
-    - meeting-minutes → byted-mediakit-audio 转写 → 结构化纪要 + 邮件草稿；
-    - kb-qa → `dasep-rag-bridge`（带引用）+ `knowledge-ingest`/`store-vector`（索引）+ `dasep-rbac`（按用户过滤）；
-    - office-translate → LLM 翻译 + doc-engine（批量、保留表格、企业术语库）。
+ - docx/pptx/xlsx → dasep 自有 MCP 工具（word / ppt / sheet 引擎），正文不依赖 skill-office
+ 动态注入；`skill-office/assets/` 脚本与检查器作**参考**；LibreOffice Kit 作**可选渲染引擎**（装了才用）；
+ - pdf-tool → pdf 引擎（解析 OCR/拆分合并/抽表/旋转/抽图；禁止自动改加密 PDF）；
+ - xlsx-analyze → sheet 能力（沙箱只读）；
+ - meeting-minutes → byted-mediakit-audio 转写 → 结构化纪要 + 邮件草稿；
+ - kb-qa → `dasep-rag-bridge`（带引用）+ `knowledge-ingest`/`store-vector`（索引）+ `dasep-rbac`（按用户过滤）；
+ - office-translate → LLM 翻译 + doc-engine（批量、保留表格、企业术语库）。
 11. 每个技能的工具按 `allow_tools` 注册到 DSH（`tools/office` 已落地），供 skill 上下文调用；`skill-pack.json` 的 tools 与 skill-guard 对齐。
 
 ### 阶段 3 —— 安全管控接线
 
 12. `dasep-skill-guard`：按各 skill `allow_tools` 做运行时工具过滤器（permission-matrix 三档映射）。
 13. 写类技能（doc-write / docx / pdf-tool / ppt-maker）接 `dasep-approval` 断点审批（强制）；
-    只读技能（summary / xlsx / kb-qa / translate / minutes）默认关闭审批（可配置开启）。
+ 只读技能（summary / xlsx / kb-qa / translate / minutes）默认关闭审批（可配置开启）。
 14. 所有技能**加载 / 工具调用 / 审批记录**全量落 `dasep-audit`（append-only，hash chain）。
 
 ### 阶段 4 —— 验证
 
 15. 端到端：`pnpm dev:all` → `ctx.skills` 目录出现 9 个内置技能、模型侧不注入、`/` 菜单可见、
-    `/xxx` 才加载正文、调用链无 `.agents` dingtalk 干扰、权限/审批/审计正确。
+ `/xxx` 才加载正文、调用链无 `.agents` dingtalk 干扰、权限/审批/审计正确。
 16. 更新即新构建（provider 读安装资源新版本），**无部署幂等/覆盖/卸载治理**（内置技能不落 `.dasep`）。
 17. 验收清单见 §六。
 
 ### 阶段 5 —— 用户自定义安装通道（与内置并行）
 
 18. `~/.dasep/dsh/skills` 保留为**用户自定义安装**：走 `dasep-asset-market` → `asset-hub` →
-    `skill-registry` → `skill-guard` 落位，**默认注入**（`modelInvocable`/`userInvocable` 由安装者
-    或管理员在 SKILL.md 决定）。增强套件（doc-compare / report-weekly / file-batch / task-breakdown /
-    mail-assist）即走此通道。
+ `skill-registry` → `skill-guard` 落位，**默认注入**（`modelInvocable`/`userInvocable` 由安装者
+ 或管理员在 SKILL.md 决定）。增强套件（doc-compare / report-weekly / file-batch / task-breakdown /
+ mail-assist）即走此通道。
 
 ---
 
@@ -253,26 +249,26 @@ audit: 加载记录 + 工具调用记录（append-only）
 
 | 阶段 | 内容 | 相对工作量 |
 |---|---|---|
-| 0 | 打包资产 + `dasep-skill-pack` provider 注册 + 挂载 | ★ ✅ |
-| 1 | SKILL.md + 斜杠命令 + 注册闸门 | ★★ ✅ |
-| 2 | MCP 工具后端（docx/pdf/xlsx/ppt/转写/RAG/翻译） | ★★★★★ ✅ |
-| 3 | 安全接线（guard/approval/audit） | ★★★ ✅ |
-| 4 | 验证 | ★★ ✅（见下） |
+| 0 | 打包资产 + `dasep-skill-pack` provider 注册 + 挂载 | ★ |
+| 1 | SKILL.md + 斜杠命令 + 注册闸门 | ★★ |
+| 2 | MCP 工具后端（docx/pdf/xlsx/ppt/转写/RAG/翻译） | ★★★★★ |
+| 3 | 安全接线（guard/approval/audit） | ★★★ |
+| 4 | 验证 | ★★ （见下） |
 | 5 | 用户自定义安装通道 / 增强套件 | ★（后续） |
 
-> **完成状态（2026-10）**：阶段 0/1/2/3 已全部落地并通过验证——
+> **完成状态**：阶段 0/1/2/3 已全部落地并通过验证——
 > - 阶段 2：9 技能 42 工具全部接真实后端。PDF（pdf-lib+pdfjs）、docx（docx+mammoth+jszip）、
->   xlsx（SheetJS）、ppt（pptxgenjs+jszip）已**实测通过**（含批量替换/模板填充/目录/修订对比/
->   合并、多表合并对比/异常清洗、PPT 生成与提炼、敏感词合规、原文引用）；内容型工具
->   （summary/write/translate/minutes 的 LLM 部分、sheet_query/formula、ppt_outline/notes）走
->   `tools/office/llm.ts` 管道（桥注入 llm 服务 + 默认模型，可 env `DASEP_OFFICE_LLM_PROVIDER/_MODEL`
->   覆盖），类型全绿；kb 接 doc-engine 检索接入点（`DASEP_KB_SEARCH_CMD`）、权限过滤复用
->   `permission-snapshot`；transcribe 接 meditakit 接入点（`DASEP_MEDIAKIT_TRANSCRIBE_CMD`）。
+> xlsx（SheetJS）、ppt（pptxgenjs+jszip）已**实测通过**（含批量替换/模板填充/目录/修订对比/
+> 合并、多表合并对比/异常清洗、PPT 生成与提炼、敏感词合规、原文引用）；内容型工具
+> （summary/write/translate/minutes 的 LLM 部分、sheet_query/formula、ppt_outline/notes）走
+> `tools/office/llm.ts` 管道（桥注入 llm 服务 + 默认模型，可 env `DASEP_OFFICE_LLM_PROVIDER/_MODEL`
+> 覆盖），类型全绿；kb 接 doc-engine 检索接入点（`DASEP_KB_SEARCH_CMD`）、权限过滤复用
+> `permission-snapshot`；transcribe 接 meditakit 接入点（`DASEP_MEDIAKIT_TRANSCRIBE_CMD`）。
 > - 阶段 3：42 工具已登记 `config/permission-matrix.json`（`officeRead` 28 个 / `officeWrite` 14 个，
->   只读档写组 deny、工作区档允许）；桥内套审计包装 append-only 写 `~/.dasep/logs/office-audit.log`
->   （只记元信息不落内容）。per-skill `allow_tools` 由 DSH `skill` 工具原生强制。
+> 只读档写组 deny、工作区档允许）；桥内套审计包装 append-only 写 `~/.dasep/logs/office-audit.log`
+> （只记元信息不落内容）。per-skill `allow_tools` 由 DSH `skill` 工具原生强制。
 > - 阶段 1：`dasep-common/src/command/config.ts` 已登记 9 条技能斜杠命令
->   （/summary /draft /docx /pdf /table /ppt /minutes /kb /translate，intercept → 触发模型激活技能）。
+> （/summary /draft /docx /pdf /table /ppt /minutes /kb /translate，intercept → 触发模型激活技能）。
 > - 阶段 4：host 与 common 双包类型检查 exit=0；确定性后端 17 项冒烟全过。
 
 > 若需加速，阶段 2 可按「先只读技能（summary/xlsx/kb-qa/translate/minutes），后写类技能」分两批。

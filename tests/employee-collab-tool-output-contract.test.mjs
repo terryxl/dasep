@@ -94,11 +94,12 @@ describe('员工协作工具输出契约（value must be an object 回归）', (
 })
 
 describe('派活幂等（防止重试建出多个主任务）', () => {
-  it('task_assign 有同会话同参数时间窗去重，且命中后直接返回首次结果', () => {
-    assert.match(SRC, /ASSIGN_DEDUP_WINDOW_MS/, '缺幂等窗口常量')
-    assert.match(SRC, /recentAssigns/, '缺去重容器')
+  // 2026-11-30 起改为「落库级 sourceKey」幂等（进程内窗口重启即失效，挡不住重启后重试）。
+  it('task_assign 用落库 sourceKey 去重，命中后直接返回首次结果', () => {
+    assert.match(SRC, /assignBatchKey/, '缺批次指纹函数')
+    assert.match(SRC, /findBySourceKey/, '缺幂等回查')
     assert.match(SRC, /task_assign 幂等命中/, '缺命中日志（应直接返回首次结果而非再次落板）')
-    assert.match(SRC, /recentAssigns\.set\(fp,/, '首次成功必须登记指纹')
+    assert.match(SRC, /sourceKey:\s*`assign:/, '建单时必须写 sourceKey')
   })
 })
 

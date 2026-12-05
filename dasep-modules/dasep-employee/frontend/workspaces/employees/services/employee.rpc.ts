@@ -244,6 +244,8 @@ export const EMPLOYEE_METHODS = {
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   /** 任务执行历史（2026-11-26）：每一次执行（第几次/谁/会话/起止/结果/失败原因） */
   taskAttempts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAttempts`,
+  /** 任务执行次数（2026-12-05）：批量，任务板列表「执行 N 次」 */
+  taskAttemptCounts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAttemptCounts`,
   // S16 任务执行检查点（进度/失败，CAS 保护）
   taskProgress: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskProgress`,
   // S18 群聊聊天室（协作消息落 SQLite）
@@ -1176,6 +1178,9 @@ export function useEmployeeRpc() {
       /** 任务执行历史（2026-11-26）：每一次执行的留痕，任务详情页「执行历史」区块用。 */
       taskAttempts: (taskId: string) =>
         rpc.call<TaskAttemptWire[]>(EMPLOYEE_METHODS.taskAttempts, { args: { taskId } }),
+      /** 批量执行次数（2026-12-05）：任务板列表「执行 N 次」，一次拿全页。 */
+      taskAttemptCounts: (taskIds: readonly string[]) =>
+        rpc.call<Record<string, number>>(EMPLOYEE_METHODS.taskAttemptCounts, { args: { taskIds: [...taskIds] } }),
       // S16：记录进度/失败（CAS 保护；checkpoint 可 null 清空；failed 标失败+重试计数）
       taskProgress: (id: string, expectedRevision: number, patch: { checkpoint?: { note: string; stage?: string; at: number } | null; failed?: { reason: string } }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskProgress, { args: { id, expectedRevision, patch } }),

@@ -3,7 +3,6 @@
 > 编写日期：2026-11-13。对应真源：`dasep-modules/dasep-employee/skills/team-builder/`
 > （`SKILL.md` / `references/draft-method.md` / `capability-catalog.md` / `output-contract.md`），
 > 以及 `backend/src/domain/team-provision/draft-generator.ts`、`backend/src/domain/intent.ts`。
->
 > **这份文件是给人手动点检用的「用户输入语料」，不是运行时提示词的一部分。**
 > 每条 `text` 块都可以整段复制，粘到桌面客户端**内置管家的单聊窗口**里，
 > 命中 `createTeam` 意图后本地调 `employee/teamDraft` 出草案、渲染确认卡。
@@ -35,23 +34,23 @@ P1–P6 文案与本文逐字一致，改任何一段要同时改这两处，别
 从 skill 的推导方法与实现反推，每条语料都按这 7 条写：
 
 1. **必须命中建团队意图**。`domain/intent.ts#isCreateTeamRequest` 是硬规则：
-   文本 ≥ 8 字，且同时命中
-   `/(团队|小组|数字员工|几个人|几个员工|岗位|分工)/` 与
-   `/(创建|新建|建个|建一个|组建|成立|搭一个|搭建|配几个人|配几个|帮我配|按.{0,12}配)/`。
-   本文所有语料统一用收尾句
-   `帮我按上面这个业务组建一个数字员工团队，把这几类活分别交给不同员工来负责。`
-   （「组建」+「数字员工/团队」双命中）。这条不满足，前端不会出确认卡，消息会被当 task 派给管家。
+ 文本 ≥ 8 字，且同时命中
+ `/(团队|小组|数字员工|几个人|几个员工|岗位|分工)/` 与
+ `/(创建|新建|建个|建一个|组建|成立|搭一个|搭建|配几个人|配几个|帮我配|按.{0,12}配)/`。
+ 本文所有语料统一用收尾句
+ `帮我按上面这个业务组建一个数字员工团队，把这几类活分别交给不同员工来负责。`
+ （「组建」+「数字员工/团队」双命中）。这条不满足，前端不会出确认卡，消息会被当 task 派给管家。
 2. **给得出团队名**：自述里带业务主体 / 品牌 / 场景名，且不写「XX 运营团队」这类后缀模板。
-   边界用例 E1 故意不给名字，用来验证回落中性名。
+ 边界用例 E1 故意不给名字，用来验证回落中性名。
 3. **环节可数**：用「每周 / 每单 / 每月 / 每次」写清反复发生的环节，并点明可交付产物
-   （一份表、一份文档、一批文案……）。岗位数 = 自述明确提到几类活，1–6 个，不凑数、不自造。
+ （一份表、一份文档、一批文案……）。岗位数 = 自述明确提到几类活，1–6 个，不凑数、不自造。
 4. **权限档有信号但不写枚举**：产出文件/物料的活写「要出成文件/表格/稿子」，
-   纯核对的活写「只查资料、给结论，不用改任何东西」。
-   用来点检草案里 `workspace-write` / `read-only` 有没有分对，且不应出现 `danger-full-access`。
+ 纯核对的活写「只查资料、给结论，不用改任何东西」。
+ 用来点检草案里 `workspace-write` / `read-only` 有没有分对，且不应出现 `danger-full-access`。
 5. **第一人称口语自述**，不是需求规格书、不是 JSON、不带字段值、不提「管家」。
 6. **长度 ≤ 2000 字**（`TEAM_DRAFT_MAX_BUSINESS_CHARS`），本文每条约 130–260 字。
 7. **同名不复用**：不同语料的团队名线索互相错开；同一环境重复点检会撞名，
-   服务端加后缀属正常，不是 bug（`dasep_roster_name` 永久占用）。
+ 服务端加后缀属正常，不是 bug（`dasep_roster_name` 永久占用）。
 
 ## 3. 行业语料
 
@@ -137,23 +136,23 @@ P1–P6 文案与本文逐字一致，改任何一段要同时改这两处，别
 ## 5. 点检流程与判定口径
 
 1. 打开桌面客户端**内置管家**单聊窗口，整段粘贴一条 `text` 块发送。
-   `ChatPanel#sendMessage` 对 `createTeam` 是在本地拦截（不投喂 DSH 会话），
-   代码没判断当前员工身份；但确认卡与占位文案是管家窗口的引导路径，
-   IM 私聊则由 `CREATE_TEAM_REPLY` 直接兜底、不出方案。按约定走管家窗口点检。
+ `ChatPanel#sendMessage` 对 `createTeam` 是在本地拦截（不投喂 DSH 会话），
+ 代码没判断当前员工身份；但确认卡与占位文案是管家窗口的引导路径，
+ IM 私聊则由 `CREATE_TEAM_REPLY` 直接兜底、不出方案。按约定走管家窗口点检。
 2. 应出现「正在按你的业务生成团队方案…」→ 草案确认卡。
-   若消息被派成任务或走了模型闲聊，先查第 2 节第 1 条的意图正则。
+ 若消息被派成任务或走了模型闲聊，先查第 2 节第 1 条的意图正则。
 3. 看确认卡：团队名、员工数、各岗 `role` / `persona` / `skills` / `capabilities` / 权限档。
-   - 岗位与团队名只能来自这段自述；出现自述里没提的岗位 = 模型套了行业惯例。
-   - `capabilities` 每个名字都必须在当次注入的可用清单里（在册硬拒会整次失败）；
-     `skills` 只能是本机已安装且启用的技能名，未装的会被静默过滤，确认卡不该显示不存在的技能。
-   - 不得出现 `danger-full-access`；不得把内置管家写进员工清单。
-   - 草案里不能有 `model` 字段（跟随全局默认），人设里不应凭空指定模型。
+ - 岗位与团队名只能来自这段自述；出现自述里没提的岗位 = 模型套了行业惯例。
+ - `capabilities` 每个名字都必须在当次注入的可用清单里（在册硬拒会整次失败）；
+ `skills` 只能是本机已安装且启用的技能名，未装的会被静默过滤，确认卡不该显示不存在的技能。
+ - 不得出现 `danger-full-access`；不得把内置管家写进员工清单。
+ - 草案里不能有 `model` 字段（跟随全局默认），人设里不应凭空指定模型。
 4. **草案只是预览**：未点「确认创建」不得有任何写库；服务端拒绝时把原因原样展示，
-   不要自改字段反复重试。
+ 不要自改字段反复重试。
 5. 确认后回报 `teamId` / 员工 id 清单 / `memberCount = 业务员工数 + 1`（内置管家自动进群当 Lead）；
-   群聊会话与 `TEAM.md` 在首次群聊时惰性生成，不是提交时就该有的东西。
+ 群聊会话与 `TEAM.md` 在首次群聊时惰性生成，不是提交时就该有的东西。
 6. 同一环境重复点检会撞团队名/员工名（`dasep_roster_name` 永久占用，删过也不能复用），
-   服务端加后缀属正常结果。
+ 服务端加后缀属正常结果。
 
 ## 6. 语料自检
 
@@ -163,7 +162,7 @@ P1–P6 文案与本文逐字一致，改任何一段要同时改这两处，别
 node -e "const fs=require('fs');const t=fs.readFileSync('docs/dasep/team-builder-sample-prompts.zh.md','utf8');const blocks=[...t.matchAll(/\x60\x60\x60text\n([\s\S]*?)\n\x60\x60\x60/g)].map(m=>m[1]);const O=/(团队|小组|数字员工|几个人|几个员工|岗位|分工)/,A=/(创建|新建|建个|建一个|组建|成立|搭一个|搭建|配几个人|配几个|帮我配|按.{0,12}配)/;const B=/(fsRead|fsWrite|workspace-write|read-only|danger-full-access|mcp__|dasep-employee-team-builder|管家|\"teamName\")/;let bad=0;blocks.forEach((s,i)=>{const errs=[];if(s.trim().length<8)errs.push('过短');if(!O.test(s)||!A.test(s))errs.push('不命中 createTeam');if(s.length>2000)errs.push('超长');if(B.test(s))errs.push('混入运行时字段');if(errs.length){bad++;console.log('FAIL #'+(i+1),errs.join(','))}});console.log('blocks='+blocks.length,'fail='+bad)"
 ```
 
-期望：`blocks=9`、`fail=0`（P1–P6 六条 + E1–E3 三条；R1/R2 是行内反例，故意不进语料块）。
+期望：`blocks=9`、`fail=0`。
 
 > 如果要把它接成常驻守护测试，照 `tests/permission-user-prompts.test.ts` 的写法，
 > 把上面的意图判定换成直接 import `isCreateTeamRequest`（`domain/intent.ts`，零 ticket-core 依赖）

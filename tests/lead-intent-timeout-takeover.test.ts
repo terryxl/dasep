@@ -100,6 +100,46 @@ test('问询超时/未作答 → 不建任务、不派活，只播报「未创�
   assert.ok(h.calls.messages.some((m) => m.includes('未创建任何任务')))
 })
 
+test('真人拒绝指定 → 管家自动指派最合适的人（不回退管家、不留未分配）', async () => {
+  const h = harness({
+    candidates: [
+      { id: 'lead-1', name: '管家', role: '团队管家', readonly: false },
+      { id: 'worker-1', name: '前端开发工程师', role: '前端开发', readonly: false },
+    ],
+    answer: { answers: [{ id: 'lead-intent-assignee', selected: ['拒绝指定（由管家自动指派最合适的人）'] }] },
+  })
+  await h.chooser(h.event)
+  assert.equal(h.calls.createTask, 1)
+  assert.equal(h.calls.claim, 1)
+  assert.equal(h.calls.dispatch, 1)
+  assert.ok(h.calls.messages.some((m) => m.includes('指派给 @前端开发工程师')))
+})
+
+test('真人拒绝指定但团队无可用成员 → 不建任务、如实播报', async () => {
+  // 装配建人能力，让选择框真的挂出来（否则无候选 + 无 provision 时会直接跳过）
+  const calls = { createTask: 0, claim: 0, dispatch: 0, settled: 0, messages: [] as string[] }
+  const deps: LeadIntentAssigneeChooserDeps = {
+    listCandidates: async () => [],
+    teamName: async () => '云栖软件交付团队',
+    teamLeadId: async () => 'lead-1',
+    sendMessage: async (_teamId, content) => { calls.messages.push(content); return {} },
+    createTask: async (input) => { calls.createTask += 1; return { id: 'task-new', title: input.title, revision: 1, status: 'pending', ownerId: input.ownerId } },
+    claimTask: async () => { calls.claim += 1 },
+    dispatchTask: async () => { calls.dispatch += 1 },
+    provision: async () => ({ id: 'new-1', name: '新员工' }),
+    ask: async () => ({ answers: [{ id: 'lead-intent-assignee', selected: ['拒绝指定（由管家自动指派最合适的人）'] }] }) as never,
+    log: () => undefined,
+  }
+  const chooser = createLeadIntentAssigneeChooser(deps)
+  await chooser({
+    teamId: 'team-1', leadEmployeeId: 'lead-1', goal: '根据工作空间下的文档，开发H5 网页',
+    intentId: 'intent-1', senderName: '真人', trigger: 'discussion',
+  })
+  assert.equal(calls.createTask, 0, '无成员可接手 → 绝不建单')
+  assert.equal(calls.claim, 0)
+  assert.ok(calls.messages.some((m) => m.includes('没有可接手的成员')))
+})
+
 test('即使候选里混进 Lead 本人，选中也拒绝落单（handOff 入口硬拦）', async () => {
   const h = harness({
     candidates: [{ id: 'lead-1', name: '管家', role: '团队管家', readonly: false }],

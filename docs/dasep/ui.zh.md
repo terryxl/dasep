@@ -11,12 +11,12 @@
 ## 2. 核心设计
 
 - **kind = 点分业务域**（如 `command.summary` / `approval.pending` / `approval.result` /
-  `notify.platform`），**不再设单独 type**（kind 已表达域 + 子类；与 ws 下行 type 统一）。
+ `notify.platform`），**不再设单独 type**（kind 已表达域 + 子类；与 ws 下行 type 统一）。
 - **channel 控展示位**：`chat`（聊天窗口系统/命令消息气泡）/ `notification`（通知中心）/
-  `inbox`（待办收件箱）/ `system`（系统状态）。
+ `inbox`（待办收件箱）/ `system`（系统状态）。
 - **UI 与模型回复链路解耦**：命令拦截结果**不走模型回复链路**（DSH 的 assistant 消息带模型
-  `source`，dasep 伪造 = 违反"不改 DSH"铁律）。经 `ctx.dasepUi` 独立上抛，UI 渲染成
-  "系统/命令消息"气泡——同聊天窗口，但来源不同、样式可区分。
+ `source`，dasep 伪造 = 违反"不改 DSH"铁律）。经 `ctx.dasepUi` 独立上抛，UI 渲染成
+ "系统/命令消息"气泡——同聊天窗口，但来源不同、样式可区分。
 
 ## 3. 报文（`UiMessageDto`）
 
@@ -76,18 +76,18 @@ ctx.dasepUi = new UiMessageBus((ev, dto) => ctx.emit(ev, dto), dto => uiServer.b
 断网 / 联网由 `ctx.dasepNetwork`（`dasep-core/network/NetworkMonitor`，OS 网卡 + 云端探测
 聚合判定）单一权威状态驱动；host 装配时订阅状态变化：
 - **断网**：`kind:'network.offline'`（`channel:'system'`）→ 通知"网络已断开，云端请求将暂停"；
-  同时 emit `dasep/network/offline` 事件（各模块降级）。
+ 同时 emit `dasep/network/offline` 事件（各模块降级）。
 - **联网**：`kind:'network.online'`（`channel:'system'`）→ 通知"网络已恢复，相关服务将自动恢复"；
-  同时 emit `dasep/network/online` 事件（各模块订阅自己恢复——如云端 ws 重连）。
+ 同时 emit `dasep/network/online` 事件（各模块订阅自己恢复——如云端 ws 重连）。
 - **断网闸门**：`DasepHttpClient` 构造注入 `networkGuard`（登录 / 刷新时挂
-  `ctx.dasepNetwork.isOnline`），所有经全局 client 的请求（模型配置 / 遥测 / 授权 / 权限等云端
-  API）在离线时**短路不发起**，直接返回"网络离线"；模型调用由 DSH 自身处理（不干预）。
+ `ctx.dasepNetwork.isOnline`），所有经全局 client 的请求（模型配置 / 遥测 / 授权 / 权限等云端
+ API）在离线时**短路不发起**，直接返回"网络离线"；模型调用由 DSH 自身处理（不干预）。
 
-## 7. 待办（UI 接收端，自研 React）
+## 待优化
 
 - **UI 接收端**（`dasep-desktop`，自研 React）：经本地 WS 连 `127.0.0.1:<ui.localWsPort>`
-  （host 已起 server），订阅 `dasep/ui/message` 下行，按 `kind` 渲染、按 `channel` 定位——
-  chat 系统消息气泡 / notification 通知中心 / inbox 待办收件箱。部分子组件可复用 DSH。
+- （host 已起 server），订阅 `dasep/ui/message` 下行，按 `kind` 渲染、按 `channel` 定位——
+- chat 系统消息气泡 / notification 通知中心 / inbox 待办收件箱。部分子组件可复用 DSH。
 - **更多上抛来源**：后续插件新增"往 UI 抛"时，直接 `ctx.dasepUi.push(dto)`，kind 追加到
-  `UI_KIND`，业务放对应插件 sections。
+- `UI_KIND`，业务放对应插件 sections。
 - **配置**：`ui.localWsPort`（默认 3188）可配（见 `config.zh.md`）。

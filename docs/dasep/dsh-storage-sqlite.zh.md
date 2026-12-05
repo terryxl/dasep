@@ -2,7 +2,6 @@
 
 > 主题：让 DSH（deepseek-harness，`vendor/deepseek-harness`）的**持久化 KV 存储层**改用 SQLite，并开启 WAL；
 > 覆盖本地开发（`dev:all`）与生产客户安装两套形态。
-> 状态：**已实施（2026-10-11）** —— `~/.dasep/dsh/storages/sqlite/main.db` 已启用并开启 WAL，
 > 会话投影等 domain 数据已落库。下方 §一~§六为当初的方案依据（仍适用）；实施落地与
 > DASEP 自有的会话/消息元数据表（`dasep_session_meta` / `dasep_message_meta`）见
 > [`dasep-metadata-storage.zh.md`](./dasep-metadata-storage.zh.md)。
@@ -18,7 +17,7 @@ DSH 是 DASEP Desktop 的会话/Agent 底座（`pnpm dsh --profile dasep --patch
 2. 开启 SQLite **WAL** 模式；
 3. 明确本地开发与生产客户安装**两套配置都生效**的方式。
 
-用户已确认的边界（2026-10-11）：
+用户已确认的边界：
 
 - **仅持久化 KV 层**切 SQLite；**会话日志（对话历史）保持 JSONL**——DSH 无 SQLite 会话日志后端，切换需自研，本轮不做。
 - **不改 vendor**；SQLite 优化 PRAGMA 只取 DSH 现成的 `WAL` + 默认值，不追加 `busy_timeout`/`synchronous` 等（要追加需改 `storage-sqlite` 源码，另议）。
@@ -38,11 +37,11 @@ DSH 的"会话存储"分三层，分布在 `vendor/deepseek-harness/packages/`�
 依据（只读 vendor，不改动）：
 
 - `packages/bundle/base/cordis.patch.yml`：
-  - `session-persistence-jsonl` → `root: !!js dshHomePath('sessions')`
-  - `storage-json` → `root: !!js dshHomePath('storages')`
-  - `storage-domain` → `config: { backend: json }`
-  - `session-query-sqlite` → `config: { path: ':memory:', openAt: never }`
-  - **没有** `storage-sqlite` 行（后端存在但默认未启用）。
+ - `session-persistence-jsonl` → `root: !!js dshHomePath('sessions')`
+ - `storage-json` → `root: !!js dshHomePath('storages')`
+ - `storage-domain` → `config: { backend: json }`
+ - `session-query-sqlite` → `config: { path: ':memory:', openAt: never }`
+ - **没有** `storage-sqlite` 行（后端存在但默认未启用）。
 - `packages/storage/storage-sqlite/src/index.ts`：后端注册名 `sqlite`；`Config` 有 `path`（必填）与 `journalMode`（默认 `wal`）。
 - `packages/storage/storage-sqlite/src/schema.ts`：`configureDatabase` 只执行两项 PRAGMA——`PRAGMA foreign_keys = ON`、`PRAGMA journal_mode = <WAL|delete|truncate|persist>`；**未设置** `busy_timeout`/`synchronous`/`cache_size`/`wal_autocheckpoint` 等。
 - `packages/storage/storage-domain/src/index.ts`：`backend` 是 `z.string()`，路由到 storage hub 上注册的后端名；`backend: 'sqlite'` 即切到 SQLite 后端。
@@ -125,8 +124,8 @@ node scripts/dev-all.js --ensure-dsh-env   # link storage-sqlite + 重写 profil
 
 - **WAL**：`storage-sqlite` 的 `journalMode` 默认 `wal`，本方案显式写 `journalMode: wal`，已开启。
 - **其余优化 PRAGMA**（`busy_timeout`、`synchronous=NORMAL`、`cache_size`、`wal_autocheckpoint`、`mmap_size` 等）：DSH 的 `storage-sqlite` **当前未设置**，且本轮**不改 vendor**，故保持 SQLite 默认值。
-  - 若后续需要追加：改 `vendor/deepseek-harness/packages/storage/storage-sqlite/src/schema.ts` 的 `configureDatabase`（追加 PRAGMA）。此为 vendor 改动，须单独确认，且升级 vendor 时有冲突风险。
-  - 候选追加项（参考）：`PRAGMA busy_timeout = 5000`（本地单写者并发小，防锁）、`PRAGMA synchronous = NORMAL`（WAL 下均衡吞吐与持久性）、`PRAGMA cache_size = -16000`（约 16 MiB 页缓存）、`PRAGMA wal_autocheckpoint = 1000`。
+ - 若后续需要追加：改 `vendor/deepseek-harness/packages/storage/storage-sqlite/src/schema.ts` 的 `configureDatabase`（追加 PRAGMA）。此为 vendor 改动，须单独确认，且升级 vendor 时有冲突风险。
+ - 候选追加项（参考）：`PRAGMA busy_timeout = 5000`（本地单写者并发小，防锁）、`PRAGMA synchronous = NORMAL`（WAL 下均衡吞吐与持久性）、`PRAGMA cache_size = -16000`（约 16 MiB 页缓存）、`PRAGMA wal_autocheckpoint = 1000`。
 
 ---
 

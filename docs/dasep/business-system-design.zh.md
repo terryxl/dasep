@@ -1,6 +1,5 @@
 # 业务系统 / OpenAPI / 连接器 三层设计（dasep-business）
 
-> 状态：讨论定稿（未实现）。本文档把「本地得到 OpenAPI → 创建业务系统 → 管理用户凭据 → 本地起 MCP → 真连业务系统」整条链路的设计拍板，并明确与「全域数映」的关系。
 > 设计评审结论：**无阻塞性冲突**，大部分可落在 dasep 既有骨架上；仅在实现期需确认几处 host/模块运行时边界（见 §9）。
 
 ---
@@ -204,4 +203,3 @@ openapi-forge 技能维持 11 个工具（7 契约生成（含 openapi_import_co
 | 密钥库 | `~/.dasep/openapi-forge/secrets.json` | AES-256-GCM vault |
 | 本地 MCP server | `tools/openapi-forge/local-mcp-server.mjs` | 零依赖子进程 |
 | 全域数映 | `dasep-business` 的 `biz.overview` 工作区 | 消费者，当前 mock |
-

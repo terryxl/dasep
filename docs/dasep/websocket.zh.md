@@ -41,7 +41,7 @@ any ──close()──> closed（终态，停止心跳与重连）
 - **重连**：指数退避 `min(baseDelayMs * 2^(attempt-1), maxDelayMs)`（默认 1s→30s）；`maxAttempts` 缺省无限；达上限进入 `closed`。
 - 端点可注入**取值函数**（`endpoint: WsEndpointDto | () => Promise<WsEndpointDto>`）——每次建连现取，token 过期可自动刷新重取。
 
-## 5. 端点获取注入与装配（已落地）
+## 5. 端点获取注入与装配
 
 **装配点在 `dasep-remote-client`**（与云端 SDK 同处，`installSdks` 一并装配）：
 
@@ -51,7 +51,7 @@ any ──close()──> closed（终态，停止心跳与重连）
   createWsLifecycle({ endpoint: () => (await wsEndpointSdk.get()).endpoint, ... })
     → 挂 ctx.dasepWs → connect()（失败不阻断，状态机转 reconnecting/closed）
   ```
-  `endpoint` 为**取值函数**——每次建连现取，token 过期 / 断线重连自动重取刷新。
+ `endpoint` 为**取值函数**——每次建连现取，token 过期 / 断线重连自动重取刷新。
 - **单机**：无 `saas.baseUrl` / 无 HTTP 客户端 → 跳过装配 → `ctx.dasepWs` undefined，消费方判空降级（R4）。
 - **登出**：`host/logout.ts` 已含 `ctx.dasepWs?.close()`（终态，停心跳与重连）。
 
@@ -97,12 +97,12 @@ ctx.on('notify.platform', (e: WsInboundEnvelope) => { /* 平台通知触达管�
 - 三方业务系统待审业务推送：`dasep-approval` 订阅 `approval.pending` / `approval.result`（当前占位，见 `dasep-approval/src/sections/ws-inbound.ts`）。
 - 平台级通知：`dasep-notify` 订阅 `notify.platform` + 未知兜底 `dasep/notify/message`（当前占位）。
 - 服务端（`dasep-saas/api/dasep-connector-hub`）已落地**云端 WS 长连接网关 + 取端点 API 闭环**：
-  - **取端点 API**：`GET /api/v1/ws/endpoint`（scope + Bearer access_token，userId 由服务端解析、不信任客户端传参）→ 返回 `{ wsUrl, token, expiresAt, heartbeatIntervalMs }`；
-  - **token 签发 / 验签**：`src/ws/ws-token.ts`（HMAC-SHA256，连接专用 token，payload uid/exp/iat）；签名密钥 `WS_TOKEN_SECRET`；
-  - **握手鉴权（双通道）**：配置 `WS_TOKEN_SECRET` → 验签（生产形态）；否则回落 `WS_TOKENS` 静态映射（联调）；无效 / 缺 token 一律 `4401`；
-  - **连接管理**：`userId → [WS]` 映射，按 userId 下行（`sendToUser` / `broadcastToUsers` / `broadcastAll`），断线清理；
-  - 客户端侧 `WsClient` 心跳 / 重连，服务端不做；
-  - 取端点 API 鉴权联调用 `WS_ACCESS_TOKENS`（静态映射），生产接云端 token 校验服务。
+ - **取端点 API**：`GET /api/v1/ws/endpoint`（scope + Bearer access_token，userId 由服务端解析、不信任客户端传参）→ 返回 `{ wsUrl, token, expiresAt, heartbeatIntervalMs }`；
+ - **token 签发 / 验签**：`src/ws/ws-token.ts`（HMAC-SHA256，连接专用 token，payload uid/exp/iat）；签名密钥 `WS_TOKEN_SECRET`；
+ - **握手鉴权（双通道）**：配置 `WS_TOKEN_SECRET` → 验签（生产形态）；否则回落 `WS_TOKENS` 静态映射（联调）；无效 / 缺 token 一律 `4401`；
+ - **连接管理**：`userId → [WS]` 映射，按 userId 下行（`sendToUser` / `broadcastToUsers` / `broadcastAll`），断线清理；
+ - 客户端侧 `WsClient` 心跳 / 重连，服务端不做；
+ - 取端点 API 鉴权联调用 `WS_ACCESS_TOKENS`（静态映射），生产接云端 token 校验服务。
 
 ## 9. 后续扩展
 

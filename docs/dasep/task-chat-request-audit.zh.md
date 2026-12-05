@@ -7,8 +7,6 @@
 > 结论所用源码：`dasep-component/src/chat-view/store/sessionListStore.ts`、
 > `sessionActivityStore.ts`、`dasep-desktop/src/App.tsx`、`hooks/useSidebarSessions.ts`、
 > `pages/Chat.tsx`、`store/cloudLinkStore.ts`、`dasep-employee/frontend/lib/pending-watch.ts`
->
-> **增补（2026-11-14）**：§8–§12 基于**第二份样本**（点开「任务对话」瞬间的截图 22 条），补齐 §1–§7 未覆盖的「会话打开链路」「重复链路的结构性根因」「4s 空轮询」，并给出增补后的优先级与验收口径。两份样本是同一页面的两个相位（停留期 / 打开期），**合起来才是完整链路**；增补结论均已回读源码逐项核对（`sessionListStore.ts`、`client.ts`、`useChatSession.ts`、`useModelCatalog.ts`、`useSessionPermission.ts`、`useSidebarSessions.ts`、`main.tsx`、`PermissionAskBar.tsx`、`userQuestionStore.ts`、`Topbar.tsx`）。**§13 另记录 §4.1 R1–R4、§4.2 R5 与云状态轮询的实施结果（代码已落地、未改 vendor）。**
 
 ---
 
@@ -17,7 +15,7 @@
 **41 个请求里，真正带来新信息的只有 12 个左右；其余 29 个是「同一份没变的数据被重复搬运」。**
 
 - `session/list` 被拉了 **9 次**，每次响应 **198,181 B**，**9 次响应体字节级完全相同**（sha1 去 rpcId 后同一哈希 `8b5cad48`）。
-  合计 **1.79 MB / 6.9 秒服务端耗时**，占整个抓包响应体的 **约 90.7%**。
+ 合计 **1.79 MB / 6.9 秒服务端耗时**，占整个抓包响应体的 **约 90.7%**。
 - `dasep-meta/sessionMeta/list` 同样 **9 次 × 19,750 B，9 次完全相同**；`dasep-session/listDeleted` **9 次 × 113 B，全为 `{ids:[]}`**。
 - 这三个接口是**固定三件套**，一起被触发 9 次。它们的数据只在「置顶 / 改名 / 删除」时才会变，而这 122 秒里一个都没变。
 - 冷启动时 `dasep-employee/employee/sessionIds` 被**并发打了 2 次**（间隔 3 ms，响应相同）。
@@ -136,15 +134,15 @@
 
 | 触发 | 代码 | 是否全量（带 aux） |
 |---|---|---|
-| 首次挂载 | `useSessionList()` → `refreshSessionList()` | ✅ 全量 |
-| 窗口 `focus` / `visibilitychange` | 同上 | ✅ 全量 |
-| 当前会话变化 | `App.tsx` → `setActiveSession(session)` → `sessionActivityStore` → `refreshSessionList()` | ✅ 全量 |
-| 新建 / fork 会话成功 | `useChatSession#createNewSession` | ✅ 全量 |
-| 首条提问自动命名后 | `useChatSession#submit` → `autoTitleFromFirstQuestion().then(refreshSessionList)` | ✅ 全量 |
-| 改名 / 删除 / 撤销归档 / 归档后恢复 | `useSidebarSessions`、`WorkspaceExplorer`、`SessionTitleBar` | ✅ 全量 |
-| 一轮回合结束（500ms 后） | `Chat.tsx#refreshAfterTurn` | ⚠️ `aux:false`（只 `session/list`） |
-| 后台会话运行中 3s 轮询 | `sessionActivityStore#POLL_MS=3000` | ⚠️ `aux:false` |
-| 员工页当前会话切换 | `useEmployeeActivity` | ⚠️ `aux:false` |
+| 首次挂载 | `useSessionList()` → `refreshSessionList()` | 全量 |
+| 窗口 `focus` / `visibilitychange` | 同上 | 全量 |
+| 当前会话变化 | `App.tsx` → `setActiveSession(session)` → `sessionActivityStore` → `refreshSessionList()` | 全量 |
+| 新建 / fork 会话成功 | `useChatSession#createNewSession` | 全量 |
+| 首条提问自动命名后 | `useChatSession#submit` → `autoTitleFromFirstQuestion().then(refreshSessionList)` | 全量 |
+| 改名 / 删除 / 撤销归档 / 归档后恢复 | `useSidebarSessions`、`WorkspaceExplorer`、`SessionTitleBar` | 全量 |
+| 一轮回合结束（500ms 后） | `Chat.tsx#refreshAfterTurn` | `aux:false`（只 `session/list`） |
+| 后台会话运行中 3s 轮询 | `sessionActivityStore#POLL_MS=3000` | `aux:false` |
+| 员工页当前会话切换 | `useEmployeeActivity` | `aux:false` |
 
 > 抓包里**没有出现**「单独一次 `session/list`」的轮询形态（3s 等间隔），说明这 122 秒内没有后台会话在跑——所有 9 次都是**事件驱动**的。
 
@@ -255,10 +253,10 @@ if (includeAux || now - lastAuxAt > AUX_TTL_MS) { ...拉 meta + 墓碑... }
 1. **复现**：Chrome DevTools → Network（勾选 Preserve log）→ 点一次侧栏「任务对话」→ 导出 HAR（Export HAR）。
 2. **判定冗余**：按 URL 聚合并去掉 `rpcId` 后比哈希；同一 URL 多次响应哈希相同 = 该次请求没有带回新信息。
 3. **验收指标**（改完应看到）：
-   - 一次点击的请求数：**41 → 约 12**（122 秒窗口内含 2 拍轮询）；
-   - `session/list` 次数：**9 → ≤2**，单次体积 **≤80 KB**；
-   - `sessionMeta/list` / `listDeleted` 次数：**9 → ≤1**；
-   - 首屏到侧栏可交互：取决于 `session/list` 耗时（当前 0.4–1.5 s），应同步下降。
+ - 一次点击的请求数：**41 → 约 12**（122 秒窗口内含 2 拍轮询）；
+ - `session/list` 次数：**9 → ≤2**，单次体积 **≤80 KB**；
+ - `sessionMeta/list` / `listDeleted` 次数：**9 → ≤1**；
+ - 首屏到侧栏可交互：取决于 `session/list` 耗时（当前 0.4–1.5 s），应同步下降。
 
 ---
 
@@ -400,82 +398,6 @@ document.addEventListener("visibilitychange", onVisible);
 
 ---
 
-## 13. 实施记录（2026-11-14）：§4.1 R1–R4 + §4.2 R5 + 云状态轮询
-
-> 按用户口径「先把 4.1 里面的几个改完」的实际落地结果。前面 §1–§12 的**分析与建议保持原样**，
-> 本节只记录「哪些已改、落在哪、验证到什么程度、还差什么」。所有改动都在自有侧，**未碰 vendor / DSH**。
-
-### 13.1 改动清单
-
-| 编号 | 改法 | 落点 |
-|---|---|---|
-| **R1** | aux 段改真门禁：`if (forceAux \|\| now - lastAuxAt > AUX_TTL_MS)`，删掉原 `includeAux \|\|` 的无条件短路。事件驱动路径（mount / focus / setActiveSession）不再陪跑元数据 + 墓碑；首次 `lastAuxAt=0` 必拉；写操作 `force:true` 强制拉真值 | `dasep-component/src/chat-view/store/sessionListStore.ts#fetchAll` |
-| **R2** | `session/list` 结果做**内容指纹**（只取 `SessionListItem` 声明面，不含 projections）；连续相同按 `0 / 1.5s / 4s / 10s / 20s` 递增复用窗口跳过请求，内容一变立即归零，封顶 20s 保证「别处新建会话」最多 20s 可见 | 新增 `sessionListThrottle.ts` + `sessionListStore.ts#refreshSessionList` |
-| **R3** | `fetchEmployeeSessionIds` 补模块级 in-flight Promise（原来只有 10s 时间戳缓存），并发入口共用同一个请求 | `dasep-desktop/src/hooks/useSidebarSessions.ts` |
-| **R4** | 复用窗口顺带合并启动 1.7s 内第 2 组全量刷新；`inflight` 单飞保留，并新增「**force 不复用非 force 的 in-flight**」（否则写操作会复用一次普通刷新、跳过 aux 真值） | `sessionListStore.ts#refreshSessionList` |
-| **R5** | `dasep-config/get` 返回值捎带 `logLevel`（真源同为 `config/app.json` 的 `logging.level`，经 `normalizeLogConfig` 归一化）；前端 `initUiLogLevel` 改读 `getDesktopConfig()`（已有模块级 TTL + 单飞），启动期不再单独发 `dasep/log/level` | `dasep-desktop/host/dasep-config.ts`、`dasep-component/src/chat-view/services/log.ts` |
-| **云状态** | `dasep-cloud/status` 去掉 60s `setInterval` 与窗口 focus 补拍，改为**页面打开只检测一次**（模块级 `checked`，胶囊卸载/重挂也不再发第二次） | `dasep-desktop/src/store/cloudLinkStore.ts` |
-
-### 13.2 刻意保留的边界（为什么不一刀切）
-
-- **写操作必须 `force`**：`autoTitleFromFirstQuestion` 后要等标题落库再刷新（源码有明确顺序注释）、改名失败回滚要拿 aux 真值、`setSessionWorkspace` 后分组要立刻挪窝、新建 / fork / 撤销归档要立即出现在侧栏 —— 共 **10 处**调用点已显式传 `{ force: true }`。
-- **高频轮询不受复用窗口约束**：`aux:false` 的 3s running 轮询、回合结束 500ms 补刷、员工页切换，目的就是刷 `running` 状态，合并掉会让转圈不更新；它们仍受 aux TTL 门禁保护。
-- **没做 R8（响应瘦身）/ R10（条件请求）**：落点在 DSH `session/list` 投影层，属 vendor，本项目铁律不允许改。R2 的自有侧近似**只能压次数、不能压单次体积** —— 这是 §6 验收指标里「单次 ≤80 KB」目前**仍未达成**的原因。
-- 云状态登录/登出后不再自动变色，是本次「只在打开时检测一次」口径明确接受的取舍。
-
-### 13.3 预期收益（按 §1.3 的 9 个时间点模拟）
-
-| 接口 | 改前 | 改后 | 说明 |
-|---|---:|---:|---|
-| `sessionMeta/list` + `listDeleted` | 各 9 | 各 **1** | R1 完全消除陪跑（TTL / force 才拉） |
-| `session/list` | 9 | **5** | R2 + R4；回归测试用 HAR 时间点跑出 5 次 |
-| `employee/sessionIds` | 2 | **1** | R3 |
-| `dasep/log/level` | 1 | **0** | R5 并入 config/get（后者启动期本来就要发、且单飞） |
-| `dasep-cloud/status` | 3 | **1** | 用户口径：只在打开时检测一次 |
-
-> 体积估算：约省 `4×198 KB`（session/list）`+ 8×19.7 KB`（元数据）`≈ 0.95 MB / 1.97 MB（约 48%）`。
-> 剩余 4 次 `session/list` 是「数据没变但仍需真拉以确认别处变更」的成本，要彻底归零只能靠服务端条件请求（§5 P2 / R10）。
-
-### 13.4 验证与生效
-
-- 新增 `tests/session-list-refresh-dedupe.test.ts`：**6/6 过**（窗口阶梯、指纹忽略 projections、streak 归零、force/高频/无基线绕过、HAR 9→5 模拟、数据变化立即恢复）。
-- 相关既有回归 **21/21 过**（含 `model-config-refresh`、`employee-session-restart`）。
-- 三端类型检查全过：`dasep-component/tsconfig.check.json`、`dasep-desktop/tsconfig.json`、`dasep-desktop/tsconfig.host.json`。`dasep-desktop/host/*.ts` 由 DSH 经 `file://` 原生 type-stripping 直接加载，**无编译步骤**。
-- **生效需重跑 `pnpm dev:all`**：host 插件改动必须重启 DSH；`dev-all` 启动时会重跑 `build-module-frontends` + `build:web` 重新生成 `vendor-shim.js`，component 源码改动随之进入 dev 伺服的 dist。
-- 本次没有新增跨包运行时具名导入，`keepExportsAtRuntime.ts` 无需补；模块前端产物无改动。
-
-### 13.5 同日追加：会话模型写入口径、页面级巡检、请求总闸
-
-用户按 Network 面板逐条点名后的处理（均为自有侧）：
-
-| 用户点名 | 处理 |
-|---|---|
-| `dasep-meta/sessionMeta/setModel` | **只有用户在输入框下面主动选模型才允许写库**。`ModelPicker` 的「进会话读库回显」改为纯本地回显 + `session/selectModel` 下发（不再调 `select()` ⇒ 不再写库）；`useChatSession` 的「会话就绪自动补同步」整条去掉；`syncModelToSession`（仅 submit 新建会话时用）去掉 `setSessionModel`，只保留 `selectModel` 装配。库里取不到模型 → 清空本地指针，`current` 回落 `catalog.default`（设置·模型与智能主模型），不写库。 |
-| `dasep-employee/employee/taskPendingSummary` | 巡检从 bundle `activate` 移到 `workspaces/employees/Employees.tsx` 的挂载 effect，`cleanup` 调 `stop()`；只在数字员工主页停留期间运行，离开即销毁。 |
-| `dasep-session/listDeleted` | **已由 §13.1 R1 解决**：它是 aux 三件套之一，只有首次挂载 / 5min TTL / 写操作 force 才拉，不再随 focus、切会话陪跑；全仓只有 `sessionListStore.ts#fetchAll` 一个调用点。 |
-| `dasep-approval/ticket-list` | `taskCenterStore.ts#pollOnce` 加总闸 `if (listeners.size === 0) return`。原先只有 `syncPolling()` 做「无订阅者停表」，裁决后主动刷新 / 手动刷新仍可能在面板关闭时打一发；现在门控下沉到 `pollOnce` 本身，同拍的 `dasep-task/list`、`approval/pending` 一并受控。 |
-| `dasep-cloud/status` | 见 §13.1「云状态」：60s 定时器 + focus 补拍已删，只在页面打开时检测一次。 |
-
-> **保留项**：回显时仍需 `session/selectModel` 把该会话存的模型装到 DSH 会话（否则对话级模型失效），它不是 `sessionMeta/setModel` 写库请求。
-> **仍未做**（属 §11 待评审项，本次未点名）：两条 4s 空轮询降频。
-> **§16 已补**：`sessionMeta/get` 的模块级 TTL + 跨桶单飞（`session/projections` ×2 会话内共享此前已随 sessionStateStore 落地）。
-
-### 13.6 同日追加：审批状态轮询设置（设置 · 通用 · 「业务审批」块）
-
-用户点名 `dasep/approval/pending` 并要求做成开关 + 频率（默认关 / 默认 30s）。澄清：该接口**不属于 dasep-business 模块**，是壳的审批通道（`host/dasep-approval.ts`），两个轮询方为 ① 聊天页 `PermissionAskBar`（空闲 4s / 执行中 800ms，**主要来源**）② 任务中心 `taskCenterStore`（仅面板打开时 3s 综合拍，已有无订阅者总闸）。
-
-实现（同日用户三口径：两项合并成一项联动、开关开才显示秒数、不显示已保存/未保存、放最底部独立「业务审批」块）：
-
-- 新增 `dasep-component/src/chat-view/store/approvalPollStore.ts`：config.yml 顶层键 `approvalPoll`（`{ enabled: false, idleSec: 30 }`）；`getApprovalPollConfig()` 同步读（schedule 每拍现读）+ `subscribeApprovalPoll`（开关打开时唤醒已停摆的空闲循环）+ `initApprovalPollConfig()` 幂等读 + `setApprovalPollConfig()` 乐观写（**整键替换**防浅合并冲掉另一半）。
-- `PermissionAskBar.tsx`：`schedule()` 重写 —— 快拍路径不变；空闲期 `enabled=false`（默认）**不排慢拍**（零后台请求，只在挂载/切会话拍一拍；新回合开始时 `working` 变化重启 effect 立即拍，审批条不丢），`enabled=true` 按 `idleSec` 定时拍；先清旧定时器防堆叠。`POLL_MS_IDLE` 常量删除。
-- `GeneralSettings.tsx`：页面最底部新增独立「**业务审批**」卡片，单行「审批状态轮询」= Toggle + 联动秒数输入（开显示 / 关隐藏；blur/Enter 提交、5–3600 夹取、越界闪红边；改动直接保存，无已保存/未保存提示）。
-- **`dasep-storage/desktop-config.ts`：`DESKTOP_CONFIG_SCHEMA` 登记新键 `approvalPoll`** —— validatePatch 对未知 key 整体拒绝，不登记 `dasep-config/set` 会全部失败（踩前人 `employeeModule` 占位键先例）。
-- 任务中心面板打开时的 3s 综合拍**不受本设置约束**（用户主动展开看 + 总闸已控）。
-
-验证：storage `tsc -p tsconfig.json`（真编译 dist）、component `tsconfig.check.json`、desktop `tsconfig.json` + `tsconfig.host.json` 全过；`pnpm build:web` EXIT=0（20.7s）；vendor-shim 269 导出与全模块产物逐名比对零缺失（未新增跨包根导出，keepExports 无需动）。**生效需重跑 `pnpm dev:all`**（storage dist + 壳 dist 都变了）。
-
----
-
 ## 14. 专章：`/api/session/list` 到底是什么、谁在用、为什么每开一个会话都打
 
 > 对应问题：「这个接口是干嘛的，每次打开一个会话都会访问，而且返回的数据很多，看看在哪里用」。
@@ -483,18 +405,18 @@ document.addEventListener("visibilitychange", onVisible);
 ### 14.1 它是什么：DSH 官方的「全量会话摘要」端点，不是「当前会话」
 
 - **路径**：`POST /api/session/list` → channel `session`、method `list`，由 DSH vendor 的
-  `packages/api/session-controller` 注册（`namespace: 'session'`）。
+ `packages/api/session-controller` 注册（`namespace: 'session'`）。
 - **客户端形参**：`{ _request: {} }` —— **只有一个占位参数，没有任何过滤/分页/limit 入参**
-  （`services/client.ts:929-930`，注释记录了形参名必须带下划线，传 `{}` 会被 gateway 判
-  `arguments-invalid`）。
+ （`services/client.ts:929-930`，注释记录了形参名必须带下划线，传 `{}` 会被 gateway 判
+ `arguments-invalid`）。
 - **服务端实现**（`vendor/.../api/session-controller/src/list.ts`）：
-  1. `ctx.sessionQuery.listSessions(signal)` —— 读出**磁盘上所有可见持久化会话**（`list.ts:147`）；
-  2. 逐条分流：`ctx.sessions.get(id)` 有活会话对象就用 `summaryFor(live)` 现算；
-     没有就进 `cold` 队列用 `summarizeCold(record)` 读投影缓存（`list.ts:152-174`）；
-  3. 每行 = `sessionId` / `updatedAt` / `agentAvailable` / `formatStatus` / `running` /
-     `blank` / `cwd` / `parentSessionId` / `origin` + **`projections`**（`list.ts:125-138`）；
-  4. `updatedAt = max(header.createdAt, sessionListMetadata.lastPromptAt)`（`list.ts:367-370`）；
-  5. **按 `updatedAt` 降序排序后全量返回**（`list.ts:176`），无截断。
+ 1. `ctx.sessionQuery.listSessions(signal)` —— 读出**磁盘上所有可见持久化会话**（`list.ts:147`）；
+ 2. 逐条分流：`ctx.sessions.get(id)` 有活会话对象就用 `summaryFor(live)` 现算；
+ 没有就进 `cold` 队列用 `summarizeCold(record)` 读投影缓存（`list.ts:152-174`）；
+ 3. 每行 = `sessionId` / `updatedAt` / `agentAvailable` / `formatStatus` / `running` /
+ `blank` / `cwd` / `parentSessionId` / `origin` + **`projections`**（`list.ts:125-138`）；
+ 4. `updatedAt = max(header.createdAt, sessionListMetadata.lastPromptAt)`（`list.ts:367-370`）；
+ 5. **按 `updatedAt` 降序排序后全量返回**（`list.ts:176`），无截断。
 
 所以它不是一个「列表接口」，而是**一台把每个会话的摘要投影都现算一遍的扫描器**：
 返回 281 行里，只有 5 个字段是 dasep 侧真正消费的（`types.ts:113-126`：`sessionId` /
@@ -553,10 +475,10 @@ document.addEventListener("visibilitychange", onVisible);
 ### 14.5 现在已经抑制到什么程度（§13.1 R2 之后）
 
 - `refreshSessionList` 用**内容指纹**（只取 `sessionId/updatedAt/running/blank/cwd`，**刻意不含
-  projections**，否则投影抖动会被误判成变化）判断「数据变没变」：
-  连续未变 ⇒ 依次放到 `1.5s / 4s / 10s / 20s` 才真拉一次；一变立即归零；封顶 20s。
+ projections**，否则投影抖动会被误判成变化）判断「数据变没变」：
+ 连续未变 ⇒ 依次放到 `1.5s / 4s / 10s / 20s` 才真拉一次；一变立即归零；封顶 20s。
 - 所以「每开一个会话都打」**没有消失，只是被限流**：距上次成功拉取超过当前窗口（最长 20s）就
-  真拉一次；`force:true` 的写操作路径（新建/fork/改名/撤销归档/autoTitle 等 10 处）无条件拉。
+ 真拉一次；`force:true` 的写操作路径（新建/fork/改名/撤销归档/autoTitle 等 10 处）无条件拉。
 - **单次体积仍是 198 KB** —— 因为瘦身落点在 vendor 投影层，铁律不许改（见 §13.2）。
 
 ### 14.6 还能往下压的两条自有侧路子（不改 vendor）
@@ -567,119 +489,8 @@ document.addEventListener("visibilitychange", onVisible);
 | **B. 条件请求** | 薄壳里用 `updatedAt` 集合做 ETag，命中 `If-None-Match` 返回 304/空 delta | 数据没变时请求仍在但**几乎零体积**；与 R2 的窗口叠加后，20s 一次的代价可忽略 |
 
 > 若要做，A 是第一步（纯裁剪、语义不变）；B 需要薄壳维护一份「上次返回的指纹」，并处理多 origin 并发。两条都不碰 `vendor/deepseek-harness`。
->
 > **具体改法已单独成文**：`docs/dasep/session-list-push-and-thin-endpoint-plan.zh.md`
 > （A 案 = `api-remotes` + 前端订阅 `$events`，撤掉 3s/5s/切会话/回合结束四类全量；B 案 = 宿主端点带 cwd 条件 + 只回 5 字段）。
 
 ---
-
-## 15. 实施记录（2026-11-14 晚）：推送化 + 基线瘦身（A / B 两案已落地）
-
-> §13 的 R1–R5 是「不装推送、只靠节流压次数」的过渡形态。本节记录**最终形态**：
-> 稳态下 `session/list` 归零（靠 `$events`），首屏体积从 205 KB 压到 4.8 KB。
-
-### 15.1 分层归属（先定这条，再谈改法）
-
-主任务对话与数字员工**共用**的东西一律放上层公共包 `dasep-component`（`@dasep-ai/component`），
-`dasep-desktop/src` 只留壳与编排：
-
-| 层 | 文件 | 内容 |
-|---|---|---|
-| 纯 DSH 语义 | `dasep-component/src/chat-view/store/dsh/sessionList.ts` | 状态机：`pending/ready`、单飞、mutation 在途日志 + 落基后重放、五条 `applyMutation`、`mergeOrderedBaseline` 保序 |
-| 通道 | `dasep-component/src/chat-view/services/events.ts` | `$events` 订阅 + waterfall 回 `$events/result` + 不可用时 `onUnavailable` |
-| dasep 组合 | `dasep-component/src/chat-view/store/sessionListStore.ts` | 状态机 + 元数据段（`dasep-meta`）+ 墓碑 + 视图快照 |
-| 降级闸门 | `dasep-component/src/chat-view/store/sessionListThrottle.ts` | **只**服务「推送不可用 → 焦点补拉」，头注释写死禁止接回正常路径 |
-
-### 15.2 撤掉的四处反复全量
-
-| 触发点 | 原行为 | 现在 |
-|---|---|---|
-| 当前会话活动轮询 | 3 s 一轮 `session/list`（抓包 9 次的主因） | **删**（`sessionActivityStore` 的 `POLL_MS` / `pollTimer` / `syncPolling` 全移除） |
-| 切会话 | `setActiveSession` 末尾 `void refreshSessionList()` | **删**；`running`/`updatedAt` 走 `api-session/status`、`api-session/activity` |
-| 回合结束 | 500 ms 延迟补刷（含 aux 段） | **删**（`dasep-desktop/src/pages/Chat.tsx` 整个 effect） |
-| 员工页切换 | 两处 `refreshSessionList({ aux: false })`；另有 `employee/chatSessions` 的 5 s 定时器 | **都删**：前者已撤；后者改事件驱动（见 15.2.1） |
-
-#### 15.2.1 员工页 5 s `chatSessions()` 的撤法（阶段三，已完成）
-
-`employee/chatSessions` 只返回「员工/群聊 → DSH sessionId」这张**绑定表** + `lastActiveAt`；
-`running` / `updatedAt` 早已由 `$events` 帧维护（`sessionUpdatedAt(id, fallback)` 优先读共享快照，
-`lastActiveAt` 只在快照缺该行时兜底）。所以定时器没有存在必要，改三个事件触发：
-
-| 触发 | 用途 |
-|---|---|
-| 页面挂载 | 首次拿绑定表 |
-| `focus` / `visibilitychange`（≥2 s 节流） | 覆盖「别处新建了员工会话」 |
-| `markActive` 命中不到映射时 | 覆盖「第一次点开该员工，后端刚建出会话」 |
-
-实测（23:22–23:24，停在数字员工页）：**55 秒内 1 次调用**，窗口切走再切回 **+1 次**（共 2 次）。
-旧行为 5 s 一拍，同时长约 18–20 次。宿主编点
-`info('员工会话映射表被读取')`（`dasep-employee/backend/src/employee-rpc.ts#chatSessions`）留作长期观测。
-
-保留：`sessionListThrottle` 的复用窗口**只在** `pushUnavailable` 的焦点补拉上生效。
-
-### 15.3 B 案实测
-
-| | 官方 `session/list` | 新 `dasep-sessions/list` |
-|---|---|---|
-| 响应体 | 205,186 B | **4,824 B（−97.6%）** |
-| 行数 | 281 | 14（员工/团队会话按 cwd 剔除） |
-| 耗时 | 1,576 ms | ~1.9 s（瓶颈在 `sessionQuery` 全量枚举，非投影） |
-
-实现要点：`dasep-desktop/host/dasep-sessions.ts` 读 `sessionQuery.listSessions()` → 按 cwd 过滤
-（`cwd` 入参给定时只看该工作空间；否则排除 `<资源根>/workspaces/{employee-,team-}*`）→ 只带
-`title` + `sessionListMetadata` 两个投影键 → 按 `updatedAt` 倒序 + `limit`（默认 60）。
-`services/client.ts#listSessions` 先调它，失败回落官方 `session/list`。详见方案 §5 / §5.1。
-
-### 15.4 `$events` 的两个运行期事实（本次踩到并写进方案）
-
-1. 开流要 **owner + `interactions=answer`**：`GET /connect?token=…&interactions=answer` 才下发带
-   operator id 的 v2 cookie；只走 `/?token=…` 的 v1 cookie 开不了 `$events`。dev 代理已改成
-   「先试 `/connect`，失败退回 `/`」。直连探针已拿到 `{"type":"ready",clientId,host}`。
-2. **同一 peer 只允许一条 mux**：手开第二条会 `409 Conflict`。故 `stream.ts` 的
-   `getSharedStreamClient()` 让 `workspace/follow` 与 `$events` 共用一条连接。
-
-### 15.5 验证口径
-
-- 三份 tsc 全绿（component / desktop renderer / host）；`vite build` 通过；状态机测试 9/9。
-- `active-packages` 增 `api-remotes` → `cordis.patch.yml:20-21` insert 行 + node_modules link 已核实。
-- **GUI 实测（23:00，桌面壳）**：宿主编点 `info('会话列表瘦身端点被调用')` 当服务端计数器 ——
-  首屏挂载 1 次（`281 → 14` 行 / `4.6 KB`），侧栏近期块 1 次（`limit=10`）；
-  **连切 10 个会话 0 次列表调用**。「切会话还要拉全量」这条路径确认已断。
-- 仍未拿到证据：`$events` 运行期就绪（component 的 `log.info` 未落 app.log，只有直连探针证明通道可用）；
-  审批条 / `ask_user_question` 的 waterfall 义务未经人工触发。
-
----
-
-## 16. 实施记录（2026-11-14 深夜）：三处「读共享 + 复用」收口
-
-用户点名做 §15 之后剩下的三条低成本项，**全部自有侧，不动任何契约**：
-
-| # | 改动 | 位置 | 效果 |
-|---|---|---|---|
-| ① | `/` 目录取 `agentId`、`@` 候选取 `cwd` 都改读**共享会话列表快照**，各自删掉一套 TTL/inflight | `hooks/useSlashCommands.ts#resolveAgentId`、`hooks/useFileReferences.ts#resolveFallbackSession/sessionCwdOf` | 全仓 `session/list` 直接调用点 **3 → 1**（只剩 `sessionListStore#fetch`）；`/` 与 `@` 口径与侧栏一致 |
-| ② | host 瘦身端点加 **3s 基线复用 + 单飞**，`args.fresh` 可绕过 | `host/dasep-sessions.ts#readBaseline` | 同窗口内的 N 发合并成 1 次磁盘枚举（耗时大头在 `sessionQuery.listSessions()`，与包体积无关） |
-| ③ | `sessionMeta/get` 加**模块级 TTL(3s) + 跨桶单飞** | `store/sessionStateStore.ts#readSessionMeta` | 切走再切回同一会话不再重读；同会话多 scope 并发只发一次 |
-
-配套（只为「② 不吃掉写后真值」，不改语义）：
-
-- `sessionListStore` 新增 `bypassListCache`：`refreshSessionList({force:true})` 与
-  `markSessionLocallyRestored` 让下一次基线带 `fresh:true` —— 否则新建 / 撤销归档后
-  3s 内会被旧缓存盖回去。
-- 新增 `readSessionListSnapshot()` / `isSessionListReady()`：区分「真没有会话」与「列表没读成功」。
-  后者在 `/` 目录必须报错而不是兜底 `session/create`（一次抖动会凭空建空会话塞进用户列表），
-  在 `@` 候选必须报错而不是显示「当前没有可用会话」。
-- `replaceSessionMeta` 用权威整行顶掉 get 缓存；`markSessionDeleted` 调
-  `invalidateSessionMetaCache(id)`（已删的 id 不该在 3s 内还能被读回来）。
-- 并发细节：`fresh` **另起扫描**而不搭在途请求的车（在途那次可能开始于写入之前），
-  并用 `baselineSeq` 保证「先发起、后完成」的旧结果不覆盖新结果写缓存。
-
-**生效需重启 DSH**（`host/*.ts` 变了）；前端部分随 `build:web` / dev 伺服。
-
-验证：
-
-- 新增 `dasep-desktop/tests/dasep-sessions-cache.test.ts` **5/5 过**：TTL 复用、并发单飞、
-  `fresh` 绕过、窗口过期重扫、代际写入（旧扫描晚完成不覆盖 fresh 结果）。
-- 三份 tsc 全绿：component `tsconfig.check.json` / desktop `tsconfig.json` / `tsconfig.host.json`。
-- 未做：前端 store 侧没有对等单测（依赖 React + 模块单例 + 真实 RPC），靠 GUI 复核；
-  若要补，需先把 `dshList` 换成可注入工厂。
 

@@ -326,8 +326,8 @@ dasep.modules.yml  ──►  vite 插件 dasep:frontend-modules
 
 - **构建**：`scripts/build-module-frontends.mjs` 逐个构建 `dasep-modules/<id>/frontend` → `frontend/dist/{index.js, index.css}`。
 - **伺服**：`dasep-desktop/vite.config.ts` 的插件 `dasep:frontend-modules`：
-  - dev middleware 实时伺服两个 JSON：`/frontend-modules.json`（模块产物清单）、`/frontend-config.json`（内置 UI 配置）。
-  - 生产 build 的 `generateBundle` 同步 emit 这两个 JSON。
+ - dev middleware 实时伺服两个 JSON：`/frontend-modules.json`（模块产物清单）、`/frontend-config.json`（内置 UI 配置）。
+ - 生产 build 的 `generateBundle` 同步 emit 这两个 JSON。
 - **前端读取**：`dasep-desktop/src/engine/frontendConfig.ts` 的 `getFrontendConfig()` 共享缓存读取 `/frontend-config.json`。
 
 ### 11.4 内置 UI 配置（builtin.excludes + startPage）★
@@ -420,4 +420,3 @@ presets:
 
 - 纯前端 / vite 改动：`kill 18818` → `node ./scripts/dev-all.js`（无需重编译 Rust）。
 - 涉及 Rust 壳改动（如窗口行为）：dev-all 会触发 Tauri 壳重新编译，耗时较长。
-

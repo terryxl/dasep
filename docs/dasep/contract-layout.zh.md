@@ -40,7 +40,7 @@ dasep-common/src/
   ```ts
   import { DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS } from 'dasep-common'
   ```
-  子路径在 `dasep-common/package.json` 的 `exports` 里登记（`./dsh-tools` → `dist/types/dsh-tools.types.*`）；
+ 子路径在 `dasep-common/package.json` 的 `exports` 里登记（`./dsh-tools` → `dist/types/dsh-tools.types.*`）；
 - **类型**：`import type { ... } from 'dasep-common'`（编译期擦除，不产生 runtime，顶层即可）；
 - **新增可被浏览器引用的纯常量域** → 同步在 common `exports` 加子路径。
 
@@ -79,12 +79,12 @@ dasep-desktop/src/
 **两条容易踩的线**：
 
 1. **`schema-form/` 必须保持独立成层**。它是被多层消费的**渲染引擎**（19 文件，自带 barrel `index.ts`、契约 `types.ts`、注册表 `cells.tsx` / `widgets/`；且**不引 `dasep-common` 根 barrel**，只走 `dasep-common/schema` 子路径以保证零依赖 / 零 IO / 零 DOM）。消费方横跨两层：`pages/schema-preview/SchemaPreview.tsx` 与 `components/data-view/*`、`components/reflect/ReflectFormView.tsx`。
-   - 进 `pages/` → `components/` 要 import 它 ⇒ 凭空造出 `components → pages` 的**反向依赖**；
-   - 进 `components/` → 与它的消费者 `components/data-view/`（列表编排层）同级，**上下游层次消失**；
-   - 进 `lib/` → 污染「原生能力封装」的语义。
+ - 进 `pages/` → `components/` 要 import 它 ⇒ 凭空造出 `components → pages` 的**反向依赖**；
+ - 进 `components/` → 与它的消费者 `components/data-view/`（列表编排层）同级，**上下游层次消失**；
+ - 进 `lib/` → 污染「原生能力封装」的语义。
 2. **`dasep-desktop/data/`（仓库根下）不是 `src/` 的一部分**。它是静态 / 演示数据（`home.ts`、`library.ts`、`reflect.ts`、`reflect-forms/`、`permission-test-*`）。组件里出现 `"../../data/home"` 指的是**它**，不要与前端代码目录混为一谈。
 
-**历史沿革（2026-10-15 目录重构）**：
+**历史沿革**：
 
 | 旧 | 新 | 备注 |
 |---|---|---|

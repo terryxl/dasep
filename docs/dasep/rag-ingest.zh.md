@@ -1,7 +1,6 @@
 # 单机 RAG 基本盘 · 文档摄取/解析/切片整体方案
 
 > 范围：单机本地知识库（dasep 产品基本盘）。覆盖「用户/管理员指定目录 → 增量识别 → 文档解析 → 结构切片 → 向量化入库 → 召回」的完整链路设计与模块落位。
-> 状态：**方案稿**。实现待用户确认后开工。约定：Node 核心起步 + Python 可选增强；DSH 源码一律不动。
 
 ---
 
@@ -10,8 +9,8 @@
 - 用户可在配置中指定**知识库工作目录**（不影响员工正常工作目录）；未设置时使用当前工作目录。
 - 支持三类摄取触发：**定时增量扫描（基线）+ 目录监视（增强，可配置开关）+ 手动指定（兜底）**。
 - 两套知识库目录，**各自独立配置、独立定时，互不影响**：
-  1. **员工私人知识库目录** —— 本地扫描，向量入**本地私人向量库**（Sqlite / Qdrant）。
-  2. **管理员可设置的上云部门级 / 租户级目录** —— 定时增量向量化，向量走**云端托管向量库**（SaaS API 无感跳转）。
+ 1. **员工私人知识库目录** —— 本地扫描，向量入**本地私人向量库**（Sqlite / Qdrant）。
+ 2. **管理员可设置的上云部门级 / 租户级目录** —— 定时增量向量化，向量走**云端托管向量库**（SaaS API 无感跳转）。
 - 解析层：**纯 Node 起步 + tesseract.js OCR（wasm 零依赖）**；所有基础方法放 **dasep-common**；对外提供**接口层**，支持 Node 原生 / Python 双实现**可配置切换**（后面可整体替换为 Python）。
 - 硬约束：`vendor/deepseek-harness` 源码**绝不可动**。
 
@@ -78,10 +77,10 @@ dasep-common/src/doc/
 契约要点：
 
 - `IDocumentParser.parse(file) → Promise<DocumentParseResult>`
-  - `DocumentParseResult { type, title, markdown, meta, sourcePath, mtime }`
-  - 统一输出 **markdown**（为结构感知切片铺路），不同文档类型都收敛到 markdown 中间态。
+ - `DocumentParseResult { type, title, markdown, meta, sourcePath, mtime }`
+ - 统一输出 **markdown**（为结构感知切片铺路），不同文档类型都收敛到 markdown 中间态。
 - `IDocumentChunker.chunk(markdown) → Chunk[]`
-  - `Chunk { id, text, headingPath, start, end, meta }`
+ - `Chunk { id, text, headingPath, start, end, meta }`
 - `createDocumentParser(config)`：`config.docParser.kind === 'node'` → Node 实现；`'python'` → Python 实现（接口对齐，后续注入）。
 - `doc-pipeline` / `knowledge-ingest` **只依赖契约，不直接依赖解析库**，实现替换对上层无感。
 
@@ -171,17 +170,17 @@ Python 实现（可选、后接）：同一 `IDocumentParser` 接口，子进程
 | `maintain-enterprise-knowledge` | 维护**企业知识库**：可扫描 / 入库 / 召回上云部门/租户级目录（云端托管向量库），一般仅管理员授权 | `docPipeline.tenant` |
 
 - **拉取**：登录 / 打开系统时经 `ctx.dasepPermissionSdk.fetchPermissions()`（**MAC 加密** +
-  scope 头 merchantId/departmentId/userId）拉取，整包写内存权威副本
-  `ctx.dasepSecrets` 的 `USER_PERMISSIONS_KEY`。
+ scope 头 merchantId/departmentId/userId）拉取，整包写内存权威副本
+ `ctx.dasepSecrets` 的 `USER_PERMISSIONS_KEY`。
 - **判定（执行口径，`scheduler.ts` 已实现）**：
-  - **personal 无权限判定**：私人知识库归本人所有，配置了定时扫描即扫（单机/云上都放行），
-    `maintain-personal-knowledge` 仅作信息性权限记录，不拦截；
-  - **tenant 只在「创建定时器」时判定**：用 `createPermissionAccess.has('maintain-enterprise-knowledge')`
-    判定，无权限**不创建扫描定时器**（fail-closed，不静默）；已建定时器扫描时不再判。
+ - **personal 无权限判定**：私人知识库归本人所有，配置了定时扫描即扫（单机/云上都放行），
+ `maintain-personal-knowledge` 仅作信息性权限记录，不拦截；
+ - **tenant 只在「创建定时器」时判定**：用 `createPermissionAccess.has('maintain-enterprise-knowledge')`
+ 判定，无权限**不创建扫描定时器**（fail-closed，不静默）；已建定时器扫描时不再判。
 - **注入**：`ctx.dasepPermissionSdk` 由 `dasep-remote-client` 装配
-  （`installPermissionSdk`），与模型 / 遥测 / 授权 SDK 同条件（有 `saas.baseUrl` + HTTP 客户端）。
+ （`installPermissionSdk`），与模型 / 遥测 / 授权 SDK 同条件（有 `saas.baseUrl` + HTTP 客户端）。
 - **本地单机**：无 remote-client 时不装配，无权限清单 → tenant 判定 fail-closed 不建（未配
-  tenant.dir 即无影响）；personal 不受影响。
+ tenant.dir 即无影响）；personal 不受影响。
 
 ---
 
@@ -240,8 +239,8 @@ Python 实现（可选、后接）：同一 `IDocumentParser` 接口，子进程
 ```
 
 - **调度模式**：`interval`（固定间隔秒）与 `cron`（五字段表达式，见 §9）均已实现；`watch.enabled`
-  目录监视可选开启。首次生成的 app.json 由 `dasep-storage` seed 骨架
-  （`GLOBAL_TEMPLATE`）提供与上述一致的可配置项，值全部等于内置默认，供用户手改。
+ 目录监视可选开启。首次生成的 app.json 由 `dasep-storage` seed 骨架
+ （`GLOBAL_TEMPLATE`）提供与上述一致的可配置项，值全部等于内置默认，供用户手改。
 
 embedding / rerank 复用现有配置，`docPipeline` 不重复声明：
 - **本机外置 embedding**：app.json 顶层 `embedding.external`（`baseUrl`/`apiKey`/`model`/`dimensions`），私人知识库使用；
@@ -252,7 +251,7 @@ embedding / rerank 复用现有配置，`docPipeline` 不重复声明：
 
 ---
 
-## 11. 数据流与产物归属（已落地）
+## 11. 数据流与产物归属
 
 ```
 变更文件 → [解析 IDocumentParser] → markdown（临时） → [切片 IDocumentChunker] → Chunk[]
@@ -262,39 +261,39 @@ embedding / rerank 复用现有配置，`docPipeline` 不重复声明：
 ```
 
 - **ingest scope 路由**：`personal` → `ctx.dasepVectors.local`（本地个人库）+ 本地 BM25 索引；
-  `tenant` → `ctx.dasepVectors.cloud`（云端商户库，BM25 关键词召回交给云端）。
+ `tenant` → `ctx.dasepVectors.cloud`（云端商户库，BM25 关键词召回交给云端）。
 - **embedding 源（摄取/检索共用，`dasep-common/src/doc/embedding.ts`）**：本机优先
-  `embedding.external` 外置接口，否则 `ctx.dasepModels` registry 企业 embedding；
-  两者都不可用 → 该段显式降级不静默。
+ `embedding.external` 外置接口，否则 `ctx.dasepModels` registry 企业 embedding；
+ 两者都不可用 → 该段显式降级不静默。
 - **落盘**：
-  - 解析/切片**临时产物**走 dasep-storage 缓存（`~/.dasep`），**不进用户工作目录**；
-  - 增量指纹/lastScan：`~/.dasep/storage/doc-ingest-state.<scope>.json`（**每 scope 一文件**，
-    personal/tenant 互不影响；损坏回全扫不抛错）；
-  - 本地 BM25 索引 + source→chunkIds 映射：`~/.dasep/storage/knowledge-index.json`
-    （运行时派生索引，可随摄取重建）。
+ - 解析/切片**临时产物**走 dasep-storage 缓存（`~/.dasep`），**不进用户工作目录**；
+ - 增量指纹/lastScan：`~/.dasep/storage/doc-ingest-state.<scope>.json`（**每 scope 一文件**，
+ personal/tenant 互不影响；损坏回全扫不抛错）；
+ - 本地 BM25 索引 + source→chunkIds 映射：`~/.dasep/storage/knowledge-index.json`
+ （运行时派生索引，可随摄取重建）。
 - **rag-bridge 召回链**：语义（向量）与关键词（BM25）两路 **RRF** 融合去重，`score` 归一 0–1；
-  registry 有 rerank 模型时本应精排，但 rerank 协议未接 → **显式跳过**并记日志（不静默）。
+ registry 有 rerank 模型时本应精排，但 rerank 协议未接 → **显式跳过**并记日志（不静默）。
 - **remove scope**：personal 按本地 source→ids 映射删向量 + 清 BM25；tenant 云端删除需
-  SaaS 删除接口（按 sourcePath），本地仅记日志显式降级（待接）。
+ SaaS 删除接口（按 sourcePath），本地仅记日志显式降级（待接）。
 
 ---
 
 ## 12. 待决点（开工前确认）
 
-1. ✅ **Node 实现落位**：已定 **独立包 `dasep-doc-engine`**（dasep-common 同级顶层包，构建链已集成 `build:doc-engine`）。与 `dasep-storage/src/vector` **零重叠**（vector 只存/查向量，doc-engine 只产 markdown/切片；embedding 向量化属 knowledge-ingest）。
-2. ✅ **切片默认参数**：`chunkTokens=900`、`overlapRatio=0.12`（`createMarkdownChunker` 已实现为默认）。
-3. ✅ **目录监视默认开关**：默认关（省资源，`watch.enabled=false`），用户需要即时反馈再开。
-4. ✅ **pptx / odt**：已实现（`dasep-doc-engine/src/parsers/pptx.ts` / `odt.ts`，jszip 解 xml 抽文本转 markdown；纯函数可单测）。
+1. **Node 实现落位**：已定 **独立包 `dasep-doc-engine`**（dasep-common 同级顶层包，构建链已集成 `build:doc-engine`）。与 `dasep-storage/src/vector` **零重叠**（vector 只存/查向量，doc-engine 只产 markdown/切片；embedding 向量化属 knowledge-ingest）。
+2. **切片默认参数**：`chunkTokens=900`、`overlapRatio=0.12`（`createMarkdownChunker` 已实现为默认）。
+3. **目录监视默认开关**：默认关（省资源，`watch.enabled=false`），用户需要即时反馈再开。
+4. **pptx / odt**：已实现（`dasep-doc-engine/src/parsers/pptx.ts` / `odt.ts`，jszip 解 xml 抽文本转 markdown；纯函数可单测）。
 5. **Python 增强**：接口接缝已在 `dasep-common`（`ParserKind` + 解析器注册表 + `createDocumentParser`）；**待 Node 版全部落地后再补**。
 
 ---
 
 ## 13. 里程碑（实现顺序）
 
-1. ✅ `dasep-common/src/doc/` 契约（parser.types / chunker.types / pipeline.types / 解析器注册表 `createDocumentParser`）——已实现。
-2. ✅ Node 解析实现（`dasep-doc-engine`：txt/md/code/csv/json/html/xml/docx/xlsx/pptx/odt/pdf文本型/image OCR）——已实现，构建链集成。
-3. ✅ 结构感知切片（`createMarkdownChunker`，标题边界 + 表格/代码块整体 + overlap 10–15%）——已实现。
-4. ✅ `dasep-doc-pipeline` 插件（`dasep-plugins/ai-capability/`）：目录扫描（白名单）→ 指纹（mtime+size）→ 解析切片 → 交 `ctx.dasepKnowledgeIngest`；两套目录独立调度（`everyInterval` 首扫+周期）；tenant 创建定时器判 `maintain-enterprise-knowledge`、personal 无判定；手动指定兜底 `ingestFile`；`ctx.dasepDocIngestState` 落盘（未注入内存兜底）——已实现，构建通过。
-5. ✅ `dasep-knowledge-ingest`：增量向量化入库（embedding + 向量 + 本地 BM25 + 溯源登记），装配 `ctx.dasepKnowledgeIngest`（`ingest(doc,{scope})` / `remove` / `flush`）——已实现，构建通过。
-6. ✅ `dasep-rag-bridge`：装配 `ctx.dasepRag`，语义（本地+云端合并）⊕ 关键词（本地 BM25）→ RRF 融合 → 可选 rerank（协议未接显式跳过）→ 溯源回显——已实现，构建通过。
+1. `dasep-common/src/doc/` 契约（parser.types / chunker.types / pipeline.types / 解析器注册表 `createDocumentParser`）——已实现。
+2. Node 解析实现（`dasep-doc-engine`：txt/md/code/csv/json/html/xml/docx/xlsx/pptx/odt/pdf文本型/image OCR）——已实现，构建链集成。
+3. 结构感知切片（`createMarkdownChunker`，标题边界 + 表格/代码块整体 + overlap 10–15%）——已实现。
+4. `dasep-doc-pipeline` 插件（`dasep-plugins/ai-capability/`）：目录扫描（白名单）→ 指纹（mtime+size）→ 解析切片 → 交 `ctx.dasepKnowledgeIngest`；两套目录独立调度（`everyInterval` 首扫+周期）；tenant 创建定时器判 `maintain-enterprise-knowledge`、personal 无判定；手动指定兜底 `ingestFile`；`ctx.dasepDocIngestState` 落盘（未注入内存兜底）——已实现，构建通过。
+5. `dasep-knowledge-ingest`：增量向量化入库（embedding + 向量 + 本地 BM25 + 溯源登记），装配 `ctx.dasepKnowledgeIngest`（`ingest(doc,{scope})` / `remove` / `flush`）——已实现，构建通过。
+6. `dasep-rag-bridge`：装配 `ctx.dasepRag`，语义（本地+云端合并）⊕ 关键词（本地 BM25）→ RRF 融合 → 可选 rerank（协议未接显式跳过）→ 溯源回显——已实现，构建通过。
 7. Python 实现（可选）按同一接口接入。

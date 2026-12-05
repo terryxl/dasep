@@ -1,10 +1,8 @@
 # DSH 能力清单与 dasep 复用面
 
 > **本文由 `DHS.zh.md`（能力清单 + dasep 可直接调用面）与 `dsh-capability.zh.md`（能力盘点 + 两库复用判定）合并而成，重复内容已去重，原 `DHS.zh.md` 已删除。**
->
 > 盘点对象：`vendor/deepseek-harness`（下称 DSH），包名前缀 `@deepseek-ai/dsh-*`，内核是 **vendor 进来的 cordis fork `@deepseek-ai/cordis`**。
 > 本文回答两件事：① DSH 有什么能力；② `dasep-common` / `dasep-storage` 里哪些能换成 DSH 的、哪些必须自研。
-> 证据口径：全部来自源码实读（路径 + 行号可回溯）。标注「未确认」的**不要当事实引用**。
 > 相关文档：`dasep-plugins/STRUCTURE.md`（插件架构）、`config.zh.md`、`crypto.zh.md`、`log.zh.md`、`plugin.zh.md`、`store-vector.zh.md`。
 
 ---
@@ -14,10 +12,9 @@
 ### 0.1 五条铁律
 
 1. **不要 import DSH 源码。** dasep 插件对 DSH 是 **0 个运行时 import**，这条保持关闭。
-   > **已落地（2026-09，第 1 步）**：原先 37 个插件共 39 处 `import type { Context } from 'cordis'` 已全部消除。插件改用 `dasep-common` 自持的结构化 `DasepContext`，不引用任何 cordis 类型。回归防线见 `tests/arch-cordis.test.ts`（5 条断言，注入违规 import 会失败）。
-2. **cordis 版本错位已消除（⚠️→✅）。** 此前 dasep 装 npm `cordis@3.18.1`、DSH 运行时用 `@deepseek-ai/cordis@4.0.4`，两套 `Context` 类型不通用。现改为 **`DasepContext` 结构化最小声明**：只声明 dasep 真正用到的成员（`logger` / `on` + 7 个可选服务），与 cordis 主版本解耦，v3 / v4 的真实 Context 都能满足它。37 个插件的 `cordis` devDependency 与 `dasep-common` 的 cordis 依赖已一并移除 —— 桌面打包不再拖入第二份 cordis。
-   > **能力一律挂在对象上，不平铺进 `ctx`**：`ctx.timer` / `ctx.dasepLogger` / `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.settings` / `ctx.credentials` / `ctx.reportError`。DSH 的 `vendor-timer` 里 `timer` 是注册的服务（`super(ctx, 'timer')`），`timeout/interval/throttle/debounce` 只是它 `ctx.mixin(...)` 的转发方法，且该 mixin 列表含**已废弃**的 `setTimeout/setInterval`、还是宿主可选行为 —— 平铺进类型面等于把 DSH 某一版本固化进我们的声明。
-   > 此前「`ready`/`dispose` 生命周期」等结论是在 3.18.1 上实测的，**在 4.0.4 上仍需重测**（见 §7）。
+2. **cordis 版本错位已消除（→）。** 此前 dasep 装 npm `cordis@3.18.1`、DSH 运行时用 `@deepseek-ai/cordis@4.0.4`，两套 `Context` 类型不通用。现改为 **`DasepContext` 结构化最小声明**：只声明 dasep 真正用到的成员（`logger` / `on` + 7 个可选服务），与 cordis 主版本解耦，v3 / v4 的真实 Context 都能满足它。37 个插件的 `cordis` devDependency 与 `dasep-common` 的 cordis 依赖已一并移除 —— 桌面打包不再拖入第二份 cordis。
+ > **能力一律挂在对象上，不平铺进 `ctx`**：`ctx.timer` / `ctx.dasepLogger` / `ctx.dasepHttp` / `ctx.dasepModels` / `ctx.settings` / `ctx.credentials` / `ctx.reportError`。DSH 的 `vendor-timer` 里 `timer` 是注册的服务（`super(ctx, 'timer')`），`timeout/interval/throttle/debounce` 只是它 `ctx.mixin(...)` 的转发方法，且该 mixin 列表含**已废弃**的 `setTimeout/setInterval`、还是宿主可选行为 —— 平铺进类型面等于把 DSH 某一版本固化进我们的声明。
+ > 此前「`ready`/`dispose` 生命周期」等结论是在 3.18.1 上实测的，**在 4.0.4 上仍需重测**（见 §7）。
 3. **DSH 的公开 API 是 pre-stable。** DSH 自己的 `AGENTS.md` 首句即声明 "Public APIs are pre-stable; update every consumer"。**它自己都不承诺兼容**，dasep 更不能把它当稳定依赖。
 4. **DSH 有一半能力 dasep 不该要。** 沙箱、PTY、SSH、浏览器接管、桌面控制是「单机开发者工具」的需求；dasep 是企业管控面 + 知识库。**只读白名单式复用。**
 5. **DSH 自己的依赖政策站在我们这边，但有前提。** `Prefer maintained dependencies over hand-rolling when they genuinely delete owned code and tests`。注意 `genuinely delete` —— 搬不动就别搬。
@@ -38,8 +35,8 @@
 |---|---|---|
 | 🟢 **换成 DSH 的** | 2 | 面向 DSH 的配置读写（`ctx.settings`）、密钥脱敏（抄 `redactSecrets()`） |
 | 🔵 **借源码（小工具）** | 4 | `atomic-write`（原子写）、`timeout.deadline()`、`http-proxy`（企业代理）、`home-paths` 的 Windows 路径规范化 |
-| 🟡 **换底层、留语义** | 2 | `sqlite-app-db`（补 `PRAGMA user_version` 门控）、`json-config-store` / `file-log-store`（原子写换掉 `writeFileSync`） |
-| 🔴 **必须自研（DSH 没有）** | 6 | AES-GCM 信封加密、OS 钥匙串后端、内存密钥槽、LRU+TTL 文件缓存、文件日志轮转、SaaS 管控面客户端 |
+| **换底层、留语义** | 2 | `sqlite-app-db`（补 `PRAGMA user_version` 门控）、`json-config-store` / `file-log-store`（原子写换掉 `writeFileSync`） |
+| **必须自研（DSH 没有）** | 6 | AES-GCM 信封加密、OS 钥匙串后端、内存密钥槽、LRU+TTL 文件缓存、文件日志轮转、SaaS 管控面客户端 |
 | ⚪ **双轨共存，别硬合** | 2 | 配置体系（`ctx.settings` vs 本机 `app.json`）、凭证体系（`ctx.credentials` vs 我们的 vault） |
 
 > 一句话：**能替掉的大概 15%，集中在上层；底下 85%（加密、缓存、日志、业务表、钥匙串）DSH 一行都没有。**
@@ -149,7 +146,7 @@
 
 ### 2.2 定时与调度 —— `vendor/timer` + `dsh-schedule`
 
-**⚠️ 更正一个常见误解**：`vendor/timer` **没有废弃**，它是活的。废弃的只是两个**别名**：
+** 更正一个常见误解**：`vendor/timer` **没有废弃**，它是活的。废弃的只是两个**别名**：
 
 ```ts
 export class TimerService extends Service {
@@ -205,7 +202,6 @@ for await (const _tick of ctx.interval(5 * 60_000)) await scanOnce()
 
 > **结论：dasep 要做的不是"往 DSH 里塞密钥"，而是"把 DSH 已经预留好的那个引用位填上一个标记串"。**
 > LLM 路由档案（`provider` / `baseURL` / `models[]` / `api` / `displayName` / `apiKeyEnv`）合入 DSH settings —— 这些**都不是密钥**，落盘是对的，不落盘反而会让用户重启后模型列表清空。`apiKeyEnv` 的值填一个**标记串**（如 `DASEP_CLOUD_LLM_<id>`），既充当"这条是云端统管"的判据，又天然是合法的凭据引用名。真 Key 由 dasep 侧在调用前注入。
->
 > **反过来说，"调用时把真 Key 写回 DSH 凭据存储"是错的**：写入落 `$DSH_HOME/.credentials.yaml` 明文（见 §2.8），既制造明文副本，又平白多出"写完怎么擦"和"崩在中间怎么办"两个问题。DSH 本就不要求密钥驻留。
 
 
@@ -239,7 +235,7 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 **`session-persistence-jsonl`（12 源文件）值得抄**：append-only JSONL；历史 generation 存为 **checksummed Zstandard 帧**；**torn-tail 崩溃恢复**；排他后继发布；**只需要 `root` 一个配置项**。
 `session-persistence` 本身只是契约（纯接口，无编解码）—— 这正是 DSH 反复出现的「Service Definition / Provider / Consumer 三件套」模式。
 
-> ⚠️ **已废弃**：`core/session` 的 `eventAt` / `snapshotEvents` / `ownEvents`（`packages/core/session/src/index.ts:635,649,666`）标 `@deprecated`，注释写明 "new calls are prohibited"。
+> **已废弃**：`core/session` 的 `eventAt` / `snapshotEvents` / `ownEvents`（`packages/core/session/src/index.ts:635,649,666`）标 `@deprecated`，注释写明 "new calls are prohibited"。
 > **dasep 的 `dasep-session` 若要接会话存储，走「投影 + 有界分页 + 渐进加载」这条路，不要试图同步读全量历史。**
 
 ### 2.7 后台任务 —— `read` / `readAt` 分离是关键设计
@@ -254,7 +250,6 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 | 输出 | 有界输出环；`stdout`/`stderr` 给模型，`log` 只给观察者 |
 | 限制 | 无 controller 时 `start()` 失败；**registry 是进程内**，harness 挂了任务就没了 |
 
-> **对 dasep**：模型消费进度（游标）与 UI 回看（绝对偏移）要分开。文档转换、批量连接器同步适合放这里，**但别把持久化押在它身上**。
 
 ### 2.8 设置与凭据 —— 抄 `redactSecrets` 与 `mutate` 的乐观并发
 
@@ -268,7 +263,7 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 - **`CredentialRef`（引用名 → 值，可分层）**：空值一律当不存在（`resolve` 跳过、`describe` 报未配置），**每调用解析、禁止跨操作缓存**（`credentials/src/index.ts:176-183`）——这正是"改了凭据下一次操作就生效"的原因。
 - **`CredentialRecord`（插件 × id 的记录，不可分层）**：授权授予没有环境可读，所以**记录存在与否就是全部事实**；`modifyRecord` 是**唯一**写路径（读-判断-替换在同一把锁内，跨进程排他，token 刷新才安全）。
 
-**`credentials/credentials-local`**：⚠️ **此前本文把它写成"明文 `.env`"是错的，以源码为准**。托管可写源是 **`$DSH_HOME/.credentials.yaml`**（YAML，非 dotenv；写时 0600、目录 0700，`credentials-local/src/index.ts:3-34`、`:691`），完整分层自上而下为：
+**`credentials/credentials-local`**： **此前本文把它写成"明文 `.env`"是错的，以源码为准**。托管可写源是 **`$DSH_HOME/.credentials.yaml`**（YAML，非 dotenv；写时 0600、目录 0700，`credentials-local/src/index.ts:3-34`、`:691`），完整分层自上而下为：
 
 ```
 继承的进程环境（只读，优先级最高）
@@ -314,7 +309,7 @@ dasep 主战场是 Windows 桌面 → 沙箱只能作「尽力隔离」。**conn
 ### 2.11 其它值得一提
 
 - **输入触发器（`/` 斜杠命令与 `@` 引用；**不支持 `#`**）** —— `packages/client/ui-input-trigger`：触发器字符硬编码为 `TriggerChar = '/' | '@'`（`ui-input-trigger/src/types.ts:34`），输入框按 **leading（行首）/ inline（行中）** 检测 `<trigger><name>` token 并弹菜单（`say /co`、`note: /go` 均命中）。已注册的 slash 源：`ui-commands/src/client/service.ts:116`（`trigger: '/'`，命令）、`ui-skill/src/client/index.ts:160`（`trigger: '/'`，技能）、`ui-conversation/src/client/apply.ts:511`（提交时的命令/技能解析）；`@` 走 `ui-reference/src/client/index.ts:55`（`trigger: '@'`，引用选择器：文件 / 目录 / 会话，支持 `@"..."` 带引号路径）。**`#` hashtag 无任何触发注册** —— `TriggerChar` 只有 `'/' | '@'`，全仓无 `trigger:'#'`。
-  > **对 dasep**：这是 **DSH 客户端 UI 层**能力（非引擎内核），dasep-desktop（Tauri 壳 + DSH）天然继承 `/` 与 `@`。`/` 经 `inputTriggers` 服务（`InputTriggerServiceContract`）**可扩展注册** dasep 自己的 slash 源（如 `/记住` 触发偏好记忆；每个 trigger 的 `name` 唯一，重复注册抛错）。`@` 引用格式化走 `dsh-file-reference/grammar` 的 `formatFileMention`（`@path` / `@"path"`）。`#` 想做只能自建：DSH 未预留触发位。
+ > **对 dasep**：这是 **DSH 客户端 UI 层**能力（非引擎内核），dasep-desktop（Tauri 壳 + DSH）天然继承 `/` 与 `@`。`/` 经 `inputTriggers` 服务（`InputTriggerServiceContract`）**可扩展注册** dasep 自己的 slash 源（如 `/记住` 触发偏好记忆；每个 trigger 的 `name` 唯一，重复注册抛错）。`@` 引用格式化走 `dsh-file-reference/grammar` 的 `formatFileMention`（`@path` / `@"path"`）。`#` 想做只能自建：DSH 未预留触发位。
 
 - **`vendor/schemastery`** —— schema 校验 + **投影成 UI form**。**不支持 YAML**。dasep 的 `IConfigFieldSchema` 是更小的自研 schema；表单投影能力 dasep 还没有。
 - **`vendor/loader`** —— 组合根。cordis.yml 支持 `!!js`（**不是 `!js`**）在 plugin `config` 与 entry `disabled` 下求值；其余 metadata 必须字面量。YAML 只用于 **Loader 的 entry-list 文件**。
@@ -380,15 +375,15 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 ```
 
 `dasep-storage` **没有 `better-sqlite3`、没有任何 native 依赖** —— `SqliteAppDb` 用的是 **Node 内置 `node:sqlite` 的 `DatabaseSync`**。
-> ⚠️ `node:sqlite` 要求 **Node ≥ 22.5**（Node 22 仍 experimental）。根 `package.json` **没有 `engines`**，README 写 Node ≥ 20，DSH 要求 `^22.19.0 || >=24.0.0` —— **四处不一致**（见 §7）。
+> `node:sqlite` 要求 **Node ≥ 22.5**（Node 22 仍 experimental）。根 `package.json` **没有 `engines`**，README 写 Node ≥ 20，DSH 要求 `^22.19.0 || >=24.0.0` —— **四处不一致**（见 §7）。
 
 ### 4.1 权限矩阵（最重要的一张表）
 
 | 身份 | 可 import `dasep-common` | 可 import `dasep-storage` | 可 `new` 存储实现 |
 |---|---|---|---|
-| **业务插件**（37 个） | ✅ | ❌ **禁止** | ❌ |
-| **宿主**（desktop / cli） | ✅ | ✅ | ✅ |
-| **测试** | ✅ | ✅ | ✅ |
+| **业务插件**（37 个） | | **禁止** | |
+| **宿主**（desktop / cli） | | | |
+| **测试** | | | |
 
 依据 `plugin.zh.md` §3.2 R3 与 `storage.types.ts` 头注释。**插件拿实现的方式是宿主注入 `ctx`，不是自己 import。**
 
@@ -408,9 +403,9 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 | **工具** | `onStart(ctx, fn)` `onStop(ctx, fn)` |
 
 要点：
-- 信封 = `4B header + 12B nonce + 密文 + 16B tag`，总开销 32 字节。⚠️ `tenantModelAad(tenantId, modelId)` 是**字符串拼接**，`modelId` 含 `/` 有 AAD 碰撞风险（见 §7）。
+- 信封 = `4B header + 12B nonce + 密文 + 16B tag`，总开销 32 字节。 `tenantModelAad(tenantId, modelId)` 是**字符串拼接**，`modelId` 含 `/` 有 AAD 碰撞风险（见 §7）。
 - `IConfigService` 只有 `readGlobal()`，**刻意没有 `writeGlobal`** —— 全局配置不该由单个插件改。用户可直接编辑 `~/.dasep/config/app.json`，下次启动生效。`forPlugin(pluginId, schema)` 把 id + schema 绑死，**不存在改错别家配置的可能**。
-- HTTP **网络层失败不抛异常**，统一 `{ ok, status, data?, error? }`；超时 `AbortController`，接外部 `signal`；本地单机模式 `getGlobal()` 返回 `undefined`。⚠️ **只有 `get/post`，没有 `put/patch/delete` 便捷方法**。
+- HTTP **网络层失败不抛异常**，统一 `{ ok, status, data?, error? }`；超时 `AbortController`，接外部 `signal`；本地单机模式 `getGlobal()` 返回 `undefined`。 **只有 `get/post`，没有 `put/patch/delete` 便捷方法**。
 - 插件日志走 `ctx.dasepLogger`（宿主注入，scope 固定为 `pluginId`），**禁止自己 new 文件句柄**。
 
 ### 4.3 `dasep-storage` —— **仅宿主/CLI/测试可直接调用**
@@ -425,7 +420,7 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 
 配置模块另有环境判定：`DasEnv`（`dev|prod`）`resolveDasEnv()`（读 `DASEP_ENV`；dev → `<repo>/config`，prod → `~/.dasep/config`）`resolveConfigDir()` `getRepoConfigDir()` `assertSafePluginId()`（**防路径穿越**）。
 
-> ⚠️ `readDpapiBlobRaw()` / `__writeRawForTest()` 是**测试辅助函数却从生产模块导出**，别在业务代码里用。
+> `readDpapiBlobRaw()` / `__writeRawForTest()` 是**测试辅助函数却从生产模块导出**，别在业务代码里用。
 
 ### 4.4 机密三件套的处置（crypto.zh.md §6，最易写错）
 
@@ -442,7 +437,7 @@ dasep-storage dependencies: dasep-common workspace:* ← 仅此一项（@types/n
 4. 登出**必须调 `clearAll()`**，否则换账号登录时上一位用户的 DEK 和 token 留在内存里。
 
 **钥匙串后端**（`CliKeychainBackend`）：macOS `/usr/bin/security`、Linux `secret-tool`、Windows PowerShell + DPAPI。密钥**不进 argv**、不继承终端 stdio；Windows DPAPI 密文内绑定 service/account 并读回核对；不可用 → 抛 `KeychainError('KEYCHAIN_UNAVAILABLE')`，**绝不静默降级为文件**。错误码：`KEYCHAIN_UNAVAILABLE` `KEYCHAIN_READ_FAILED` `KEYCHAIN_WRITE_FAILED` `KEYCHAIN_DELETE_FAILED`。
-⚠️ Windows 用 DPAPI `CurrentUser`，**绑定本机本账号**，换机/换账号需重新登录，它**不是** Credential Manager 本体。
+ Windows 用 DPAPI `CurrentUser`，**绑定本机本账号**，换机/换账号需重新登录，它**不是** Credential Manager 本体。
 
 ### 4.5 cordis `ctx` 注入面与事件表
 
@@ -480,7 +475,6 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 - **`tools/pre-execute` 归 skill-guard**：只管"工具调用"的权限 fail-closed，**不做命令解析、不做注入**。
 - 两瀑布互不干扰：命令拦截短路后不再进模型，但工具仍可能被后续调用、仍走权限；权限拒绝不阻止命令 / 注入面的执行。
 
-> 注：skill-guard 接缝**已迁移**到 DSH 原生 `tools/pre-execute` 瀑布（2026-10，见 skill-guard README「落地状态」），监听器签名与 `next()`/`deny` 骨架就位；授权判定逻辑尚未实现（当前临时放行），补齐后即为 fail-closed。
 
 ---
 
@@ -490,7 +484,7 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 
 | 模块 | DSH 对应 | 判定 | 动作 |
 |---|---|---|---|
-| `types/cordis-augment.ts` | cordis 类型增强 | **修** | 保留（唯一声明 `dasepHttp`/`dasepModels`/`settings`/`credentials` 的地方）。⚠️ 当前 `declare module "cordis"`(3.18)，DSH 是 `@deepseek-ai/cordis`(4.0.4) —— **两套类型身份，增强不生效**。P0 |
+| `types/cordis-augment.ts` | cordis 类型增强 | **修** | 保留（唯一声明 `dasepHttp`/`dasepModels`/`settings`/`credentials` 的地方）。 当前 `declare module "cordis"`(3.18)，DSH 是 `@deepseek-ai/cordis`(4.0.4) —— **两套类型身份，增强不生效**。P0 |
 | `types/model.types.ts` | `LlmConfigurableProvider`（仅 LLM） | **自研** | 内核无 embedding/rerank 类型，`DasepModelRegistry` 是必补的一层 |
 | `types/dsh-host.types.ts` | settings / credentials 真实类型 | **保留** | 最小结构声明，避免插件依赖 DSH 类型包。**这是官方姿势，继续复制** |
 | `connectors-types` / `facade.types` / `secret.types` / `storage.types` | 无 | **自研** | DSH 无对应契约 |
@@ -499,7 +493,7 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 | `log/*` | cordis `ctx.logger`；`vendor/logger-console` 仅 console | **双轨** | 插件内统一用 `ctx.dasepLogger`；`FileLogStore` 保留（**比 DSH 强**） |
 | `config/config-merge` + `config.types` | `ctx.settings`（`mutate` + revision）、`storageDomain`（zod + `domain/changed`） | **双轨 + 抄** | 面向 DSH 的配置走 `ctx.settings`；本机私有配置（app.json + 插件稀疏覆盖）走自己的 store。**抄 `redactSecrets()` 与 `expectedRevision`** |
 | `http/dasep-client.ts` | `util/timeout.deadline()`、`util/http-proxy`；`ctx.web`（不适合，面向模型抓取有截断） | **自研 + 借零件** | 保留整体；超时可换 `deadline()`（多「超时原因归类」）；**加 `installProxyFromEnvironment()`**（企业内网刚需，现在是缺口） |
-| `utils/lifecycle.ts` | cordis `ready` / `dispose` | **保留（防呆）** | 实测（**3.18 上**）：`on()` 返回 disposer，晚挂载插件也能收到 `ready`。⚠️ **4.0.4 上需重测** |
+| `utils/lifecycle.ts` | cordis `ready` / `dispose` | **保留（防呆）** | 实测（**3.18 上**）：`on()` 返回 disposer，晚挂载插件也能收到 `ready`。 **4.0.4 上需重测** |
 
 ### 5.2 `dasep-storage`
 
@@ -539,7 +533,7 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 | `dasep-approval`（审核中心） | `ctx.approval` waterfall + fail-closed + `permissionPresets` + `authorization` | 只做**桌面端 answerer**（弹窗收批）+ 外部 OA 桥接 |
 | `dasep-token-meter` / `dasep-telemetry` | `ctx.tokenMeter`（计量已内置）+ `session-telemetry` + OTel 导出 | 只做**聚合查询接口 + 上报开关**，别重写计量 |
 
-> **5.4 落地修正（2026-10-08，telemetry 5 点优化后）**：`ctx.tokenMeter` 的跨会话计量仍直接复用；
+> **5.4 落地修正**：`ctx.tokenMeter` 的跨会话计量仍直接复用；
 > 但**turn 级聚合与成本估算不再复用 DSH 运行时**——`llm/token-meter` 的 `route-pricing.ts` 是 **token 估值
 > （图片/文件折算 token）不是金钱计价**，且其运行时要 import `@deepseek-ai/dsh-llm`（违反铁律 L3 禁 import DSH 源码）。
 > 因此：turn 级 token 由 `dasep-telemetry` 从 ledger 事件自行解析 **camelCase `TokenUsage`**（修复了原按
@@ -565,12 +559,12 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 - **L1（推荐，零成本）**：插件被 DSH 加载后直接 `ctx.get('settings')` 等。前提是 `dasep.patch.yml` 修好 + cordis 身份问题解决。
 - **需显式装配**：`webServer`、`productTelemetry`、`sdk/*`、`hooks/*`、`schedule`、`webhook`、`storage*` —— 在 `dasep.patch.yml` 加 `- insert:` 行。
 - **import DSH 纯函数库（当前不可行）**：`dsh-timeout` / `dsh-atomic-write` / `dsh-home-paths` / `dsh-http-proxy` / `dsh-deque`。
-  1. `E:/Project/dasep/node_modules/` 下没有 `@deepseek-ai/`；
-  2. DSH 是纯 TS、无 `lib/`（未构建）；
-  3. DSH 开发态靠 `tsx` 跑 TS —— **若以 tsx 启动，理论上能解析 TS 包；打包成单文件后就 import 不到。未实测，别押宝。**
+ 1. `E:/Project/dasep/node_modules/` 下没有 `@deepseek-ai/`；
+ 2. DSH 是纯 TS、无 `lib/`（未构建）；
+ 3. DSH 开发态靠 `tsx` 跑 TS —— **若以 tsx 启动，理论上能解析 TS 包；打包成单文件后就 import 不到。未实测，别押宝。**
 - **借源码（零依赖小工具的最优解）**：`atomic-write` / `timeout` / `deque` / `output-retention` / `home-paths` 都是零依赖纯函数，**复制进 `dasep-common/src/utils/`** 比引入整包划算。许可 MIT，**需保留版权头**。
 
-### 6.1b 已完成（2026-09，前三步）
+### 6.1b 已完成
 
 | 步 | 动作 | 落地 | 防线 |
 |---|---|---|---|
@@ -581,21 +575,21 @@ DSH 原生瀑布（`next()` 语义：不调 `next()` 即短路整条链）是 da
 **第 2 步带出的两个非显然结论**：
 
 - **后台任务异常必须上抛宿主，但绝不能拖垮进程。** 定时器回调脱离宿主调用栈，宿主包住 `apply()` 的 `try/catch` 抓不到；放任异常逃逸则成为 uncaughtException → Node 终止整个进程。约定：捕获 → 经 `ctx.reportError({kind, delayMs, cause})` 交宿主处置（计数/熔断/落审计/决定退出），同时 `logger.error` 留取证痕迹。**判定严重性是宿主的职责，不是定时器的。**
-  > 实现时测试抓到真实缺陷：任务同步抛错会从 `setInterval` 回调逃逸。已修。
+ > 实现时测试抓到真实缺陷：任务同步抛错会从 `setInterval` 回调逃逸。已修。
 - **能力挂对象、不平铺。** 见 §0.1 第 2 条。
 
 **第 3 步带出的结论**：
 
 - **不需要项目级 `cordis.yml`。** 37 个插件各自持有 `dasep-plugins/{layer}/{pluginId}/cordis.yml`，已是 DSH 原生机制；再加一份项目级的只会制造第二个真源。`dasep.patch.yml` 是**装配清单**（挂哪 37 个、什么顺序），`config/app.json` 是**本机横切**，四者职责不同、不可合并。
 - **不引入 schemastery。** dasep 已有零依赖且有测试的配置层（`IConfigFieldSchema` / `mergePluginConfig` / `validatePatch`）。schemastery 的用途是「用 schema 校验值」，而此处要校验的是 **schema 本身与代码是否一致**，用不上它；引入只会给 `dasep-common` 加运行时依赖并重复已测逻辑。YAML 解析用 `js-yaml`（仅 devDependency，正是 DSH loader 自身所用）。
-  > 防漂移测试第一次运行就抓到**真实损坏文件**：`dasep-approval/cordis.yml` 第 6 行值内半角双引号提前闭合，整个文件 YAML 不可解析 —— 因长期无代码读取 `cordis.yml` 而一直未暴露。已修（改用「」）。
-- **运行时接线刻意延后**：`cordis.yml` 仍无代码读取，默认值尚未真正生效。这是**预期状态** —— 插件代码尚未开始写、宿主 bootstrap 尚不存在，此刻造一个没人调用的加载器是负债。等插件代码与宿主成型后再接，届时 `IConfigService.readPlugin(id, schema)` 的 schema 应来自 yml 解析结果。
+ > 防漂移测试第一次运行就抓到**真实损坏文件**：`dasep-approval/cordis.yml` 第 6 行值内半角双引号提前闭合，整个文件 YAML 不可解析 —— 因长期无代码读取 `cordis.yml` 而一直未暴露。已修（改用「」）。
+- **运行时接线延后**：`cordis.yml` 目前无代码读取，默认值不生效；待宿主 bootstrap 成型后，由 `IConfigService.readPlugin(id, schema)` 读取 yml 解析结果。
 
 ### 6.2 优先级
 
 | 优先级 | 动作 | 收益 |
 |---|---|---|
-| ✅ **已完成** | 解决 cordis 双身份（3.18 vs 4.0.4） | 已用 `DasepContext` 结构化声明消除，见 §6.1b |
+| **已完成** | 解决 cordis 双身份（3.18 vs 4.0.4） | 已用 `DasepContext` 结构化声明消除，见 §6.1b |
 | **P0** | 修 `dasep.patch.yml`：`name` 全改 `@dasep-plugins/<id>`，修 `- insert:` 缩进与 `dasep-local-backend` 错误路径 | 插件才可能被装载，后面一切的前提 |
 | **P1** | config / log 落盘改原子写 | 消除「写一半崩了配置报废」的风险 |
 | **P1** | `IConfigFieldSchema` 加 `secret: boolean`，抄 `redactSecrets()`；`writePluginOverride` 加乐观并发 | 密钥回显安全 + 多窗口写冲突 |

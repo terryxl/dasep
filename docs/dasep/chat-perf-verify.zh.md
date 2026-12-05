@@ -6,8 +6,8 @@
 
 ## 0. 前置
 
-- ⚠️ 改了 `host/*.ts` 的文件要**重启 DSH**（`host/*.ts` 是 `file://` 直读源码，`dsh-hmr` 只盯 `cordis.patch.yml`）。
-- ⚠️ 改了 `dasep-common/src/**` / `dasep-storage/src/**` 要先 `tsc -p <pkg>/tsconfig.json` 重编 dist。
+- 改了 `host/*.ts` 的文件要**重启 DSH**（`host/*.ts` 是 `file://` 直读源码，`dsh-hmr` 只盯 `cordis.patch.yml`）。
+- 改了 `dasep-common/src/**` / `dasep-storage/src/**` 要先 `tsc -p <pkg>/tsconfig.json` 重编 dist。
 - 打开 DevTools：确认无红错；`chat` 相关 warning 只有预期的降级日志。
 
 ## 1. P0-1 虚拟列表（常驻，无开关）
@@ -82,7 +82,7 @@
 
 - 人为让某条消息渲染抛错（临时改坏组件）：**只有那一条**变错误提示，其余消息正常，可重试。
 
-## 10. 已知降级 / 待办
+## 待优化
 
 - **P2-6 ③ 真虚拟化**（分组 + 可折叠列表）未做：与折叠分组耦合、需逐项桌面验证、收益主要在 1000+ 会话。本次先落「双副本消除 + 搜索」。
 - `src-tauri/src/lib.rs` 的孤儿 `msedgewebview2.exe` 检测用 `wmic` —— **Win11 24H2+ 已移除 wmic**，该分支会静默失效；正解是「默认数据目录不可用时改用 fallback 目录」。

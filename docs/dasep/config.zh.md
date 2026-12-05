@@ -1,18 +1,10 @@
 # DASEP 全局配置存储规划（CONFIG）
 
 > **文档定位**：定义 DASEP 全部配置项的**归属分类**、**权威定义位置**与**运行时存储位置**，建立"什么配置放在哪、谁覆盖谁、什么格式"的唯一口径。
->
 > **适用范围**：本机全局配置、插件私有配置、云端管控策略、公共模块参数。所有新增配置项都按本文归位。
->
 > **与其它文档的关系**：插件划分与数据所有权以 `plugin.zh.md` 为准。**凡涉及"配置放在哪、什么格式、谁覆盖谁"，一律以本文为准**；本文与其它文档冲突时以本文为准。
->
 > **业务敏感数据不在本文范围**：模型 API Key 的加密、密钥生命周期与存储表结构见 [`crypto.zh.md`](crypto.zh.md)。
->
-> **现状声明**：已落地代码为 `dasep-storage` 的 `JsonConfigStore`（`configDir/<section>.json`）、`FileConfigService`（稀疏合并 + schema 校验 + 插件自助句柄 `forPlugin`）、`dasep-common` 的 `mergePluginConfig` / `validatePatch` / `normalizeLogConfig`。
->
 > **两处代码落后于本文**（详见 CHECKLIST.md D、E）：
-> 1. §4 规定默认值以 `cordis.yml` 的 `config.*.default` 为准，**当前未实现**——运行时吃的是插件在 `forPlugin()` 里手写的 TS schema。
-> 2. §5「并发写需临时文件 + rename」未实现，实际是直接覆写。
 
 ---
 
@@ -25,11 +17,11 @@
 5. **boot 早期兜底常量**：源码硬编码常量，**不属于文件配置**；配置文件只做覆盖，不是第一来源。
 6. 路径一律从 `dasep-common` 的 `getDataRoot()` / `getConfigRoot()` 取（R5），禁止硬编码路径。
 7. 用户目录一律由 `os.homedir()` 推导，**禁止手拼盘符或分隔符**。三平台实际落点：
-   Windows `C:\Users\<user>\.dasep\`、macOS `/Users/<user>/.dasep/`、Linux `/home/<user>/.dasep/`。
-   路径拼接一律走 `node:path` 的 `join()`——`\` 与 `/` 的差异不该出现在业务代码里。
+ Windows `C:\Users\<user>\.dasep\`、macOS `/Users/<user>/.dasep/`、Linux `/home/<user>/.dasep/`。
+ 路径拼接一律走 `node:path` 的 `join()`——`\` 与 `/` 的差异不该出现在业务代码里。
 8. `pluginId` 会被直接用作文件名（`{pluginId}.json`），必须过白名单校验：小写字母数字开头，
-   只含 `[-_.a-z0-9]`。这条同时挡住路径穿越（`../` 逃出 config 目录）、Windows 保留设备名
-   （`CON`/`NUL`/`COM1`…）、Windows 非法字符、大小写歧义（macOS/Windows 不区分大小写）。
+ 只含 `[-_.a-z0-9]`。这条同时挡住路径穿越（`../` 逃出 config 目录）、Windows 保留设备名
+ （`CON`/`NUL`/`COM1`…）、Windows 非法字符、大小写歧义（macOS/Windows 不区分大小写）。
 
 ---
 
@@ -107,7 +99,7 @@ dasep-desktop（Tauri 壳）在拉起 DSH 前注入 `DSH_HOME=<homedir>/.dasep/d
 
 `PREFERENCE.md` 落在 `~/.dasep/storage/`（与业务库同层）而非 `config/`，理由是**读写方完全不同**：
 
-|  | config 目录 | PREFERENCE.md |
+| | config 目录 | PREFERENCE.md |
 | --- | --- | --- |
 | 内容 | 程序参数（开关、数值、枚举） | 用户自己的话（自然语言、无 schema） |
 | 谁写 | 系统只读 / 插件自助写 | **用户手改**，系统只是搬运 |
@@ -122,7 +114,7 @@ dasep-desktop（Tauri 壳）在拉起 DSH 前注入 `DSH_HOME=<homedir>/.dasep/d
 
 - 只对**渲染后文本**生效，磁盘上的 `PREFERENCE.md` **永远完整**；
 - 超限默认**抛错**而不是静默截断（写入路径不能静默丢数据），
-  只有显式传 `truncate: true` 才裁剪；
+ 只有显式传 `truncate: true` 才裁剪；
 - 字符按 **Unicode 码点**计（emoji 不算两个），截断不会切出半个代理对。
 
 ### 1.4 公共模块可配置项（app.json 节点清单）
@@ -203,8 +195,8 @@ dasep **只安装在用户自己的电脑上，单机单用户**，没有「设�
 
 | | `~/.dasep/config/app.json` | `~/.dasep/config/plugins/{pluginId}.json` |
 |---|---|---|
-| 系统写入 API | ❌ 无。`IConfigService` 上只有 `readGlobal`，**刻意不提供** `writeGlobal` | ✅ 有。`IConfigService.forPlugin(id, schema)` 返回自助句柄 |
-| 用户手改文件 | ✅ 允许，下次启动生效 | ✅ 允许 |
+| 系统写入 API | 无。`IConfigService` 上只有 `readGlobal`，**刻意不提供** `writeGlobal` | 有。`IConfigService.forPlugin(id, schema)` 返回自助句柄 |
+| 用户手改文件 | 允许，下次启动生效 | 允许 |
 | 首次落盘 | 安装时从仓库 `config/app.json` 拷贝；`ensureConfigFiles()` 兜底 | 插件**首次 `set()` 时自动创建**（含 `dasep-plugins/` 目录） |
 
 **「app.json 只读」指「系统不提供修改入口」，不是文件被写保护。** 用户可以手工编辑，`readGlobal()` 下次启动就会读到。不给程序写入口是因为全局配置影响所有插件（`logging.enabled` 一关全站无日志），不该被任一插件悄悄改掉。
@@ -213,9 +205,9 @@ dasep **只安装在用户自己的电脑上，单机单用户**，没有「设�
 
 | 时机 | 是否建 `{pluginId}.json` |
 |---|---|
-| `forPlugin(id, schema)` 注册 schema | ❌ 不建 |
-| `get()` 只读 | ❌ 不建（读到的是 schema 默认值） |
-| **`set()` 首次写入** | ✅ **建**，且只含本次改的 key |
+| `forPlugin(id, schema)` 注册 schema | 不建 |
+| `get()` 只读 | 不建（读到的是 schema 默认值） |
+| **`set()` 首次写入** | **建**，且只含本次改的 key |
 | `set()` 删到空对象 | 删文件，不留 `{}` |
 
 > **只读不建文件**：凭空生成 `{}` 会让「用户改过」与「从没改过」无法区分，设置页无法显示哪些项是用户主动配的。
@@ -243,16 +235,16 @@ cfg.schema                                     // 供设置页渲染表单
 
 ## 6. 禁止事项
 
-1. ❌ **禁止合并插件 `cordis.yml`** 为单一中央文件。
-2. ❌ **禁止把插件业务参数写进 `app.json`**。
-3. ❌ **禁止把模型 API Key 写进 `app.json`**——该文件是明文且用户可手改。模型 Key 的加密与存储见 [`crypto.zh.md`](crypto.zh.md)。
-4. ❌ **禁止把本机全局 / 横切配置写进任意插件 `cordis.yml`**。
-5. ❌ **禁止 A 类云端策略落地任何本地配置文件**（含 `app.json` 与插件 json）。
-6. ❌ **禁止在配置文件里内置默认值**——默认值只在 `cordis.yml` 或源码常量里。
-7. ❌ **禁止插件运行时改写 `cordis.yml`**（只读）。
-8. ❌ **禁止把默认值抄进稀疏 json**。
-9. ❌ **禁止把横切配置的默认值挂靠到任何插件**——横切配置的生效不能依赖某个插件加载成功。
-10. ❌ **禁止混用格式**（`app.json` 不写 YAML、不带注释）。
+1. **禁止合并插件 `cordis.yml`** 为单一中央文件。
+2. **禁止把插件业务参数写进 `app.json`**。
+3. **禁止把模型 API Key 写进 `app.json`**——该文件是明文且用户可手改。模型 Key 的加密与存储见 [`crypto.zh.md`](crypto.zh.md)。
+4. **禁止把本机全局 / 横切配置写进任意插件 `cordis.yml`**。
+5. **禁止 A 类云端策略落地任何本地配置文件**（含 `app.json` 与插件 json）。
+6. **禁止在配置文件里内置默认值**——默认值只在 `cordis.yml` 或源码常量里。
+7. **禁止插件运行时改写 `cordis.yml`**（只读）。
+8. **禁止把默认值抄进稀疏 json**。
+9. **禁止把横切配置的默认值挂靠到任何插件**——横切配置的生效不能依赖某个插件加载成功。
+10. **禁止混用格式**（`app.json` 不写 YAML、不带注释）。
 
 ---
 
@@ -279,8 +271,6 @@ cfg.schema                                     // 供设置页渲染表单
 > `dasep-models.defaultWorkspace`，而 DSH 把用户段回写进 profile 的 `cordis.patch.yml`，
 > 该文件当时**每次 `dev-all` 重启被整体重写** → 设置重启即丢。决策：**不绕道 DSH**，改用宿主桥
 > 直接读写**独立 YAML**（桌面端偏好本就与 DSH 无关，独立存放边界更清）。
->
-> **注（2026-10-09 修复）**：`dev-all` 已改为只重写它管理的两块（`agent-default-model` 行 +
 > `insert` 行），**其余顶层行一律原样保留**。于是经 DSH settings 正常写的模型档案
 > （`- id: llm-pi-ai` / `- id: dasep-models` 带 `config`）不再重启即丢，与 DSH 原生行为一致。
 > 详见 §8.8。
@@ -334,14 +324,14 @@ overlay 注册在 `dasep-desktop/host/dasep-frontend.patch.yml` 的 `insert`（�
 | --- | --- | --- |
 | `defaultWorkspace` | `{ path, name?, workspaceId? }` | 默认 / 当前工作空间指针（`src/store/workspaceStore.ts`） |
 | `defaultModels` | `{ llm?, embedding?, rerank? }`，每项 `{ id, source: 'cloud'|'local', cap }` | 三个模型下拉的当前选择；**键缺省 = 跟随企业默认**（`src/store/modelPicksStore.ts`）。`source` 供打开设置页时云端对齐：cloud 以企业默认覆盖、local 保留 |
-| `reasoningEffortByModel` | `{ "<provider>:<model>": "auto"\|<档位id> }` | **推理档位 per-model 策略**（2026-10-16 规划，见 `auto-reasoning-effort.zh.md` §4.3）：值 `auto`=该模型走自动判定；具体档位 id（`off/low/high/max`）=手动；**没写 = 目录 defaultEffort 不干预**。2026-10-17 从全局 `reasoningEffortMode`+`reasoningEffortManualByModel` 简化而来（全局开关会让「给 A 设 auto → 全部被覆盖」）。读写方 = host `dasep-effort-router`（按模型查表干预）与前端 ModelPicker（per-model 档位选择器；UI 显示中文名、config/下发值保持英文 id） |
+| `reasoningEffortByModel` | `{ "<provider>:<model>": "auto"\|<档位id> }` | **推理档位 per-model 策略**：值 `auto`=该模型走自动判定；具体档位 id（`off/low/high/max`）=手动；**没写 = 目录 defaultEffort 不干预**。2026-10-17 从全局 `reasoningEffortMode`+`reasoningEffortManualByModel` 简化而来（全局开关会让「给 A 设 auto → 全部被覆盖」）。读写方 = host `dasep-effort-router`（按模型查表干预）与前端 ModelPicker（per-model 档位选择器；UI 显示中文名、config/下发值保持英文 id） |
 
 ### 8.7 调用点（目录指向自检）
 
 - `src/store/workspaceStore.ts`：默认工作空间读写（真源 = `getDesktopConfig().defaultWorkspace`，
-  localStorage 仅作镜像 / 兜底）。
+ localStorage 仅作镜像 / 兜底）。
 - `src/store/modelPicksStore.ts` + `src/pages/setting/ModelSettings.tsx`：三个模型下拉，
-  `onChange` **即时 `setDesktopConfig({ defaultModels })`**，落盘即生效、重启不丢。
+ `onChange` **即时 `setDesktopConfig({ defaultModels })`**，落盘即生效、重启不丢。
 
 > 本桥不读 `app.json`、与 `resolveConfigDir()` 无耦合；它只认自身 `config.yml` 路径。所有
 > 平台全局配置仍按 §1.1 / §1.2 走 `app.json`，调用点指向 `~/.dasep/config`（dev 经 §1.1 的

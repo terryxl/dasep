@@ -1,7 +1,5 @@
-# dasep 运行时依赖统一管理（最终落地方案）
+# 运行时依赖统一管理
 
-> 状态：**P0–P4 已落地（2026-11-15），真实虚拟机干净机验收未做；DSH 独立启动仍 gated**。适用范围：所有非 Node 语言的运行时/库、原生二进制、模型、技能资源，以及 DSH 主运行时本身。
->
 > P4 = 内置 node/python/pnpm 发行包物料 + 离线 wheel 装配（见 §11）。`verify-clean-machine.mjs` 在**隔离 PATH**（系统 Python 不可达）下对构建产物跑过 14/14，但这不等于「装完 exe 断网首启」已被真机验证。
 > 总原则沿用项目铁律：**vendor 只读，适配只落自有侧**。本文对齐 vendor 已有的 `tool-workspace-dependencies` / `prepare-runtime` 契约，不自造第二套概念。
 
@@ -54,7 +52,7 @@
 
 ## 3. 单一真源：`runtime-dependencies.yml`（仓库根目录）
 
-### 位置约定（2026-11-15 用户明确要求）
+### 位置约定
 
 放在**仓库根目录**，与 `dasep.modules.yml` / `dasep.patch.yml` / `dasep.command.yml` 同层。
 
@@ -62,13 +60,11 @@
 > `scripts/dev-all.js#ensureRuntimeConfig()` 把它**全量播种 / 深合并**到 `~/.dasep/config/`，
 > 装机时也由安装器原样拷贝到用户家目录（见 `config/README.md`）。
 > 只有「需要出现在 `~/.dasep/config/` 下、且允许用户改」的文件才放 `config/`。
->
 > 依赖清单是**构建期输入**：由 `prepare-runtime.mjs` 读，产出 `runtime.json` / payload，
 > 运行期读的是产物而不是这份 yml；它不需要、也不应该被拷进用户数据目录。
 > 放进 `config/` 会带来两个实际危害：① 用户改了 `~/.dasep/config/` 里的副本后，
 > 构建期读的仍是仓库版本 → 真源分裂；② 会把构建期字段混进用户配置合并逻辑
 > （非 JSON 文件还会被 `seed()` 静默跳过）。
->
 > 同理，`resources` 列表里的 `config` 条目指的是**配置模板目录本身**（照旧进包），
 > 与本清单文件的位置无关。
 
@@ -252,7 +248,6 @@ node scripts/prepare-runtime.mjs --target win32-x64 [--offline] [--verify]
 > ② `prepare-runtime.mjs --emit` **无条件**保证 `.build/runtime-payload/resources/runtime.json`
 > 存在（只写一个文件、不复制资源），dev 下壳也能编过；③ 真正收集 888 个资源只在
 > `--payload` 时做。`tests/runtime-packaging.test.mjs` 断言不得出现 `**` glob。
->
 > `scripts/package-desktop.mjs` 是打包唯一编排入口，按序执行：validate 真源 →
 > `build-module-backends.mjs` → `build-module-frontends.mjs` → `prepare-runtime.mjs --payload`
 > → `build:web` → 生成 `bundle.manifest.json`（逐文件 sha256）→ 验收断言
@@ -274,11 +269,11 @@ Rust 侧 `desktop/runtime.rs`（新增）：`inject_bundled_env()` 在 setup 里
 
 - 登记进 `scripts/dev-all.js` 的 `DASEP_HOST_PLUGINS`（改 host 插件需完整重启 DSH）。
 - 启动流程（**非阻塞**，与聊天首屏解耦）：
-  1. 读 bundled `runtime.json` + 用户根 `runtime-status.json`；
-  2. digest 相同且 ready → 零操作返回；
-  3. release：把 payload 复制到 `.staging-<ts>/` → 校验清单 → 原子 rename 成 `<digest>/`（首次约 1–3 秒，进度写 status）；
-  4. dev：payload 不存在 → 按声明联网建 venv / 装 core 包（设置页可开关「首次启动自动安装」，默认开，首次弹一次确认）；
-  5. 逐能力跑 probe，写 `runtime-status.json`；`on-demand` 能力标记 `available-not-installed`，被首次调用时才下载。
+ 1. 读 bundled `runtime.json` + 用户根 `runtime-status.json`；
+ 2. digest 相同且 ready → 零操作返回；
+ 3. release：把 payload 复制到 `.staging-<ts>/` → 校验清单 → 原子 rename 成 `<digest>/`（首次约 1–3 秒，进度写 status）；
+ 4. dev：payload 不存在 → 按声明联网建 venv / 装 core 包（设置页可开关「首次启动自动安装」，默认开，首次弹一次确认）；
+ 5. 逐能力跑 probe，写 `runtime-status.json`；`on-demand` 能力标记 `available-not-installed`，被首次调用时才下载。
 - 挂 RPC：`dasep-runtime/status`、`dasep-runtime/install`（按 capability id）、`dasep-runtime/verify`；设置页显示每个能力的状态、版本、来源、体积与「重新安装/下载」按钮。
 - 幂等与升级：digest 变化 → 新建目录，旧目录**保留**待下次回收（禁止递归删用户目录，沿用删除铁律）；用户显式 `DASEP_RUNTIME_ROOT` 时完全跳过复制。
 - 失败分级：`required` 运行时缺失 → 只把对应能力置为不可用并给 UI 提示；主程序、聊天、历史渲染照常。
@@ -301,13 +296,13 @@ Rust 侧 `desktop/runtime.rs`（新增）：`inject_bundled_env()` 在 setup 里
 
 | 组 | 内容 | 进主包 | 估算（win-x64） |
 |---|---|---|---|
-| core runtimes | node + pnpm + python 3.12 | ✅ | 60–90 MB（NSIS 压缩后约 40–60 MB） |
-| core packages | playwright（含 driver，不装浏览器） | ✅ | 40–50 MB |
-| 资源 | 模块树、skills、config、host、skill-pack | ✅ | < 10 MB |
-| on-demand | cv2 / numpy / Pillow / av / rapidocr / paddleocr / faster-whisper | ❌ | 200–400 MB |
-| models | whisper / OCR 权重 | ❌ | 100 MB–1 GB |
-| browser | Chrome/Edge | ❌ | 0（复用系统） |
-| 用户数据 | profile、登录态、语料 | ❌ | 运行时生成 |
+| core runtimes | node + pnpm + python 3.12 | | 60–90 MB（NSIS 压缩后约 40–60 MB） |
+| core packages | playwright（含 driver，不装浏览器） | | 40–50 MB |
+| 资源 | 模块树、skills、config、host、skill-pack | | < 10 MB |
+| on-demand | cv2 / numpy / Pillow / av / rapidocr / paddleocr / faster-whisper | | 200–400 MB |
+| models | whisper / OCR 权重 | | 100 MB–1 GB |
+| browser | Chrome/Edge | | 0（复用系统） |
+| 用户数据 | profile、登录态、语料 | | 运行时生成 |
 
 主包增量目标 **≤ 120 MB**。`on-demand` 下载到 `~/.dasep/runtime/<...>/capabilities/<id>/`，带 sha256、断点续传、失败重试与「离线导入包」入口（企业内网可预置）。
 
@@ -349,7 +344,7 @@ Rust 侧 `desktop/runtime.rs`（新增）：`inject_bundled_env()` 在 setup 里
 
 > P0–P2 与现有开发形态完全兼容，随时可上；**P3 之前不要向用户承诺「装完即用」**。
 
-### 版本真源（2026-11-15 用户纠正）
+### 版本真源
 
 `node` / `pnpm` 的版本必须锚定 vendor，不能填本机版本：
 
@@ -364,7 +359,7 @@ Rust 侧 `desktop/runtime.rs`（新增）：`inject_bundled_env()` 在 setup 里
 - 低于 24.9.0 时 DSH **不报错但静默挂死**：带异步 `Service.init` 的服务永久停在 LOADING（`WorkspaceRegistry` → `SessionController` 全 PENDING），前端表现为会话/模型/工作空间全空，极易误判成数据损坏。
 - 真源里 `source` 字段是**机器可校验的锚点**：`validateManifest()` 要求 node/pnpm 必须声明且指向 `vendor/deepseek-harness/`，守卫测试再逐项读值比对。
 
-### 实测记录（2026-11-15，win32-x64）
+### 实测记录
 
 | 项 | 结果 |
 |---|---|
@@ -385,7 +380,7 @@ Rust 侧 `desktop/runtime.rs`（新增）：`inject_bundled_env()` 在 setup 里
 
 ---
 
-## 11. P4：内置运行时物料与离线装配（2026-11-15）
+## 11. P4：内置运行时物料与离线装配
 
 ### 11.1 为什么必须补这一层
 
@@ -420,7 +415,7 @@ P3 的 payload 只有 **888 个静态资源**：模块树、技能 `SKILL.md`、
 3. 传递依赖（`greenlet` / `pyee` / `typing_extensions`）一并解压，无解析、无版本求解、无网络；
 4. `importlib.metadata.version('playwright')` 依赖的 `*.dist-info` 也在 wheel 里，probe 直接通过。
 
-⚠️ embed 版默认的 `python312._pth` 只有 `python312.zip` + `.`，且注释掉 `import site`，
+ embed 版默认的 `python312._pth` 只有 `python312.zip` + `.`，且注释掉 `import site`，
 **不开 site 的话 wheel 解了也 import 不到**。`postExtract=enable-site-packages` 把 `_pth` 改写成：
 
 ```
@@ -455,17 +450,17 @@ $RESOURCES/
 ### 11.5 修掉的 3 个真实隐患
 
 1. **`installCore` 硬编码 `dev: true`** → release 下放行系统解释器回落，把「干净机缺依赖」误判成
-   ready（假成功）。改为 `dev: isDev()`，且 `systemPython()` 在 release 直接返回 `null`，明确报错
-   「缺少随包内置 Python，禁止回落系统解释器或联网 pip」。
+ ready（假成功）。改为 `dev: isDev()`，且 `systemPython()` 在 release 直接返回 `null`，明确报错
+ 「缺少随包内置 Python，禁止回落系统解释器或联网 pip」。
 2. **bootstrap 幂等只看 `dependencies/` 目录存在** → dev 装过 venv 的机器、或旧版 payload 会留下这个
-   目录，但 `manifestDigest` 没变（物料不进 `digestInput`，改物料不该白装 venv），旧判断直接跳过复制，
-   干净机拿不到内置解释器。改为按 `node/node.exe` / `python/python.exe` / `pnpm/bin/pnpm.cjs`
-   三个关键文件判齐备；缺则 **增量补齐**（`cpSync(force:true)` 覆盖同名，绝不递归删旧目录）。
+ 目录，但 `manifestDigest` 没变（物料不进 `digestInput`，改物料不该白装 venv），旧判断直接跳过复制，
+ 干净机拿不到内置解释器。改为按 `node/node.exe` / `python/python.exe` / `pnpm/bin/pnpm.cjs`
+ 三个关键文件判齐备；缺则 **增量补齐**（`cpSync(force:true)` 覆盖同名，绝不递归删旧目录）。
 3. **镜像不能降低校验强度**：`cdn.npmmirror.com` 只用于加速下载，sha256 永远以 lock 为准（Node 校验值
-   锚定官方 `SHASUMS256.txt`）。实测官方源 5 分钟只下到 19 MB，镜像 38 秒下完且 sha256 与官方一致。
-   下载到 302 HTML 会被 size + sha256 双重拦下。
+ 锚定官方 `SHASUMS256.txt`）。实测官方源 5 分钟只下到 19 MB，镜像 38 秒下完且 sha256 与官方一致。
+ 下载到 302 HTML 会被 size + sha256 双重拦下。
 
-### 11.6 实测记录（2026-11-15，win32-x64）
+### 11.6 实测记录
 
 | 项 | 结果 |
 |---|---|
@@ -488,14 +483,14 @@ $RESOURCES/
 ### 11.7 仍未打通（别承诺「装完即用」）
 
 - **DSH 独立启动**：payload 里没有 `dsh/bin/dsh.mjs`（vendor CLI 的 `apps/cli/lib/bin.js` 依赖整套
-  vendor `node_modules` 与运行时生成的 profile），Rust `try_start_backend()` 继续保持 gated，
-  不会静默 spawn 一个跑不起来的进程。真正让 exe 自带 DSH 需要单独的分发阶段。
+ vendor `node_modules` 与运行时生成的 profile），Rust `try_start_backend()` 继续保持 gated，
+ 不会静默 spawn 一个跑不起来的进程。真正让 exe 自带 DSH 需要单独的分发阶段。
 - **真实虚拟机验收**：`verify-clean-machine.mjs` 验的是构建产物（隔离 PATH 模拟干净机），不是
-  「装完 exe、断网、首次启动」的全链路。这项必须在无 Python/Node/Chrome 的 VM 上人工跑。
+ 「装完 exe、断网、首次启动」的全链路。这项必须在无 Python/Node/Chrome 的 VM 上人工跑。
 - **签名 / `THIRD_PARTY_NOTICES.txt`**：内置 `node.exe` / `python.exe` 需随主 exe 一起签名，并按
-  lock 里的 `license` 字段生成许可证清单。两项都未做。
+ lock 里的 `license` 字段生成许可证清单。两项都未做。
 - **`config/` 播种**：release 下 `ensureRuntimeConfig()` 由 `dev-all.js` 驱动，不会执行；payload 的
-  `config/` 是否落到 `~/.dasep/config/` 尚未在真机验证。
+ `config/` 是否落到 `~/.dasep/config/` 尚未在真机验证。
 
 ### 11.8 干净机验收脚本
 
@@ -514,4 +509,3 @@ node scripts/verify-clean-machine.mjs --json
 内置 python/node/pnpm 版本（用绝对路径执行）、隔离后系统 python 不可达、playwright probe 与
 imports、`postInstall=none` 未夹带 chromium、录制 sidecar `health.playwright=true`、6 个技能与
 模块树层级。任何一项失败返回非零退出码。
-

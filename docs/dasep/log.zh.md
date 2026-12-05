@@ -1,12 +1,8 @@
 # DASEP 系统运行日志基础存储设计（LOG）
 
 > **文档定位**：描述 DASEP 的**日志基础存储能力**——全局本地日志等级配置、按天目录的日志存储、统一日志收口。本文只定义"基础存储"，不覆盖完整日志框架（远程上报、结构化检索等见 §1.2）。
->
 > **分层原则**：契约放 `dasep-common`，实现放 `dasep-storage`，宿主（`desktop` / `cli`）组装与拦截，插件只依赖契约、由宿主注入实例。
->
 > **与其它文档的关系**：插件划分与数据边界以 `docs/dasep/plugin.zh.md` 为准；本文是其"日志存储"专项。
->
-> **实现状态（勿当现状）**：`dasep-common` 已有 `getLogRoot()`；`LogLevel` / `ILogger` / `ILogEntry` / `ILogSink` / `ILogConfig` 与 `dasep-storage` 的 `FileLogStore` **尚未实现**，本文是待实现契约的权威定义。
 
 ---
 
@@ -122,13 +118,13 @@ export function apply(ctx: Context) {
 - **`current` 用纯文本指针文件 `current.txt`**，不用符号链接（Windows 创建 symlink 需管理员或开发者模式）。
 - **权限**：POSIX 用 `0o700`；Windows 的 mode 位被忽略，需显式设 ACL（当前用户 + SYSTEM）。两者都只开放给当前登录用户。
 - **行格式契约**（第一版固定，便于 grep/tail 与人工阅读）：
-  | 项 | 约定 |
-  |---|---|
-  | 编码 | UTF-8 **无 BOM**（Windows 记事本直开不乱码） |
-  | 换行 | `\n`（不随平台变 CRLF） |
-  | 时间戳 | **本机本地时间** `YYYY-MM-DD HH:mm:ss.SSS`，24 小时制 |
-  | 多行内容 | 首行带头；message 内的换行（堆栈）**原样透传**，不二次转义 |
-  | 额外维度 | 行尾可选追加 `[pid=1234]`（子进程 / 多实例归因用） |
+ | 项 | 约定 |
+ |---|---|
+ | 编码 | UTF-8 **无 BOM**（Windows 记事本直开不乱码） |
+ | 换行 | `\n`（不随平台变 CRLF） |
+ | 时间戳 | **本机本地时间** `YYYY-MM-DD HH:mm:ss.SSS`，24 小时制 |
+ | 多行内容 | 首行带头；message 内的换行（堆栈）**原样透传**，不二次转义 |
+ | 额外维度 | 行尾可选追加 `[pid=1234]`（子进程 / 多实例归因用） |
 
 ---
 
@@ -141,7 +137,7 @@ export function apply(ctx: Context) {
 - 过滤在**写入层**（storage 内部）：低于阈值的条目不落盘。
 - **崩溃条目走 bypass 通道**：§7 的 `uncaughtException` / `unhandledRejection`（scope=`sys`）**不受等级阈值限制**，强制同步落 `crash.log`。
 - **bypass 只豁免等级阈值，不豁免总开关**：`logging.enabled=false` 时 `error` 与崩溃通道一并关闭。排障底线靠默认 `enabled=true` 保证。
-  - 优先级：`enabled`（总开关）> `level`（阈值 + bypass）。
+ - 优先级：`enabled`（总开关）> `level`（阈值 + bypass）。
 
 ### 5.2 配置项
 
@@ -183,16 +179,16 @@ export function apply(ctx: Context) {
 
 1. **跨天翻转**：每次写前校验"当天目录/文件"是否存在，跨天（进程跨夜长跑）自动切到新目录——不能只在启动时建一次。日期取**本机本地时间**；`now()` 必须可注入（`createFileLogger({ clock })`），否则跨天与轮转无法写单测。
 2. **大小轮转**：追加写时累计字节数，超 `maxFileSizeMb` 触发 §4 的段轮转。与跨天翻转共用同一个"当前目标"判定。
-   - **先判后写**：写前先看「当前大小 + 本行字节数」是否超限，超了就先轮转再写，让**触发轮转的那一行成为新段首行**。
-   - **越界段清扫**：`maxSegments` 被调小后（如 5 → 2），旧的 `app.3/4/5.log` 再无轮转会碰到。每次轮转后清扫 `n > maxSegments` 的残留段，保证段数连续、无空洞、不超限。
+ - **先判后写**：写前先看「当前大小 + 本行字节数」是否超限，超了就先轮转再写，让**触发轮转的那一行成为新段首行**。
+ - **越界段清扫**：`maxSegments` 被调小后（如 5 → 2），旧的 `app.3/4/5.log` 再无轮转会碰到。每次轮转后清扫 `n > maxSegments` 的残留段，保证段数连续、无空洞、不超限。
 3. **句柄策略**：进程内持有"当日当前段文件句柄"，追加写，避免反复 open/close；写失败时**静默降级**（记录到内存 ring buffer，绝不把日志错误抛给业务主流程）。
 4. **有界兜底**：ring buffer **上限 1000 条**，满则丢最旧。恢复后追加一行汇总（丢弃条数 + 丢弃时段），不做逐条回放。
 5. **多进程竞争**：日志追加写没有锁。**只有宿主主进程持句柄**，插件与 DSH 子进程把日志事件发回宿主，由宿主统一写**同一份** `app.log`（行内带 `pid`）。不开"各子进程独立 scope 文件"（与 L-1 冲突）。
 6. **Profile 维度**：`getLogRoot()` 提供 `getLogRoot(profileId?)`，Profile 独立目录（`<dataRoot>/profiles/<profileId>/logs/`）时日志随之隔离；否则切 Profile 后日志混写、无法归因。默认单 Profile 时等价于 `getLogRoot()`。
 7. **保留期 / 容量清理**：`FileLogStore.prune(retentionDays?)` 两条规则并行——
-   - 按天：删除 `retentionDays` 前的日期目录；省略时取 `config.retentionDays`（来自 `app.json`），`0` 表示不清理；
-   - 按容量：`logs/` 总量超 `logs_limit_mb`（janitor 配置项）时从最旧日期起整目录删。
-   由 `dasep-janitor` 的磁盘水位任务调用。
+ - 按天：删除 `retentionDays` 前的日期目录；省略时取 `config.retentionDays`（来自 `app.json`），`0` 表示不清理；
+ - 按容量：`logs/` 总量超 `logs_limit_mb`（janitor 配置项）时从最旧日期起整目录删。
+ 由 `dasep-janitor` 的磁盘水位任务调用。
 8. **清理必须容忍失败**：Windows 上被外部工具（记事本 tail、grep、编辑器）占用的文件无法删除，会抛 `EBUSY` / `EPERM`。`prune()` 遇到这类错误**跳过该文件继续**，不中断整个水位任务。
 9. **崩溃通道必须同步**：`uncaughtException` / `unhandledRejection` 之后进程即将退出，异步写会丢栈。`crash.log` 走 `appendFileSync` + `fsync`，不进异步队列。
 10. **启动期日志（boot log）**：`ensureAppDirectories()` 与 `createFileLogger()` 之间、以及配置加载失败时还没有 sink。宿主先装一个**内存 bootstrap sink** 兜住这段，sink 就绪后按序回放并清空。
@@ -243,7 +239,7 @@ WebView 业务代码                        DSH 进程（node）                
 └──────────────────────┘          └─────────────────────────────┘      └──────────────┘
 ```
 
-**四个组成部分**（2026-10-10 接入）：
+**四个组成部分**：
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
@@ -283,7 +279,7 @@ log.ts 对自身 RPC 失败只 `console.warn` 限频提示。
 直接按标签过滤**。host 根目录的 `start / bootstrap / init / login / logout / refresh / permissions / loader`
 均已按此约定接入。
 
-### 7.4 前端写操作日志覆盖清单（2026-10-10 补齐）
+### 7.4 前端写操作日志覆盖清单
 
 **规则**：每一个「用户可见的写操作」（增 / 删 / 改 / 登记 / 应用）在**成功路径**必须落一条 `info`，
 失败路径落 `error`/`warn`；两者都带 `op` + `where`（`文件#方法`）+ `fields`（关键实参）。

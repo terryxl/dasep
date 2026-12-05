@@ -1,8 +1,7 @@
-# DASEP「移出模型上下文」的请求侧落地调研
+# 「移出模型上下文」的请求侧过滤
 
 > 目标：用户在消息上点「从模型上下文中移除」（`dasep_message_meta.in_context = 0`）后，
 > **后续模型请求的历史里不再包含这条消息**——即"发请求前，从消息历史上过滤掉，再给大模型"。
-> 状态：**功能暂缓（2026-10-13）** —— 调研已完成，但暂不实施。UI 上的「模型上下文」开关
 > **已隐藏**（`ChatHistory.tsx` 的 `CONTEXT_TOGGLE_VISIBLE: boolean = false`；逻辑全部保留，
 > 恢复只需把该常量改为 `true`）。结论 + 源码级依据 + 两条可行路线见下，另有 §十 两个必须满足的边界。
 
@@ -11,17 +10,17 @@
 ## 〇、结论摘要
 
 1. **DSH 没有"请求时改写消息"的钩子。** 发给模型的历史是**唯一一条链路**：
-   `session.deriveMessages()` → `deepFreeze` → `Object.freeze` → 请求 `messages`，并且有一条
-   **不变量**在 `llm/stream` 上校验「请求 messages 必须逐字等于 `deriveMessages()`」。因此
-   `llm/stream` / `agent/request` / `system-prompt/*` / 包装 adapter **全都不可用**（依据见 §二、§三）。
+ `session.deriveMessages()` → `deepFreeze` → `Object.freeze` → 请求 `messages`，并且有一条
+ **不变量**在 `llm/stream` 上校验「请求 messages 必须逐字等于 `deriveMessages()`」。因此
+ `llm/stream` / `agent/request` / `system-prompt/*` / 包装 adapter **全都不可用**（依据见 §二、§三）。
 2. **唯一杠杆是 session surface**（`deriveMessages()` 的输出）。改它只有两条官方路径：
-   - **路线 A（推荐）**：插件自有事件 + **消息投影**（`sessions.registerMessageProjection`）——
-     最轻、UI 零改动，但事件类型必须带 `ignorable: true`（DSH 白名单外的妥协），且 token 计量会偏高。
-   - **路线 B（最正统）**：**surface `replace`**，复用 DSH 自家 `compaction/prune` 协议——
-     全部用白名单内事件类型、计量精确，但每次切换写 2 条事件、会换掉 surface 节点，前端要配合。
+ - **路线 A（推荐）**：插件自有事件 + **消息投影**（`sessions.registerMessageProjection`）——
+ 最轻、UI 零改动，但事件类型必须带 `ignorable: true`（DSH 白名单外的妥协），且 token 计量会偏高。
+ - **路线 B（最正统）**：**surface `replace`**，复用 DSH 自家 `compaction/prune` 协议——
+ 全部用白名单内事件类型、计量精确，但每次切换写 2 条事件、会换掉 surface 节点，前端要配合。
 3. 两条路线都是**耐久**的（写进 session log），不是"只在这一次请求里过滤"。DSH 的设计原则是
-   **日志即事实**：没有任何"只影响这一次调用"的消息改写口子。若坚持"请求时才过滤、不落日志"，
-   只剩一条**不受支持的黑客路径**（装饰 `ctx.sessions`，见 §四·C），不建议。
+ **日志即事实**：没有任何"只影响这一次调用"的消息改写口子。若坚持"请求时才过滤、不落日志"，
+ 只剩一条**不受支持的黑客路径**（装饰 `ctx.sessions`，见 §四·C），不建议。
 
 ---
 
@@ -58,7 +57,7 @@ provider HTTP 请求
 
 - `Object.isFrozen(options)` / `Object.isFrozen(options.messages)` 必须为真；
 - `JSON.stringify(options.messages) === JSON.stringify(session.deriveMessages())`，否则 fail
-  （"diverges from the dispatch-time durable derivation"）。
+ （"diverges from the dispatch-time durable derivation"）。
 
 → 于是 `llm/stream` 上**既不能改**（数组冻结）、**也改不掉**（`next()` 闭包的是原 options，
 listener 换不掉它），**且不该改**（不变量会红）。
@@ -101,13 +100,13 @@ listener 换不掉它），**且不该改**（不变量会红）。
 
 **可做的效果边界**：
 - 投影只能**改写消息内容**，不能把 `user/message` 整条摘掉
-  （`deriveEventMessage` 对 `user/message` 是 `return event.data` 逐字返回；只有
-  `system`/`developer`/`assistant` 的空内容才会 derive 成 `null` 而消失 —— `surface.ts:130-145`）。
+ （`deriveEventMessage` 对 `user/message` 是 `return event.data` 逐字返回；只有
+ `system`/`developer`/`assistant` 的空内容才会 derive 成 `null` 而消失 —— `surface.ts:130-145`）。
 - 因此建议把被移除的消息改写成**短占位**（如 `（该消息已移出模型上下文）`）。这同时**保持了轮次结构合法**
-  （不会出现"assistant 回复前面没有 user"这类可能被部分 provider 拒绝的历史）。
+ （不会出现"assistant 回复前面没有 user"这类可能被部分 provider 拒绝的历史）。
 - 另有一处**已知漂移**：token-meter 的 surface fold 用 `deriveEventMessage(event)`
-  **不带投影**计价（`packages/llm/token-meter/src/surface-projection.ts:79`），
-  所以被改写掉的体积仍会被算进上下文压力（偏高 → 可能提前触发压缩）。仅影响阈值，不影响正确性。
+ **不带投影**计价（`packages/llm/token-meter/src/surface-projection.ts:79`），
+ 所以被改写掉的体积仍会被算进上下文压力（偏高 → 可能提前触发压缩）。仅影响阈值，不影响正确性。
 
 **写入侧**：切换时 append 一条我们的事件（形如
 `{ type: 'dasep/context-exclude', data: { targets: [{ seq, excluded: true }] }, ignorable: true }`）
@@ -138,15 +137,15 @@ session.append('user/message', { ...event.data, message: replaced }, {
 ```
 
 - 载荷契约：`packages/compaction/compaction/src/types.ts:82-95`；替换语义：
-  `surface.ts#replacementRange / assertSourceEventReferences`。
+ `surface.ts#replacementRange / assertSourceEventReferences`。
 - **优点**：全部用白名单内的事件类型 → **不需要 `ignorable`**，零契约偏差；token 计量**精确**
-  （影子定价协议就是为此设计的）；可以把节点换成**空 `system/message`**，让它在模型侧**真正消失**。
+ （影子定价协议就是为此设计的）；可以把节点换成**空 `system/message`**，让它在模型侧**真正消失**。
 - **缺点**：每次切换 = 2 条事件；**会换掉 surface 节点**（`nodes` 里那条 seq 被新 seq 取代）；
-  反复切换要在"当前节点 seq"上再做替换，逻辑更绕。
+ 反复切换要在"当前节点 seq"上再做替换，逻辑更绕。
 - **前端要配合**：`replace` 会把被替换的 seq 从渲染列表移除，而替换节点 seq 更大、会落到列表**末尾**
-  → 需要让前端识别"这是上下文排除型替换"（例如替换事件的 `data.source.kind` 打标），
-  **保留原气泡原位置显示**（原文仍在日志里），并忽略替换节气泡。改动集中在
-  `useChatSession.ts` 的 `surfaceOp=replace` 分支（现约 577 行）。
+ → 需要让前端识别"这是上下文排除型替换"（例如替换事件的 `data.source.kind` 打标），
+ **保留原气泡原位置显示**（原文仍在日志里），并忽略替换节气泡。改动集中在
+ `useChatSession.ts` 的 `surfaceOp=replace` 分支（现约 577 行）。
 
 ---
 
@@ -164,9 +163,9 @@ session.append('user/message', { ...event.data, message: replaced }, {
 这是必须一起定的问题，因为两条路线的"事实"都在 **session log** 里，而我们现在的开关状态在 **sqlite**：
 
 - **双写**（最省事）：点开关时 ① 写 `in_context`（sqlite，供 UI 图标/侧栏）② append 事件（供投影）。
-  风险：两处可能不一致（事件写失败、会话被 fork/回放、外部改库）。
+ 风险：两处可能不一致（事件写失败、会话被 fork/回放、外部改库）。
 - **以日志为准、sqlite 作缓存**：UI 状态由 fold 出来的投影结果推导。最干净，但要动前端的
-  "消息元数据"读路径（现在是 `listMessageMetaBySession` 一次性下发）。
+ "消息元数据"读路径（现在是 `listMessageMetaBySession` 一次性下发）。
 - **先只读日志、sqlite 继续只做别的元数据**（标签/收藏/摘要）：改动面最小。
 
 建议**分期**：第一步双写（功能先跑通），第二步把"是否在上下文"的真源迁到日志。
@@ -187,7 +186,7 @@ session.append('user/message', { ...event.data, message: replaced }, {
 ## 七、待确认
 
 1. **要"占位"还是"消失"**：占位（`（该消息已移出模型上下文）`）保住轮次结构、最稳；消失更彻底但可能
-   产生不合法的消息序列（部分 provider 对 role 交替有要求）。
+ 产生不合法的消息序列（部分 provider 对 role 交替有要求）。
 2. **反复切换**是否常见？（影响 A/B 的选择：A 幂等更稳，B 每次换节点）
 3. 上下文压力计数（token-meter）偏高**是否可接受**；要精确就得走 B。
 4. 是否接受写 session log（用户可见的"会话历史事件"多一类）；若不可接受，只能上路线 C（不建议）。
@@ -225,31 +224,31 @@ session.append('user/message', { ...event.data, message: replaced }, {
 
 ---
 
-## 十、两个必须满足的边界（2026-10-13 追加 · 用户提出）
+## 十、两个必须满足的边界
 
 即便将来落地本功能，这两条也必须在设计里一并满足 —— 它们是「上下文过滤」与「既有链路」的交叉点。
 
 ### 10.1 被「引用回复」的消息：**豁免**，即使被移出也要进上下文
 
 - 现状：引用关系**编码在文本里**，被引用的原消息靠 `seq` 定位、靠「完整内容见上文」提示模型去看历史：
-  `<quote seq="12" role="assistant" from="history">…摘录…</quote>` + `(引用自本会话历史，完整内容见上文)`
-  （`components/chat/quoteCodec.ts`）。摘录是**有界片段**（≤800 字整段内联，超长收成「首 600 + 尾 200」）。
+ `<quote seq="12" role="assistant" from="history">…摘录…</quote>` + `(引用自本会话历史，完整内容见上文)`
+ （`components/chat/quoteCodec.ts`）。摘录是**有界片段**（≤800 字整段内联，超长收成「首 600 + 尾 200」）。
 - 问题：若被引用的原消息同时被标了「移出上下文」，引用块说「见上文」、而上文却已被替换成占位 → 断裂。
 - 规则：**引用 = 上下文豁免**。计算排除集时先扫出所有 `<quote seq=…>` 出现过的 seq，
-  从排除集里剔除（连同其原消息）。`splitQuote()` 已经能解析 `seq`，可直接复用。
+ 从排除集里剔除（连同其原消息）。`splitQuote()` 已经能解析 `seq`，可直接复用。
 - 落点：投影 fold 是纯函数，可先遍历事件收集「被引用集」再决定改写谁；
-  也可在 append 排除事件时把被引用集算好写进 payload（更省，但会随新引用过期）。
+ 也可在 append 排除事件时把被引用集算好写进 payload（更省，但会随新引用过期）。
 
 ### 10.2 「重新生成」不能出问题
 
 - 事实：重新生成会把**上一轮**标记为「废弃」= `hidden=1` + **`in_context=0`**
-  （`components/chat/ChatHistory.tsx:323-337`，注释原文：「移出模型上下文：否则重发同一提问后，
-  模型会同时看到『被废弃的回答』和『新回答』」）→ **`in_context=0` 已被重新生成流程复用**。
+ （`components/chat/ChatHistory.tsx:323-337`，注释原文：「移出模型上下文：否则重发同一提问后，
+ 模型会同时看到『被废弃的回答』和『新回答』」）→ **`in_context=0` 已被重新生成流程复用**。
 - 一旦 `in_context=0` 真的驱动请求侧过滤，重新生成的语义会自动变正确（只看新轮）——这正是该注释的意图。
 - 但两个坑必须处理：
-  1. **手动切换 vs 重新生成写入，来源要分开**：前者是「我不要它了」，后者是「这轮被新轮取代」。
-     走路线 A（自有事件）时，排除事件由 UI toggle 写入，**重新生成不会自动写** → 需同步补写，
-     否则「重新生成」在模型侧失效（旧轮仍在上下文）。
-  2. **叠加态**（用户先移出、再对同一轮重新生成）：规则建议**以最后一轮为准，重新生成前先清掉该轮的
-     排除标记**再重发，避免新旧标记打架。
+ 1. **手动切换 vs 重新生成写入，来源要分开**：前者是「我不要它了」，后者是「这轮被新轮取代」。
+ 走路线 A（自有事件）时，排除事件由 UI toggle 写入，**重新生成不会自动写** → 需同步补写，
+ 否则「重新生成」在模型侧失效（旧轮仍在上下文）。
+ 2. **叠加态**（用户先移出、再对同一轮重新生成）：规则建议**以最后一轮为准，重新生成前先清掉该轮的
+ 排除标记**再重发，避免新旧标记打架。
 - 10.1 的「引用豁免」在此同样适用：被引用过的旧轮，不应因重新生成而彻底消失。

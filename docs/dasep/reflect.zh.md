@@ -2,7 +2,6 @@
 
 > 「全域数映」是 dasep-desktop 的一个页面：把**各个业务系统的表单**收在一处，用户按
 > 「业务系统 → 业务模块 → 业务」三级树选到一个业务，右侧就渲染出这个业务的表单页。
->
 > 本文登记：页面落点、mock 件的数据模型、编译链、权限元数据的落地口径，以及本轮范围与待办。
 > 渲染层本身的契约见 [schema-form.zh.md](./schema-form.zh.md)（§10 是渲染层、§10.9 是列表页拆件）。
 
@@ -67,10 +66,10 @@
 两条硬约束：
 
 1. **`businessId` 同时是 `serverId`** —— 编译出的 `ResourceSpec.id` 形如
-   `openapi:yonyou-gl-1/vouchers`，来源可读（哪个系统 / 模块的哪份契约）。
+ `openapi:yonyou-gl-1/vouchers`，来源可读（哪个系统 / 模块的哪份契约）。
 2. **列表页标题取 `ResourceSpec.title`**，而 `derive-openapi` 对**单一 tag**直接用 tag 名当标题
-   （`derive-openapi.ts:503`）。所以 mock OpenAPI 的 tag 要写中文业务名（`tags: ['凭证管理']`），
-   否则右侧标题会变成接口里的英文标签、与左树名对不上。
+ （`derive-openapi.ts:503`）。所以 mock OpenAPI 的 tag 要写中文业务名（`tags: ['凭证管理']`），
+ 否则右侧标题会变成接口里的英文标签、与左树名对不上。
 
 已备两个业务，且**刻意做成两种权限形态**：
 
@@ -100,13 +99,12 @@ fixture.permissions + fixture.layout ──fixtureToViewConfig──▶ ViewConf
 
 - 整条链**全纯函数、零 IO**（`dasep-common/schema` 子路径）。
 - 渲染层**不取数**：`ReflectFormView` 用一份内存 `localQuery`（搜索 / 筛选 / 排序 / 分页）
-  顶替远端，交互在本地 `setState` 上兑现；意图流转写 `dasep-ui.reflect` 日志便于观察。
+ 顶替远端，交互在本地 `setState` 上兑现；意图流转写 `dasep-ui.reflect` 日志便于观察。
 - 查询区走**手动模式**（`onApply` / `onReset`）—— 出「查询 / 重置」按钮，符合凭证簿习惯。
 - 生效范围：**翻页 / 排序 / 搜索 / 筛选 / 删除**都已接上；
-  **详情 / 表单**视图未接（点了只写一条 `intent.unhandled` 日志，不静默）。
+ **详情 / 表单**视图未接（点了只写一条 `intent.unhandled` 日志，不静默）。
 
-### 5.1 版式口径（本轮定稿）
-
+### 5.1 版式口径
 | 位置 | 口径 | 落点 |
 |---|---|---|
 | 顶部工具栏 | 长在「凭证管理」那一行、**靠右**；顺序 **导出 → 刷新 → 新建** | `page-model.ts#buildToolbar` + `ReflectFormView` 的顶部长条 |
@@ -141,17 +139,15 @@ node .workbuddy/verify-reflect-render.mjs         # 无头 Chrome 真机：48 �
 
 ---
 
-## 7. 本轮范围与待办
+## 待优化
 
-**已落地**：三级树页面 + 两个业务的 mock 件 + 列表页（查询 / 按钮 / 列表 / 翻页全部拆成独立构件，
-见 [schema-form.zh.md](./schema-form.zh.md) §10.9）。
-
-**待办**：
-
+- **已落地**：三级树页面 + 两个业务的 mock 件 + 列表页（查询 / 按钮 / 列表 / 翻页全部拆成独立构件，
+- 见 [schema-form.zh.md](./schema-form.zh.md) §10.9）。
+- **待办**：
 - **详情 / 表单视图**：`buildDetailView` / `buildFormView` 已就绪，只差在 `ReflectFormView`
-  里接一个形态切换（列表 / 详情 / 表单）。
+- 里接一个形态切换（列表 / 详情 / 表单）。
 - **真实取数**：宿主取数桥 `host/dasep-views.ts`（用 `OperationSpec.resultPath/bind/paramIn`），
-  `fixture.rows` 与内存 `localQuery` 只是它的占位。
+- `fixture.rows` 与内存 `localQuery` 只是它的占位。
 - **`/f` 命令**：列出系统内所有表单、供用户选择引用问答 —— 见
-  [command.zh.md](./command.zh.md) §2.2（规划中，未实现）。
+- [command.zh.md](./command.zh.md) §2.2（规划中，未实现）。
 - **补齐其它业务**：现在只有 `yonyou-gl-1` / `yonyou-gl-2` 备了 mock 件。

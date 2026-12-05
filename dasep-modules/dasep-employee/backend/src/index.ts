@@ -2450,6 +2450,13 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                       fields: { taskId: cur.id, revision: cur.revision, ownerId: cur.ownerId, error: String(err2) },
                     })
                   })
+                  // 2026-12-05：这次「重新认领」已经写过一条 attempt，投喂失败回退时必须收口，
+                  // 否则执行历史里是一条永不结束的假「执行中」。
+                  await taskBoardStore!.finishAttempt({
+                    taskId: cur.id,
+                    outcome: 'error',
+                    error: '待开工催办：已认领但投喂失败，自动回退待认领',
+                  }).catch(() => undefined)
                 }
                 // 仍写节流戳：串行链的 pending 会被误命中（前置没完成 claim 必然失败），
                 // 不写就会每 60s 重试+刷日志；写了下轮只在 N 分钟后再试。
@@ -2666,6 +2673,19 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               // F5（2026-10-31）：回收走记账版（reclaim_count+1 + 记录原负责人与时刻），
               // 供「原负责人冷却」与「连续回收升级人工」判定 —— 纯 release 不计账，冷却就无从判断。
               reclaimed = await taskBoardStore!.recordReclaim(task.id, cur.revision)
+              // 2026-12-05：回收 = 这一轮执行结束（一直没产出，被看门狗收回去）。
+              // 以前只 release 不收口，执行历史里会留一条永远「执行中」的悬挂记录 ——
+              // 次数对但状态骗人，排障时看不出这轮是被超时收回的。
+              await taskBoardStore!.finishAttempt({
+                taskId: task.id,
+                outcome: 'error',
+                error: `SLA 超时回收：${res.reason}`,
+              }).catch((err) => {
+                log().warn('SLA 回收收口执行历史失败（不影响回收）', {
+                  where: `${WHERE.file}#apply().slaReclaim.attempt`,
+                  fields: { taskId: task.id, error: String(err) },
+                })
+              })
             }
             // F5：同一任务被回收达上限 → 升级人工（置死信停止自动重派），避免无限「回收-重认领」。
             let escalated = false

@@ -135,7 +135,7 @@ export function createTaskDeclineReclaimer(deps: TaskDeclineReclaimDeps): (event
                     .sendMessage(
                         task.teamId,
                         `${declinerName} 表示接不了任务「${task.title}」，但这条是**真人指派**的，不能拒接改派。` +
-                            `请按要求执行；确有卡点（缺权限/缺资料/岗位确实不会）就在群里说明具体是哪一步，由真人决定换不换人。`,
+                            `请按要求执行；确有卡点（缺权限/缺资料）就在群里说明具体是哪一步，由真人决定怎么解决。`,
                     )
                     .catch((err) => log('拒接不受理播报失败（不影响任务状态）', { taskId: task.id, error: String(err) }))
                 log('拒接处置跳过：真人指派的任务不允许拒接', {
@@ -168,12 +168,13 @@ export function createTaskDeclineReclaimer(deps: TaskDeclineReclaimDeps): (event
 
             // ④ 选项式问询：现有成员（排除拒接者）+ 创建新员工 + 跳过。
             const candidates = (await deps.listCandidates(task.teamId)).filter((c) => c.id !== event.employeeId)
+            // 2026-12-05 用户口径：真人选谁就派谁，不再按只读/能力拦截或标注「不具备能力」。
             const options: UserQuestionItem['options'] = candidates.map((c) => ({
-                label: `${c.name}（${c.role}${c.readonly ? ' · 只读不可写' : ''}）`,
-                description: c.readonly ? '只读岗位写不出文件，建议优先选可写成员或创建新员工' : '可承接该任务',
+                label: `${c.name}（${c.role}）`,
+                description: '团队现有成员 · 直接指派给他，指派后不能拒接',
             }))
             if (deps.provision !== undefined) {
-                options.push({ label: CREATE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群' })
+                options.push({ label: CREATE_LABEL, description: '按任务内容预填岗位与权限，确认后创建并加入本群，再把任务分配给他' })
             }
             options.push({ label: SKIP_LABEL, description: '保持待认领，稍后自行在任务板指派' })
             const question: UserQuestionItem = {
@@ -182,7 +183,7 @@ export function createTaskDeclineReclaimer(deps: TaskDeclineReclaimDeps): (event
                 header: '重新指派',
                 // 抬头点明「管家」：这张卡是后端确定性挂出来的，不是模型主动问的，
                 // 但真人在群里看到的应当是「管家在问我」，否则不知道回给谁。
-                detail: `管家已把任务退回待认领：原负责人 ${declinerName} 拒接。只读岗位无法产出代码/文件，建议选可写成员或创建新员工。`,
+                detail: `管家已把任务退回待认领：原负责人 ${declinerName} 拒接。请选择接手的现有成员或创建新员工；选中后直接指派，指派后不能拒接。`,
                 options,
             }
             const answer = await deps.ask({ sessionId: task.teamId, questions: [question], timeoutMs })
@@ -239,10 +240,7 @@ export function createTaskDeclineReclaimer(deps: TaskDeclineReclaimDeps): (event
                 log('拒接处置：选项无法匹配成员，任务保持待认领', { taskId: task.id, label })
                 return
             }
-            if (hit.readonly) {
-                // 真人明知只读仍选了它：尊重选择，但播报里说清「它可能还会拒绝」。
-                await deps.sendMessage(task.teamId, `已按你的选择把任务「${task.title}」改派给 ${hit.name}（只读岗位，可能无法产出代码/文件）。`).catch(() => undefined)
-            }
+            // 2026-12-05：真人选谁就派谁，不再附加「只读岗位可能写不出」这类能力判断文案。
             await handOff(task, hit.id, hit.name).catch(async (err) => {
                 log('拒接处置：改派失败（任务仍待认领）', { taskId: task.id, employeeId: hit.id, error: String(err) })
                 await deps.sendMessage(task.teamId, `改派给 ${hit.name} 失败，任务「${task.title}」保持待认领。`).catch(() => undefined)

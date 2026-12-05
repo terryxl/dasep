@@ -294,7 +294,7 @@ openapi-forge/{system-id}/
 | `AuditLogger` | 每次调用：入参键、返回摘要、账号、耗时 | 只记元信息，不落正文 |
 | 限流白名单 | 实例级 QPS / 并发 / 危险接口名单 | 危险接口默认不开 |
 
-> **本地版落地差异（2026-11-19）**：上表是 SaaS 生产形态的完整清单。本地版目前由
+> **本地版落地差异**：上表是 SaaS 生产形态的完整清单。本地版目前由
 > `openapi-forge/call-tool.ts#execForgeOp` 承担 `SessionPool` 的最小面（`login` 类凭据按账号密码换
 > token 并按 JWT `exp` 缓存、basic/bearer/apikey 三种头），`RequestAdapter` 只覆盖 header 形态，
 > 签名 / CSRF / 多步骤依赖仍待补；其余子模块尚未落地。不要按上表推断本地已有这些能力。
@@ -312,7 +312,7 @@ openapi-forge/{system-id}/
 - 默认只监听回环；对外/内网暴露需显式开启并鉴权。
 - 对接目标：Cline / Claude Desktop / 企业 Agent 平台。
 
-### 8.1 已落地（2026-11-19）：单出口 `/mcp`
+### 8.1 单出口 `/mcp`
 
 设计上的"两条分支运行层"在本地版落成了**一条出口**：契约 → 部署清单（ops）→ 同一个执行内核，
 对话窗口、全域数映页面按钮、外部 MCP 客户端三扇门走同一份判定与执行。
@@ -334,7 +334,7 @@ openapi-forge/{system-id}/
 **未落地**：stdio / SSE 长连接（当前只有 Streamable HTTP 单帧）；`dasep-connector-mcp` 插件的
 `enable_outbound` 壳仍为空（出口已在模块 backend 挂好，插件层不重复包一层）。
 
-#### 8.1.1 写闸门的三条实证规则（2026-11-20 真机修复）
+#### 8.1.1 写闸门的三条实证规则
 
 删除「公司A」从 `read_not_wired` / `-32603 内部错误` 变成「已提交审核 + 单号」的过程中，
 暴露出三处**必须按真实契约走**的细节，已全部落地并复验：
@@ -421,7 +421,7 @@ systems:
 ### 12.6 并发与重放
 同一 (method, path, body) 反复出现按重复合并；录制期间的长轮询要标 `x-noise: poll`，否则契约里会出现一堆无意义接口。
 
-### 12.7 大整数 id 必须保真（2026-11-20 实报）
+### 12.7 大整数 id 必须保真
 
 真实行 id 常见 19 位（永逊MES 公司A：`2123379708786774016`），**超过 `Number.MAX_SAFE_INTEGER`**（16 位）。
 `JSON.parse` 会把它舍成 `…774000`，之后 `String()` 也救不回来 —— 实测后果是引用该行删除时返回 `row_not_found`，
@@ -456,17 +456,17 @@ systems:
 
 技能的边界正好是模块 1–4 的客户端部分；模块 5 之后不在技能内（这也回答了"上传与使用独立"）。
 
-### 13.1 实现状态（2026-11-10）
+### 13.1 实现状态
 
-| 阶段 | 内容 | 状态 |
-|---|---|---|
-| P0 | 探测路由 `source.ts`（7 条约定地址、方法级 `paths` 判定、JSON→YAML 双解析） | 通过 14 项 + 本轮 YAML 探测 2 项 |
-| P1 | 录制 sidecar `recorder/main.py` + `session.ts`（临时 profile / 停止即删） | 通过 13+8+12 项；本轮临时 profile 6 项 |
-| P2 | 编译 `compile.ts`（模板化、schema 归并、Swagger 2.0 转换、YAML native、多语料合并） | 通过 30 项 + 本轮合并 4 项 |
-| P3 | 清洗 / 风险 / 覆盖 / 落盘（`normalize.ts` `coverage.ts` `contract.ts`） | 通过 35 项 + 工具层 35 项 |
-| P4 | LLM 增强（`llm.ts`，规则先行 + 白名单硬校验） | 通过 22+15 项（**假端口**；真实模型未验） |
-| — | 配置面（`config.ts` + 设置 tab + 热读） | 通过 20+6+6+5+21 项 |
-| — | 语料统计 `corpus.ts`（噪声分类 / 去重 / 轮询） | 通过 12 项 + `record_stop` 端到端 6 项 |
+| 阶段 | 内容 |
+|---|---|
+| P0 | 探测路由 `source.ts`（7 条约定地址、方法级 `paths` 判定、JSON→YAML 双解析） |
+| P1 | 录制 sidecar `recorder/main.py` + `session.ts`（临时 profile / 停止即删） |
+| P2 | 编译 `compile.ts`（模板化、schema 归并、Swagger 2.0 转换、YAML native、多语料合并） |
+| P3 | 清洗 / 风险 / 覆盖 / 落盘（`normalize.ts` `coverage.ts` `contract.ts`） |
+| P4 | LLM 增强（`llm.ts`，规则先行 + 白名单硬校验） |
+| — | 配置面（`config.ts` + 设置 tab + 热读） |
+| — | 语料统计 `corpus.ts`（噪声分类 / 去重 / 轮询） |
 
 **已知未验**："停止后浏览器进程已回收"未在本机验证（`tasklist` 不可用）；真实模型下的 P4 改写未跑。
 **改 schema 后必须重建 storage**：`dasep-config` 桥从 `@dasep-ai/storage` 的 **dist** 读 `DESKTOP_CONFIG_SCHEMA`，只改 `src` 不 `npm run build` 的话，设置页会一直"写入失败"（`validatePatch` 拒掉 `openapiForge`）。改完重启客户端 / `dev-all` 才生效（进程内 require 缓存不会自更新）。
@@ -493,20 +493,20 @@ systems:
 
 | 原图元素 | 本文落点 | 是否保留 | 增强点 |
 |---|---|---|---|
-| 接入层二选一 | §2 / §2.0 | ✅ 分支原样保留 | 选择权从用户移到探测结果 |
-| 模块1 直接 GET 拉取 | §2.1 | ✅ | 明确校验"含 paths 且是 JSON" |
-| 模块2 录制逆向 | §2.2 / §18 | ✅ | 录制层自研，extrApi 仅作对照 |
-| 模块3 移除临时凭证 | §4.1 | ✅ | 加 `x-auth-source`，可重建 |
-| 模块3 类型修正/去重/过滤静态 | §4.2 | ✅ | 冲突留痕 + 丢弃计数 |
-| 模块3 风险三档 | §4.3 | ✅ 同词表 | 关键词 → 三维打分后映射 |
-| 模块4 LLM 增强四产出 | §5 | ✅ 同四项 | 来源标记 + 字段集合硬校验 |
-| 模块5 审核 & approved 入库 | §6 | ✅ 同产物 | 加指纹与 history |
-| 模块6A mcp-openapi-proxy | §7.1 | ✅ | — |
-| 模块6B FastMCP + 五子模块 | §7.2 | ✅ 全保留 | 与 A 共用同一份契约 |
-| 模块7 STDIO/SSE 对外 | §8 | ✅ | 命名空间 + 默认回环 |
-| systems.yaml | §9 | ✅ | `token` → `credential_ref` |
-| 上线迭代流程 | §11 | ✅ 四种场景 | — |
-| 边界与坑 | §12 | ✅ 四条 | 新增噪声/覆盖/并发三条 |
+| 接入层二选一 | §2 / §2.0 | 分支原样保留 | 选择权从用户移到探测结果 |
+| 模块1 直接 GET 拉取 | §2.1 | | 明确校验"含 paths 且是 JSON" |
+| 模块2 录制逆向 | §2.2 / §18 | | 录制层自研，extrApi 仅作对照 |
+| 模块3 移除临时凭证 | §4.1 | | 加 `x-auth-source`，可重建 |
+| 模块3 类型修正/去重/过滤静态 | §4.2 | | 冲突留痕 + 丢弃计数 |
+| 模块3 风险三档 | §4.3 | 同词表 | 关键词 → 三维打分后映射 |
+| 模块4 LLM 增强四产出 | §5 | 同四项 | 来源标记 + 字段集合硬校验 |
+| 模块5 审核 & approved 入库 | §6 | 同产物 | 加指纹与 history |
+| 模块6A mcp-openapi-proxy | §7.1 | | — |
+| 模块6B FastMCP + 五子模块 | §7.2 | 全保留 | 与 A 共用同一份契约 |
+| 模块7 STDIO/SSE 对外 | §8 | | 命名空间 + 默认回环 |
+| systems.yaml | §9 | | `token` → `credential_ref` |
+| 上线迭代流程 | §11 | 四种场景 | — |
+| 边界与坑 | §12 | 四条 | 新增噪声/覆盖/并发三条 |
 
 ---
 
@@ -524,7 +524,7 @@ systems:
 
 ## 17. 已定与待定
 
-### 17.1 已定（2026-11-10 用户确认）
+### 17.1 已定
 
 | # | 问题 | 结论 | 对实现的影响 |
 |---|---|---|---|
@@ -534,7 +534,7 @@ systems:
 | 4 | 浏览器打包 | 不打进安装包，复用系统 Chrome / Edge | 已实现（§18.7） |
 | 5 | 技能可插拔 | `dasep.command.yml` 为开关，排除即 6 个工具不注册 | 已实现（I11） |
 
-### 17.2 已定（2026-11-10 第二轮，用户逐条拍板）
+### 17.2 已定
 
 | # | 问题 | 结论 | 落点 |
 |---|---|---|---|
@@ -602,20 +602,7 @@ systems:
 
 合计 **约 9–11 人日**（单人含自测，不含真实客户系统联调）。
 
-> **P0 已落地**：`probeSource` 真实现——7 个候选地址、JSON + 方法级 `paths` 校验、`swagger: '2.0'` 标记、401/403 归 `INVALID_SPEC`、超时与不可达归 `NETWORK`、每次尝试留 `attempts`；`decideRoute` 纯函数路由。14 项本地用例（登录页误判、401、端口不可达、无 paths、显式 specUrl 等）全部通过。
->
-> **P2 已落地**：`templateizeSet`（按形状分组 → 参数名取前置静态段单数 + `Id`，重名加序号）、`mergeJsonSamples`（并集 + `required` 只留全样本字段 + `x-partial` + `x-type-conflict`）、`convertSwagger2`（servers / components / requestBody / `$ref` 重写，零第三方库）、`compile` 双入口。30 项本地用例（两笔订单号收敛同一模板、字面量不被误参数化、body 并集、类型冲突、swagger2 全链路映射、YAML 明确报错、空语料报错）全部通过。
->
-> **P3 已落地**：`normalize`（凭证 header 只降级不删值、示例脱敏留痕、静态资源移除计数、同模板合并、逐 op 写 `x-risk-level` / `x-risk-reasons` / `x-evidence`）、`assessRisk`（effect × blast × reversible 三维，GET 才可硬编码 read，DELETE 与批量一律 danger）、`buildCoverageReport`（可达 ⊇ 已访问 ⊇ 有请求，gaps 只认「访问过但窗口内零请求」，同时落 `coverage.json` 与 `coverage-report.md`）、`writeDraft`（自研确定性 YAML 序列化 + specHash/corpusHash + 历史归档 + 版本递增，**不写 approved**）。35 项单测 + 13 项工具层端到端（build → coverage → draft 全链路、缺 build.json 时拒写、draft 不出现 CRLF）全部通过。
->
-> **P1 已落地**：`recorder/main.py` 改为**长驻进程**（录制要等用户登录，不能一任务一进程）：stdin 循环 + asyncio loop 线程 + `forge-event` 进度通知；只采 XHR/Fetch，凭证 header **采集即脱敏**（值不落盘），`pages.ndjson` 记页面 + 页面内链接；`session.ts` 管进程单例、RPC 超时、崩溃收敛、`record_stop` 先 flush 再回收（3s 后 SIGKILL）。13 项端到端（本地 HTTP + 录制 → 语料直接编译出契约、query 参数入表、Authorization 落盘为 `<redacted>`）+ 8 项会话互斥/重启用例全部通过。
->
-> **浏览器策略（2026-11 改）**：默认**复用系统 Chrome / Edge**，不下载也不打包 playwright 自带 chromium。做法与 `video-hub/backend/helper/browser.py` 同源——用 `--remote-debugging-port=<随机空闲端口>` + 独立 `--user-data-dir`（`~/.dasep/openapi-forge/browser-profile`，登录态跨会话复用）启动原生浏览器，playwright 用 `connect_over_cdp` 附加。只有系统里找不到任何 Chrome/Edge 才回退到 `chromium.launch()`，并在错误信息里给出 `python -m playwright install chromium`。12 项 native 模式端到端用例通过（含 Authorization 脱敏、语料可直接编译）。**安装包因此不需要携带 118MB 浏览器**——详见 §18.7。
->
-> **可插拔已落地**：`host/dasep-openapi-forge-tools.ts` 的 `skillGate()` 在注册前判定「技能是否存在 + 是否被 `dasep.command.yml` 排除」，不满足则**一个工具都不注册**。6 项 gate 用例通过（默认 6 个、被排除 0 个、注释掉的条目不生效、带引号能识别、命令文件缺失按启用）。
->
-> **P4 已落地**：`llm.ts` 的 `enhance` —— **规则先行**（确定性工具名、方法+路径的规则描述、`x-mcp-depends: []` 占位），LLM 可选改写。模型输出**逐条过白名单**：path / method / 参数名（含 `in`）/ 依赖目标必须已存在于原 spec，`toolName` 须合法且唯一；任何编造项直接丢弃并记 `rejected`（带原因），落 `x-desc-source: rule | llm`、`x-depends-source: llm`。模型抛错或返回非 JSON 一律回退规则模式，契约仍然可用。22 项单测（合法采纳 / 编造拒绝 / 抛错回退 / 非 JSON 回退 / 幂等 / 字段集合守恒）+ 15 项端到端通过。宿主侧由注册桥把 office 的 `generateText` 包成 `LlmPort` 注入，**core 不认 provider/model、不读密钥**（守住 I10）。
->
+> **浏览器策略**：默认**复用系统 Chrome / Edge**，不下载也不打包 playwright 自带 chromium。做法与 `video-hub/backend/helper/browser.py` 同源——用 `--remote-debugging-port=<随机空闲端口>` + 独立 `--user-data-dir`（`~/.dasep/openapi-forge/browser-profile`，登录态跨会话复用）启动原生浏览器，playwright 用 `connect_over_cdp` 附加。只有系统里找不到任何 Chrome/Edge 才回退到 `chromium.launch()`，并在错误信息里给出 `python -m playwright install chromium`。12 项 native 模式端到端用例通过（含 Authorization 脱敏、语料可直接编译）。**安装包因此不需要携带 118MB 浏览器**——详见 §18.7。
 > **P0–P4 至此全部落地**：探测 → 录制 → 编译 → 清洗/覆盖 → 增强 → 落盘，六步流程每一步都有真实现，`draft.yaml` / `contract-manifest.json` / `coverage-report.md` 三件套可产出。
 
 ### 18.6 顺序与回退

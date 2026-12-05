@@ -1,10 +1,10 @@
-# IM 通道层落地设计：微信 / QQ 机器人接入（数字员工真人入口）
+# IM 通道层设计：微信 / QQ 机器人接入
 
 > 定位：`digital-employee.zh.md` 的配套文档，回答「聊天时真人如何通过微信/QQ 与数字员工团队交互」。
 > 结论先行：**DSH 不具备 IM 接入能力（已核实）**。实现策略按用户定调：**能写出更好的就自写，否则尽量参考
 > Hermes Agent 或 OpenClaw**。调研结论：**参考优先级 OpenClaw > Hermes**——OpenClaw 是 **TypeScript + MIT（393k★，2026-10-27 GitHub API 核实）**，
 > 渠道/网关架构成熟、零跨语言翻译成本；**QQ Bot 与微信均非官方内置**——QQ 由社区插件提供（如 `@openclaw-china/qqbot`）、微信由外部插件提供（腾讯 iLink 二维码、仅私聊）；
-> Hermes（Python + MIT，258k★）的**中国三通道适配器（wecom/weixin/qqbot）源码在 main 的 `plugins/platforms/` 完整可见（2026-10-27 核实）**，但因是 Python 需翻译、且不取 agent loop，
+> Hermes（Python + MIT，258k★）的**中国三通道适配器（wecom/weixin/qqbot）源码在 main 的 `plugins/platforms/` 完整可见**，但因是 Python 需翻译、且不取 agent loop，
 > 故作为**协议/适配器级参照**（企微实现可直接移植 Hermes wecom 源码，而非纯按文档协议自写）。
 > 产品形态：dasep 桌面端「连接器」面板新增微信/QQ 连接器，点击弹二维码、扫码即聊、可加入数字员工群聊会话。
 
@@ -14,15 +14,15 @@
 
 1. **DSH 不是聊天接入平台**：`ctx.webhookRuntime`（`@deepseek-ai/dsh-webhook`）是「受信任外部事件 → 创建新 agent 会话」的单向触发器（唯一正式适配器是 GitHub 评审），无平台适配器、无消息收发、无 IM 会话映射、无身份鉴权；仅进程内 fire-and-forget、无队列/重放/去重、无完成结果。**用户判断成立。**
 2. **实现策略（用户已拍板：采用 OpenClaw 这套代码）**：
-   - **OpenClaw 为实现基础**（`github.com/openclaw/openclaw`，**MIT + TypeScript，393k★，2026-10-27 核实**）：网关/渠道架构（路由/授权/命令/熔断/机器人循环保护/配对与允许列表强制）成熟且**零跨语言翻译成本**。MIT 允许复制/修改/再分发，义务仅保留版权声明。**注意：QQ Bot 与微信均非官方内置**——QQ Bot 由社区插件提供（推荐 `@openclaw-china/qqbot`，另有 `@sliverp/qqbot` / `@tencent-connect/openclaw-qqbot`），微信由外部插件提供（腾讯 iLink 二维码、仅私聊）；二者以 npm 包独立分发，仓库 main 不含源码，G0 需另行定位。
-   - **Hermes 作协议/适配器级补充**：企微 AI Bot 的 WebSocket 协议细节（认证帧/心跳/媒体解密/分块）以 Hermes 官方文档 **+ `plugins/platforms/wecom` 完整源码**为准（OpenClaw 无官方企微插件，但已有社区插件 `@wecom/wecom-openclaw-plugin`）。Hermes 的 wecom/weixin/qqbot 三通道源码在 main 均可见，企微适配器可直接 **Python→TS 移植**，比纯按文档协议自写更省力、更准。
-   - **自写仅限 dasep 集成点**：cordis 插件装配、`dasep-team` mailbox / `dasep-approval` / meetingPolicy 对接、仓库 config JSON、凭据入库——这些 OpenClaw/Hermes 都没有，需自写。
+ - **OpenClaw 为实现基础**（`github.com/openclaw/openclaw`，**MIT + TypeScript，393k★，2026-10-27 核实**）：网关/渠道架构（路由/授权/命令/熔断/机器人循环保护/配对与允许列表强制）成熟且**零跨语言翻译成本**。MIT 允许复制/修改/再分发，义务仅保留版权声明。**注意：QQ Bot 与微信均非官方内置**——QQ Bot 由社区插件提供（推荐 `@openclaw-china/qqbot`，另有 `@sliverp/qqbot` / `@tencent-connect/openclaw-qqbot`），微信由外部插件提供（腾讯 iLink 二维码、仅私聊）；二者以 npm 包独立分发，仓库 main 不含源码，G0 需另行定位。
+ - **Hermes 作协议/适配器级补充**：企微 AI Bot 的 WebSocket 协议细节（认证帧/心跳/媒体解密/分块）以 Hermes 官方文档 **+ `plugins/platforms/wecom` 完整源码**为准（OpenClaw 无官方企微插件，但已有社区插件 `@wecom/wecom-openclaw-plugin`）。Hermes 的 wecom/weixin/qqbot 三通道源码在 main 均可见，企微适配器可直接 **Python→TS 移植**，比纯按文档协议自写更省力、更准。
+ - **自写仅限 dasep 集成点**：cordis 插件装配、`dasep-team` mailbox / `dasep-approval` / meetingPolicy 对接、仓库 config JSON、凭据入库——这些 OpenClaw/Hermes 都没有，需自写。
 3. **翻译边界**（如果走"参考移植"路线）：只取**渠道/网关层**（平台适配器 + 消息路由 + 授权 + 命令），**不取 agent loop**——DSH 就是执行体，网关对接的是 DSH 员工子代理。
 4. **通道选型（合规优先）**：
-   - **企业微信 WeCom AI Bot**（`wss://openws.work.weixin.qq.com` 官方 WebSocket）——官方合规、私聊+群聊可用、无需公网端点、B2B 天然匹配 → **主通道**。（注：OpenClaw 官方有飞书插件；**企微 OpenClaw 无官方插件但已有社区插件 `@wecom/wecom-openclaw-plugin`（腾讯企微团队）可直接参考，Hermes 则有官方 wecom 源码可移植**。）
-   - **QQ 官方 Bot API v2**（q.qq.com 注册，WebSocket 收 + REST 发）——官方合规 → **第二通道**，**OpenClaw 官方插件有现成实现可参考/移植**。
-   - **个人微信 Weixin iLink**（`ilinkai.weixin.qq.com` 长轮询）——官方 bot API，但 bot 身份收不到普通微信群事件，仅私信可靠 → 可选，**OpenClaw 外部插件有现成实现**（二维码登录、仅私聊）。
-   - 一律不采用非官方协议（wechaty/hook、go-cqhttp/OneBot/NapCat——ToS 灰区）。
+ - **企业微信 WeCom AI Bot**（`wss://openws.work.weixin.qq.com` 官方 WebSocket）——官方合规、私聊+群聊可用、无需公网端点、B2B 天然匹配 → **主通道**。（注：OpenClaw 官方有飞书插件；**企微 OpenClaw 无官方插件但已有社区插件 `@wecom/wecom-openclaw-plugin`（腾讯企微团队）可直接参考，Hermes 则有官方 wecom 源码可移植**。）
+ - **QQ 官方 Bot API v2**（q.qq.com 注册，WebSocket 收 + REST 发）——官方合规 → **第二通道**，**OpenClaw 官方插件有现成实现可参考/移植**。
+ - **个人微信 Weixin iLink**（`ilinkai.weixin.qq.com` 长轮询）——官方 bot API，但 bot 身份收不到普通微信群事件，仅私信可靠 → 可选，**OpenClaw 外部插件有现成实现**（二维码登录、仅私聊）。
+ - 一律不采用非官方协议（wechaty/hook、go-cqhttp/OneBot/NapCat——ToS 灰区）。
 5. **官方限制已核实**（§2.6）：企微有 bot 数量上限 + 单 bot 单长连接；QQ 有认证型频控 + 沙箱限制 + 发布审核。产品化必须映射成可感知的配额/提示。
 6. **安全铁律延续**：IM = 外部不可信入口——入站只允许「真人发言 / 白名单命令集」，绝不直接映射任意 host RPC；IM 账号必须绑定 dasep 真人账号；命令翻译后仍走既有 owner（`dasep-approval` / `dasep-team` interrupt / meetingPolicy）。
 
@@ -42,32 +42,32 @@
 
 ### 2.2 Hermes 消息网关（语义参照）
 
-   - 来源：https://hermes-agent.nousresearch.com/docs/zh-Hans/user-guide/messaging （官方文档）
-   - **MIT License**（`github.com/NousResearch/hermes-agent`，Python，258k★，main 分支活跃（pushed 2026-10-27））。
-   - 架构：常驻 gateway 进程 → 平台适配器 → per-chat Session store → AIAgent；消息流 `_handle_message()` → session key（`agent:main:{platform}:{chat_type}:{chat_id}`）→ 授权 → 斜杠命令 → busy 检查（interrupt/queue/steer）→ agent → 回投。
-   - 安全：默认拒绝非白名单；`*_ALLOWED_USERS` / 私信配对码（1h 过期+限频）；管理员/普通用户分层；按平台+范围（私信 vs 群组）配置。
-   - 命令集：`/new /retry /undo /stop /approve /deny /bg /btw /steer /status /whoami`——`/approve /deny` 即真人审批。
-   - 运维：适配器熔断器（自动暂停/手动恢复）、`/platform` 系列、typing、5min 去重。
-   - ⚠️ **源码事实（2026-10-27 复核，原结论已过期）**：早前核查误查 `gateway/platforms/`（该目录仅含 `base.py` / `webhook.py` / `api_server.py` / `msgraph_webhook.py` 四个 HTTP 入站适配）并以 `wecom.py` 文件名探测（实际路径为 `plugins/platforms/wecom/adapter.py`），导致误判。经 GitHub API 复核 `plugins/platforms/` 目录，**wecom / weixin / qqbot 三个目录均在 main 实时存在**（共 27 个平台插件），**中国三通道适配器源码完整可见**。故"Hermes 中国适配器不可见"的旧结论**不成立**——应改为"Hermes 三通道源码可见，但需 Python→TS 翻译、且不取 agent loop"。
+ - 来源：https://hermes-agent.nousresearch.com/docs/zh-Hans/user-guide/messaging （官方文档）
+ - **MIT License**（`github.com/NousResearch/hermes-agent`，Python，258k★，main 分支活跃（pushed 2026-10-27））。
+ - 架构：常驻 gateway 进程 → 平台适配器 → per-chat Session store → AIAgent；消息流 `_handle_message()` → session key（`agent:main:{platform}:{chat_type}:{chat_id}`）→ 授权 → 斜杠命令 → busy 检查（interrupt/queue/steer）→ agent → 回投。
+ - 安全：默认拒绝非白名单；`*_ALLOWED_USERS` / 私信配对码（1h 过期+限频）；管理员/普通用户分层；按平台+范围（私信 vs 群组）配置。
+ - 命令集：`/new /retry /undo /stop /approve /deny /bg /btw /steer /status /whoami`——`/approve /deny` 即真人审批。
+ - 运维：适配器熔断器（自动暂停/手动恢复）、`/platform` 系列、typing、5min 去重。
+ - **源码事实**：早前核查误查 `gateway/platforms/`（该目录仅含 `base.py` / `webhook.py` / `api_server.py` / `msgraph_webhook.py` 四个 HTTP 入站适配）并以 `wecom.py` 文件名探测（实际路径为 `plugins/platforms/wecom/adapter.py`），导致误判。经 GitHub API 复核 `plugins/platforms/` 目录，**wecom / weixin / qqbot 三个目录均在 main 实时存在**（共 27 个平台插件），**中国三通道适配器源码完整可见**。故"Hermes 中国适配器不可见"的旧结论**不成立**——应改为"Hermes 三通道源码可见，但需 Python→TS 翻译、且不取 agent loop"。
 
 ### 2.3 OpenClaw（首选参考：TypeScript + MIT + 现成微信/QQ）
 
-   - 来源：https://docs.openclaw.ai/zh-CN/channels 、https://openclaw.im/ 、`github.com/openclaw/openclaw`（GitHub API 核实）
-   - **MIT License + TypeScript**，393k stars（约 39 万），main 分支今日（2026-10-27）仍在 push，官方站 openclaw.ai（另有 openclaw.im）。
-   - 架构：**hub-and-spoke**——Gateway 控制平面 + 沙箱 agent 运行时；每个渠道经 Gateway 连接；TypeScript 插件 SDK（channel plugin，热重载）；Universal Message Router（跨平台统一路由）。
-   - **渠道列表（与我们相关的）**：
-     - **QQ Bot** —— **社区插件**（非官方内置）；QQ Bot API；**支持私聊、群聊和富媒体** ✅（推荐 `@openclaw-china/qqbot`，另有 `@sliverp/qqbot` / `@tencent-connect/openclaw-qqbot`）
-     - **微信 WeChat** —— 外部插件（仓库外维护）；**腾讯 iLink Bot，二维码登录，仅私聊** ✅
-     - **企业微信 WeCom** —— **社区插件** `@wecom/wecom-openclaw-plugin`（腾讯企微团队维护），可作为企微实现参考
-     - 飞书 Feishu —— 官方插件；WebSocket 连接 Feishu/Lark 机器人（dasep 生态可顺带参考）
-     - 另有 Telegram/Discord/Slack/Signal/WhatsApp/Mattermost/Teams 等 20+ 渠道。
-   - **安全机制（与我们的铁律同构）**：私信配对与允许列表**强制**执行；机器人循环保护（防止 bot 互回）；常驻房间环境事件（未提及 agent 的房间聊天成为静默上下文，agent 用 `message` 工具主动发言——对数字员工"群聊不被打扰/主动汇报"语义很有价值）。
-   - 会话/状态：canonical state 用 `node:sqlite`；多渠道同时运行、按聊天路由。
-   - **G0 源码定位（2026-10-27 复核）**：渠道框架核心 `src/channels/`
-     （allowlists / conversation-resolution / draft-streaming / mention-gating / inbound-event / message-access / plugins 装配层），
-     配对实现 `src/pairing/`（join-code / pairing-challenge / pairing-store-sqlite / setup-code），
-     平台渠道在 `extensions/`（feishu / telegram / whatsapp / discord / signal / slack / msteams / line / matrix 等 40+，
-     **不含 qq / wechat / wecom**）——QQ Bot 与微信**非官方内置**，以独立 npm 社区插件分发：QQ 推荐 `@openclaw-china/qqbot`（社区，3.2k★）、备选 `@sliverp/qqbot` / `@tencent-connect/openclaw-qqbot`；微信为外部 iLink 插件（仅私聊）；**企微已有社区插件 `@wecom/wecom-openclaw-plugin`（腾讯企微团队）**。这些插件源码不在仓库 main 内，G0 需另行定位（待查）。
+ - 来源：https://docs.openclaw.ai/zh-CN/channels、https://openclaw.im/、`github.com/openclaw/openclaw`（GitHub API 核实）
+ - **MIT License + TypeScript**，393k stars（约 39 万），main 分支今日仍在 push，官方站 openclaw.ai（另有 openclaw.im）。
+ - 架构：**hub-and-spoke**——Gateway 控制平面 + 沙箱 agent 运行时；每个渠道经 Gateway 连接；TypeScript 插件 SDK（channel plugin，热重载）；Universal Message Router（跨平台统一路由）。
+ - **渠道列表（与我们相关的）**：
+ - **QQ Bot** —— **社区插件**（非官方内置）；QQ Bot API；**支持私聊、群聊和富媒体** （推荐 `@openclaw-china/qqbot`，另有 `@sliverp/qqbot` / `@tencent-connect/openclaw-qqbot`）
+ - **微信 WeChat** —— 外部插件（仓库外维护）；**腾讯 iLink Bot，二维码登录，仅私聊**
+ - **企业微信 WeCom** —— **社区插件** `@wecom/wecom-openclaw-plugin`（腾讯企微团队维护），可作为企微实现参考
+ - 飞书 Feishu —— 官方插件；WebSocket 连接 Feishu/Lark 机器人（dasep 生态可顺带参考）
+ - 另有 Telegram/Discord/Slack/Signal/WhatsApp/Mattermost/Teams 等 20+ 渠道。
+ - **安全机制（与我们的铁律同构）**：私信配对与允许列表**强制**执行；机器人循环保护（防止 bot 互回）；常驻房间环境事件（未提及 agent 的房间聊天成为静默上下文，agent 用 `message` 工具主动发言——对数字员工"群聊不被打扰/主动汇报"语义很有价值）。
+ - 会话/状态：canonical state 用 `node:sqlite`；多渠道同时运行、按聊天路由。
+ - **G0 源码定位**：渠道框架核心 `src/channels/`
+ （allowlists / conversation-resolution / draft-streaming / mention-gating / inbound-event / message-access / plugins 装配层），
+ 配对实现 `src/pairing/`（join-code / pairing-challenge / pairing-store-sqlite / setup-code），
+ 平台渠道在 `extensions/`（feishu / telegram / whatsapp / discord / signal / slack / msteams / line / matrix 等 40+，
+ **不含 qq / wechat / wecom**）——QQ Bot 与微信**非官方内置**，以独立 npm 社区插件分发：QQ 推荐 `@openclaw-china/qqbot`（社区，3.2k★）、备选 `@sliverp/qqbot` / `@tencent-connect/openclaw-qqbot`；微信为外部 iLink 插件（仅私聊）；**企微已有社区插件 `@wecom/wecom-openclaw-plugin`（腾讯企微团队）**。这些插件源码不在仓库 main 内，G0 需另行定位（待查）。
 
 ### 2.4 参考价值对比（自写 / OpenClaw / Hermes）
 
@@ -160,13 +160,13 @@ dasep-plugins/execution-collaboration/dasep-msg-gateway/   ★ 能力插件（He
 
 目录归属：
 - **UI（助理页）** → `dasep-modules/dasep-im/frontend/`：`registerView(助理,left)` + `registerWorkspace(im.assistant)`
-  （微信/QQ 两张卡片 → 点「连接」弹二维码弹层 → 轮询后端状态）。G0 已脚手架并构建通过。
+ （微信/QQ 两张卡片 → 点「连接」弹二维码弹层 → 轮询后端状态）。G0 已脚手架并构建通过。
 - **后端（适配器 + RPC）** → `dasep-modules/dasep-im/backend/`（nodejs 模块后台，注册 channel `dasep-im`、
-  `/api/dasep-im/*`；微信/QQ 适配器 G0 占位，G2 移植 Hermes `plugins/platforms/{weixin,qqbot}` / OpenClaw 社区插件）。
+ `/api/dasep-im/*`；微信/QQ 适配器 G0 占位，G2 移植 Hermes `plugins/platforms/{weixin,qqbot}` / OpenClaw 社区插件）。
 - **共用契约** → `dasep-common/src/im/`（`ImChannelId` / `DASEP_IM_CHANNEL` / `IM_METHODS` / `ImQrPayload` /
-  `IM_CHANNELS`，纯类型+常量，浏览器/node 双安全，前后端同源；已挂到 common 的 main 与 ui 双入口）。
+ `IM_CHANNELS`，纯类型+常量，浏览器/node 双安全，前后端同源；已挂到 common 的 main 与 ui 双入口）。
 - **启用** → 仓库根 `dasep.modules.yml` 加生效项 `- id: dasep.im`（前后端加载器 `resolveModules` / `readEnabledIds`
-  都只认该清单，没配则不注入）。
+ 都只认该清单，没配则不注入）。
 
 > 原 §4 的 `dasep-msg-gateway/` 独立插件名已废弃，统一归入 `dasep-im` 模块插件；入站消息仍回灌执行协同层的
 > `dasep-channel`（「消息从哪来」收口插件），系统其余部分不感知渠道差异。
@@ -209,9 +209,8 @@ dasep-plugins/execution-collaboration/dasep-msg-gateway/   ★ 能力插件（He
 
 ---
 
-## 7. S25 落地：dasep-im ↔ 数字员工桥接（已完成）
+## 7. S25 落地：dasep-im ↔ 数字员工桥接
 
-> 对应 G3（连接器 UX + 会话映射）的落地实现。前提：`dasep-im` 模块 G0/G2 已完成
 > （微信 iLink 二维码 / QQ 官方 Bot API v2，README 标注待真机校准），本轮把「外部扫码/凭证连接」
 > 接到数字员工：**私聊 → 员工单聊、群聊 → 团队聊天室、员工回复回发外部**。
 
@@ -248,7 +247,7 @@ employee backend 2s 轮询 outbox → imTransportApi().send → 回发外部用�
 | 回环保护 | 入站 from/chatId ∈ selfAccountIds（微信 accountId / QQ appId）→ drop（OpenClaw 循环保护语义） |
 | 模块互暴露 | 装配器传同一 backendCtx 普通对象：`ctx.dasepImApi` / `ctx.dasepEmployeeApi` / `ctx.dasepImBridgeStore`；桥接装配归 **im 模块 apply**（持有 setInboundHandler；employee 两件套齐备即建，清单顺序无关） |
 | 员工回复回发路由 | `dasep_im_reply_route`：chatSend 受理后登记 (session_id → channel/chatType/externalKey)，host 捕获器按 sessionId 查 |
-| 装配清单 | `dasep.modules.yml` **新增 `- id: dasep.employee`**（S1–S24 遗留缺口：员工 RPC channel 运行时从未挂载，前端调用会 404） |
+| 装配清单 | `dasep.modules.yml` **新增 `- id: dasep.employee`** |
 
 ### 7.3 绑定 UX（前端）
 
@@ -259,10 +258,10 @@ employee backend 2s 轮询 outbox → imTransportApi().send → 回发外部用�
 
 ### 7.4 已验证与已知边界
 
-- ✅ 测试 15/15 新增（router 回环/员工 dm/团队 group/无绑定引导/形态不匹配回落 ×7；im-bridge-store 身份注册/绑定 upsert/路由 set-get-clear/outbox 幂等 ×8）；全量 **106/106**。
-- ✅ 编译链 common→storage→core→im→employee 全绿；员工/团队前端 build 通过。
-- ⚠️ 微信群事件：iLink 仅私聊（IM_CHANNELS 标注）→ group 消息回落引导；群聊绑定仅 QQ 支持。
-- ⚠️ 绑定 externalKey 需用户提供（QQ 群 channel_id 可在机器人入群后从群事件获取——当前适配器未上报考入群事件，手动填写；微信对端 openid 需从微信端获取）。
-- ⚠️ outbox 回发 2s 轮询（≤2s 延迟）；回复捕获按 turn debounce 500ms（长回复不碎）。
-- ⚠️ DSH `agent/disposed` 未处理（会话关闭时 reply_route 保留，sendReply 按 sessionId 找不到即不发）；员工/团队删除时绑定残留（路由层按目标不存在回落引导，不设 FK 级联）。
-- ⚠️ 真机校准：iLink / QQ 官方凭据真机联调归 README「待真机校准」清单（本层无真实平台可测）。
+- 测试 15/15 新增（router 回环/员工 dm/团队 group/无绑定引导/形态不匹配回落 ×7；im-bridge-store 身份注册/绑定 upsert/路由 set-get-clear/outbox 幂等 ×8）；全量 **106/106**。
+- 编译链 common→storage→core→im→employee 全绿；员工/团队前端 build 通过。
+- 微信群事件：iLink 仅私聊（IM_CHANNELS 标注）→ group 消息回落引导；群聊绑定仅 QQ 支持。
+- 绑定 externalKey 需用户提供（QQ 群 channel_id 可在机器人入群后从群事件获取——当前适配器未上报考入群事件，手动填写；微信对端 openid 需从微信端获取）。
+- outbox 回发 2s 轮询（≤2s 延迟）；回复捕获按 turn debounce 500ms（长回复不碎）。
+- DSH `agent/disposed` 未处理（会话关闭时 reply_route 保留，sendReply 按 sessionId 找不到即不发）；员工/团队删除时绑定残留（路由层按目标不存在回落引导，不设 FK 级联）。
+- 真机校准：iLink / QQ 官方凭据真机联调归 README「待真机校准」清单（本层无真实平台可测）。

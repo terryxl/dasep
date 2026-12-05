@@ -4,7 +4,6 @@
 > 以及各命令的语义、来源与落地状态。
 > 输入触发器的底层机制（源码级）见 `dsh-capability.zh.md` §2.11；本文是其面向
 > dasep 的命令登记面。
-> 证据口径：涉及 DSH 能力处来自源码实读（路径 + 行号可回溯），涉及 dasep 命令处来自
 > 各插件实现 / 规划文档。
 
 ---
@@ -17,9 +16,9 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 
 | 触发 | 是否支持 | 语义 | 实现来源 |
 |---|---|---|---|
-| `/` 斜杠命令 | ✅ 内置且可扩展 | 命令 / 技能选择器 | `ui-commands/service.ts:116`（命令）、`ui-skill/index.ts:160`（技能）、`ui-conversation/apply.ts:511`（提交解析） |
-| `@` 引用 mention | ✅ 内置 | 文件 / 目录 / 会话引用选择器 | `ui-reference/client/index.ts:55`，`trigger: '@'`；`@"..."` 带引号路径，`formatFileMention` |
-| `#` hashtag | ❌ 不支持 | 无任何 `#` 触发注册（`TriggerChar` 只有 `'/' \| '@'`） | 全仓无 `trigger:'#'` |
+| `/` 斜杠命令 | 内置且可扩展 | 命令 / 技能选择器 | `ui-commands/service.ts:116`（命令）、`ui-skill/index.ts:160`（技能）、`ui-conversation/apply.ts:511`（提交解析） |
+| `@` 引用 mention | 内置 | 文件 / 目录 / 会话引用选择器 | `ui-reference/client/index.ts:55`，`trigger: '@'`；`@"..."` 带引号路径，`formatFileMention` |
+| `#` hashtag | 不支持 | 无任何 `#` 触发注册（`TriggerChar` 只有 `'/' \| '@'`） | 全仓无 `trigger:'#'` |
 
 > **对 dasep**：dasep-desktop（Tauri 壳 + DSH）天然继承 `/` 与 `@`。`/` 经
 > `inputTriggers` 服务（`InputTriggerServiceContract`）**可扩展注册** dasep 自己的
@@ -37,21 +36,21 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 **列出系统中所有表单，供用户直接选择并引用该表单进行问答**（**规划中，未实现**）。
 
 - **语义**：输入 `/f` → 弹出选择器，列出系统内所有可用表单；用户选中一个表单后，该表单
-  作为一次「表单引用」带入本次问答（等价于对表单做一次 mention），可继续追问（如「这个表单
-  怎么填」「按这个表单生成一条数据」）。带参数 `/f <名称>` 时按名称模糊匹配，命中即直接引用、
-  跳过弹层。
+ 作为一次「表单引用」带入本次问答（等价于对表单做一次 mention），可继续追问（如「这个表单
+ 怎么填」「按这个表单生成一条数据」）。带参数 `/f <名称>` 时按名称模糊匹配，命中即直接引用、
+ 跳过弹层。
 - **表单来源**：声明式视图契约层（`dasep-common/src/schema/` 的 `ResolvedView`，`kind === 'form'`）
-  ——系统内已注册的资源/视图里凡带表单能力的条目都可列；运行时清单由宿主取数桥
-  （`host/dasep-views.ts`，**待建**）提供，即「视图注册表」。详见
-  [schema-form.zh.md](./schema-form.zh.md) §10。
+ ——系统内已注册的资源/视图里凡带表单能力的条目都可列；运行时清单由宿主取数桥
+ （`host/dasep-views.ts`，**待建**）提供，即「视图注册表」。详见
+ [schema-form.zh.md](./schema-form.zh.md) §10。
 - **引用注入**：选中后把该表单的 `ResolvedView`（字段、分组、控件、约束）注入问答上下文，
-  **只带表单契约本身**；是否随带数据行由后续拍板（先只读契约，数据由模型按需走取数桥取）。
+ **只带表单契约本身**；是否随带数据行由后续拍板（先只读契约，数据由模型按需走取数桥取）。
 - **形态**：与纯文本参数命令不同，`/f` 的「选择」是**交互弹层**而非纯文本参数 → 必须有
-  **UI 适配层**参与（DSH `inputTriggers` 注册一个 dasep slash 源，或自研 UI 的选择菜单）；
-  命令侧可登记一条 `CommandDescriptor` 承载语义与命中判定。
+ **UI 适配层**参与（DSH `inputTriggers` 注册一个 dasep slash 源，或自研 UI 的选择菜单）；
+ 命令侧可登记一条 `CommandDescriptor` 承载语义与命中判定。
 - **前置依赖**：① 表单/视图注册来源 `host/dasep-views.ts`（待建）；② `/` 触发器的 UI 适配层
-  （命令体系本身「与 UI 解耦」，见 §3，选择器属 UI 侧）；③ 「表单引用」进问答上下文的注入口径
-  （参照 `@` mention 的 message 注入）。
+ （命令体系本身「与 UI 解耦」，见 §3，选择器属 UI 侧）；③ 「表单引用」进问答上下文的注入口径
+ （参照 `@` mention 的 message 注入）。
 - **状态**：**未实现（规划）** —— 本文只登记语义与依赖，实现另起。
 
 > 后续命令在此追加，格式沿用「### /<command> <参数> + 语义 / 定义位置 / 状态」。
@@ -87,13 +86,13 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 ### 3.2 执行与拦截语义
 
 - `execute(name, args, ctx)`：调 `execute`（异常包成 `ok:false`，不裸抛）；对
-  `mode === 'intercept'` 且成功的命令统一置 `intercepted: true`——适配层据此**把命令参数
-  插入并交给大模型执行**（触发模型），执行结果作为最终输出。
+ `mode === 'intercept'` 且成功的命令统一置 `intercepted: true`——适配层据此**把命令参数
+ 插入并交给大模型执行**（触发模型），执行结果作为最终输出。
 - `mode === 'action'` 的命令**不触发模型**（纯配置 / 快捷执行，命令把参数落到本机，
-  命令完成即结束）——返回文本走**统一 UI 上抛通道**展示（`ctx.dasepUi.push`，
-  kind=`command.<name>`、channel=chat，用户看到的同模型回复，内容是我们配置的文本），由
-  `agent/pre-step` 的 `next()` 短路提供（拦截见 §3.4）。UI 渲染成系统/命令消息气泡，
-  **不走模型回复链路**（不伪造 assistant 消息，见 [ui.zh.md](./ui.zh.md)）。
+ 命令完成即结束）——返回文本走**统一 UI 上抛通道**展示（`ctx.dasepUi.push`，
+ kind=`command.<name>`、channel=chat，用户看到的同模型回复，内容是我们配置的文本），由
+ `agent/pre-step` 的 `next()` 短路提供（拦截见 §3.4）。UI 渲染成系统/命令消息气泡，
+ **不走模型回复链路**（不伪造 assistant 消息，见 [ui.zh.md](./ui.zh.md)）。
 
 ### 3.4 命令拦截（agent/pre-step）
 
@@ -102,15 +101,15 @@ DSH 客户端 UI 层的输入触发器只认两个字符，硬编码为 `Trigger
 `dispatchCommand`：
 
 - 命中 **action** 命令 → 执行后短路 `{ kind: 'reject' }`（不触发模型），**UI 上抛**结果
-  （`ctx.dasepUi.push`，kind=`command.<name>`，level 按命令成败）；
+ （`ctx.dasepUi.push`，kind=`command.<name>`，level 按命令成败）；
 - 命中 **intercept** 命令 → 已执行，`return next()` 放行模型（命令参数随用户输入走）；
 - **默认 intercept（放行）**：未注册命令 / DSH 内置命令 → `return next()` 放行，确保 DSH
-  内置命令（如 `/help`）逻辑照常触发大模型调用；
+ 内置命令（如 `/help`）逻辑照常触发大模型调用；
 - 未装配命令服务 → `return next()` 放行（不拦截、不崩）。
 
 ### 3.3 新增一条命令（扩展模板）
 
 1. 在 `config.ts` 的 `BUILTIN_COMMANDS` 加一条 `CommandDescriptor`（或由其它插件经
-   `ctx.dasepCommands.register()` 注册，效果等同）；
+ `ctx.dasepCommands.register()` 注册，效果等同）；
 2. 执行器经 `ctx` 上的注入服务完成工作（如 `ctx.dasepPreference`），不直接 import 实现包；
 3. 适配层自动带上（菜单项 + 拦截判定 + 执行结果展示），无需改动 UI 侧代码。

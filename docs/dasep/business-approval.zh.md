@@ -1,33 +1,21 @@
-# DASEP 业务审核与人工介入（HITL）方案：调研 × 设计 × 落地
+# DASEP 业务审核与人工介入（HITL）：机制与设计
 
-> **✅ 复核已完成并已合并进本文**（2026-10-14，基于 vendor DSH **v0.1.7-rc.2** 源码逐条对读）。
-> 复核发现 **2 处重要勘误**与 **4 处重要遗漏**，均已直接写入对应章节，**不再单独成文**：
 > - **勘误 ①**：审批**只能发生在开启的回合内** ⇒ 长时/跨会话审批必须走「单据 + 重放」双轨 → 见 §1.5 限制 C、§3.10。
 > - **勘误 ②**：**子 agent 的审批被 vendor 钉死为 `never`** ⇒ ask 不会冒泡 → 见 §1.5 限制 D、§3.11、B12。
 > - **遗漏 ①**：`agent/pre-step` 是被低估的第三个接缝 → §3.6.2。
 > - **遗漏 ②**：并行工具调用会让**多个 ask 同时到达**（UI 心智要改）→ §3.6.1、B4b/B4c。
 > - **遗漏 ③**：`post-execute` **不能**做人批（只有 accept/block）→ §3.4.1。
 > - **遗漏 ④**：vendor 自带 **Auto review**（模型即审核员）现成参考实现 → §3.12、B14。
->
-> **状态**：调研 + 复核完成（2026-10-14）。本文是**结论文档 + 设计方案**，不含代码改动。
->
-> **➡️ 施工单在 [`business-approval-rollout.zh.md`](./business-approval-rollout.zh.md)（v3 · 2026-10-15 重写）**：口径收敛为**只做云的「两侧」** ——
 > **A 段 · 出站前置**（识别 → 判定 → 建单落盘 → 挂起 → 单据就绪）与 **C 段 · 入站后置**（结果归一 → 状态机 → 通过则恢复执行 / 驳回则终止 → 界面反馈 → 启动对账）。
 > **中间的 B 段（上行 → 云裁决 → 下行）本期不写实现**，由「单据表本身就是上行 payload」+「唯一收口函数 `applyDecision`」两个接缝顶住。
 > v3 **删掉了 v2 里"为未接的云预留"的三样东西**（`TicketDecisionSource` 抽象 / 上行 envelope mock / 独立审计条目），并把**策略引擎从 P1 降为 P2** —— 「哪些要审」本期用**一张本地名单**（mock 数据）即够。
 > 判据（本版灵魂）：**写之前先指认调用方，指不出来就不写。**
->
-> v2/v3 共同**校正了本文 §1.4 的现状盘点**（**B0 `callId` 透传与 P1-C 卡片内嵌审批均已落地**；策略引擎/审核单/审计仍为空；`AssetRef`、主体层级在代码中不存在），并给出**三条关键实测**：① `tools/pre-execute` 的决策词表只有 `allow/deny/cancel/ask`（**无 defer**）；② `ask` 是**内存 Promise + 120s 超时**（跨重启必死）；③ **技能本身就是一个工具**（`name==='skill'`）⇒ **工具/技能/连接器三类被审对象全部收敛到同一个闸门**，无需分别造接缝。
 > 本文保留为**机制与设计依据**（§1.5 限制 C、§3.10、§3.13 的「单据 + 重放」正是 v3 的 A/C 两段），**落地顺序以 rollout 为准**；**落点分工见** [`business-approval-layout.zh.md`](./business-approval-layout.zh.md)。
-> **2026-10-14 二次补充**（用户明确追加的三条硬约束，已并入正文）：① **审批会跨天 / 关机 / 重启** ⇒ 单据必须**持久化**，轨 2 从「可选」升为「必需」→ §3.13；② 审核对象**含提示词 / 技能 / 连接器**等**资产**（不止动作）→ §1.6；③ **商户 / 级别（租户·部门·用户）** 多级策略与审核人解析 → §3.14。
->
 > **★ 范围界定（最重要的一条，别混）**：
 > - **本文讲的是「业务审核」** —— 对象是**业务系统里的一次业务操作**，例如「在订单业务系统导出当天订单」「调 CRM 把客户名单拉出来」「给客户群发短信」。它的判据是**业务合规**（谁有权、金额多大、是否超范围）。
 > - **本文不讲「本地文件 / 命令的授权」** —— 那是**系统权限**（本地读写文件、执行 shell、访问目录），归 [`permission-model.zh.md`](./permission-model.zh.md)（三档档位 + 沙箱围栏）。**两者是完全不同的东西**：一个管「模型能不能动我的电脑」，一个管「模型能不能替我在业务系统里干这件事」。
 > - **本文也不讲「资产能不能用」** —— 那是**资产授权**（`dasep-rbac` 的 `can()` / 授权关系），归 `plugin.zh.md` §8。**「授权 ≠ 审核」**（L-7）：有授权 = 能用；需审核 = **每次用还要人点头**。本文只管后者。
->
 > **对应架构**：[`plugin.zh.md`](./plugin.zh.md) §1.8（HITL 四层粒度 × 五动作）、§2.6 第 22 项（`dasep-approval` 审核中心）、§8（`dasep-rbac` 主体层级与 `AssetRef`）、§7（业务权限合流）。
->
 > **相关文档**：[`permission-model.zh.md`](./permission-model.zh.md) §7（五源合流）、[`model-output-presentation-gap.zh.md`](./model-output-presentation-gap.zh.md)（过程展示与 P1-C 审批挂卡片）、[`tools-api.zh.md`](./tools-api.zh.md)、[`dsh-chat-resilience.zh.md`](./dsh-chat-resilience.zh.md)、[`plugin.zh.md`](./plugin.zh.md) §8/§11（`asset-authorization` / `asset-market`）。
 
 ---
@@ -117,12 +105,12 @@
 
 | 层 | 文件 | 现状 |
 |---|---|---|
-| 产生 `ask` | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts` | ✅ 读 `config/permission-matrix.json` → `tools/pre-execute` 返回 `allow / deny / ask`；ask 前登记 `registerPolicyAsk(callId, sessionId, grantKey)` |
-| 进程内 store | `dasep-common/src/types/approval-store.ts` | ✅ pending 表 + settle 回调 + 120s 超时（超时=rejected，fail-closed）+ 回合级授权记忆（`noteTurn` / `hasTurnGrant`） |
-| 回答器（answerer） | `dasep-desktop/host/dasep-approval.ts` | ✅ 订阅 `approval/request` 瀑布（`prepend`），`takePolicyAsk(callId)` 分辨「策略询问（turn）」vs「沙箱提权（once）」，调 `askForApproval` 挂 pending |
-| RPC 通道 | `host/dasep-tools.ts` + `src/services/client.ts` | ✅ `dasep/approval/pending` / `dasep/approval/respond` |
-| 对话页 UI | `src/components/chat/PermissionAskBar.tsx` | ✅ 输入框**上方**兜底弹条（轮询 800ms），按 scope 渲染「本回合允许 / 仅本次允许 / 禁止操作」+ 说明行 |
-| 工具卡片内嵌 | `src/components/chat/turn/ToolCard.tsx` L263–278 + `src/store/approvalPendings.ts` | ✅ 同工具名匹配到 pending 时，卡片内渲染「允许 / 拒绝」（P1-C 已落地） |
+| 产生 `ask` | `dasep-plugins/asset-authorization/dasep-skill-guard/src/sections/guards.ts` | 读 `config/permission-matrix.json` → `tools/pre-execute` 返回 `allow / deny / ask`；ask 前登记 `registerPolicyAsk(callId, sessionId, grantKey)` |
+| 进程内 store | `dasep-common/src/types/approval-store.ts` | pending 表 + settle 回调 + 120s 超时（超时=rejected，fail-closed）+ 回合级授权记忆（`noteTurn` / `hasTurnGrant`） |
+| 回答器（answerer） | `dasep-desktop/host/dasep-approval.ts` | 订阅 `approval/request` 瀑布（`prepend`），`takePolicyAsk(callId)` 分辨「策略询问（turn）」vs「沙箱提权（once）」，调 `askForApproval` 挂 pending |
+| RPC 通道 | `host/dasep-tools.ts` + `src/services/client.ts` | `dasep/approval/pending` / `dasep/approval/respond` |
+| 对话页 UI | `src/components/chat/PermissionAskBar.tsx` | 输入框**上方**兜底弹条（轮询 800ms），按 scope 渲染「本回合允许 / 仅本次允许 / 禁止操作」+ 说明行 |
+| 工具卡片内嵌 | `src/components/chat/turn/ToolCard.tsx` L263–278 + `src/store/approvalPendings.ts` | 同工具名匹配到 pending 时，卡片内渲染「允许 / 拒绝」 |
 | 审核中心插件 | `dasep-plugins/execution-collaboration/dasep-approval/` | ⬜ **占位**：只有 `cordis.yml`（配置项齐全）+ `ws-inbound.ts`（云端下行消息 → UI 上抛，业务处理待填充） |
 | 审核中心页面 | `src/components/ApprovalCenter.tsx` | ⬜ **纯本地演示**（`data/home.ts` 的假数据 + `useState`），无后端 |
 | 业务策略引擎（四层规则） | — | ⬜ **完全未做** |
@@ -135,17 +123,17 @@
 
 vendor 的审批缝只有 `tools/pre-execute` 一个入口。所以：
 
-- ✅ 「调用订单系统导出 API 需要审核」—— 天然支持（它是个工具调用）。
-- ❌ 「模型回复里出现了未经审核的客户名单」—— **没有 hook**。vendor 没有「模型输出审校」这个接缝。
-- ❌ 「模型生成了需要审核的回复」—— 同上。
+- 「调用订单系统导出 API 需要审核」—— 天然支持（它是个工具调用）。
+- 「模型回复里出现了未经审核的客户名单」—— **没有 hook**。vendor 没有「模型输出审校」这个接缝。
+- 「模型生成了需要审核的回复」—— 同上。
 
 **模型的回复不是工具调用，`pre-execute` 拦不到它。** 想审「模型的回复内容」，有三条可行路线（详见 §3.4）：
 
 1. **把「返回数据给模型」也做成工具调用**（连接器的查询/导出本来就是工具）→ 用 `pre-execute` 拦，这是**主推路线**；
-2. `tools/post-execute` 瀑布（有 `block` 决策）→ 可以**事后拦工具结果**（在结果进上下文前把它变成 `isError`）—— 这是「结果侧审核」的现成接缝（见 §3.4）。⚠️ **但它不能人批**（`PostToolDecision` 无 `ask`，见 §3.4.1）；
+2. `tools/post-execute` 瀑布（有 `block` 决策）→ 可以**事后拦工具结果**（在结果进上下文前把它变成 `isError`）—— 这是「结果侧审核」的现成接缝（见 §3.4）。 **但它不能人批**（`PostToolDecision` 无 `ask`，见 §3.4.1）；
 3. `dasep-guardrail` 的合规词表 + 双向脱敏（`plugin.zh.md` §2.6 第 18 项）→ 审**模型输出文本**，但它属于护栏层、不是审批层；真要「人批模型回复」需要新增一个**回合末审核点**（本方案给出设计，但标注为**扩展项**）。
 
-> ⚠️ **特别注意**：vendor 的 `tools/pre-execute` 里 `PreToolDecision` 的注释明写 *"Input rewriting is excluded because arguments are already logged and presented"* —— **审批不能改写工具参数**。想做「redact 脱敏」得在**工具结果侧**（`post-execute` 或工具自身）做，不能在 pre-execute 改参数。
+> **特别注意**：vendor 的 `tools/pre-execute` 里 `PreToolDecision` 的注释明写 *"Input rewriting is excluded because arguments are already logged and presented"* —— **审批不能改写工具参数**。想做「redact 脱敏」得在**工具结果侧**（`post-execute` 或工具自身）做，不能在 pre-execute 改参数。
 
 **限制 B：授权是「一次性」的。**
 
@@ -171,13 +159,13 @@ vendor 的审批缝只有 `tools/pre-execute` 一个入口。所以：
 
 ### 1.6 ⭐ 「业务审核」到底审什么：四类审核对象（含**提示词 / 技能 / 连接器**）
 
-> ⚠️ **本节是为了彻底划清边界。** 「业务审核」**不是**「本地文件读写 / 执行命令的授权」—— 后者是**系统权限**（三档档位 + 沙箱围栏，归 `permission-model.zh.md`）。本节的审核对象全部是**有业务语义**的东西。
+> **本节是为了彻底划清边界。** 「业务审核」**不是**「本地文件读写 / 执行命令的授权」—— 后者是**系统权限**（三档档位 + 沙箱围栏，归 `permission-model.zh.md`）。本节的审核对象全部是**有业务语义**的东西。
 
 | # | 审核对象 | 具体是什么 | 例 | 落在哪个接缝 |
 |---|---|---|---|---|
 | **O1** | **动作 / 数据类** | 业务系统的一次操作或数据流出 | 「订单系统导出当天订单」「查询全部客户联系方式」「给客户发短信」 | `tools/pre-execute` → `{kind:'ask'}`（**主战场**，§3.1 A 层） |
 | **O2** | **资产类** ★新增 | **提示词包 / 技能 / 连接器（模板与实例）/ Agent 角色包** 的**启用与使用** | 「启用这个第三方技能」「这个连接器实例可以让销售用」「这个提示词包可被注入」 | **两段式**：安装/启用门（`dasep-asset-market` + `dasep-rbac`）+ 使用时的 `pre-execute` 闸门（§1.6.2） |
-| **O3** | **输出类** | 模型**对外产出**的文本 | 「自动回复客户的话术」「对外公告文案」 | ⚠️ vendor **无现成接缝**（限制 A）；靠 `dasep-guardrail` 词表，或新建回合末审核点（**C 层，标二期**，§3.4） |
+| **O3** | **输出类** | 模型**对外产出**的文本 | 「自动回复客户的话术」「对外公告文案」 | vendor **无现成接缝**（限制 A）；靠 `dasep-guardrail` 词表，或新建回合末审核点（**C 层，标二期**，§3.4） |
 | **O4** | **配置类** | 审核/授权/策略**本身的变更** | 「把『导出订单需审核』改成『免审』」「给某员工批量授权」 | 走 `dasep-audit` + `dasep/remote/command` 二次确认；**高敏变更需管理员会签**（§3.14(b) 的覆盖规则 / §3.14(c) 的审核人解析） |
 
 #### 1.6.1 为什么资产类（O2）**必须**纳入本方案
@@ -199,7 +187,7 @@ vendor 的审批缝只有 `tools/pre-execute` 一个入口。所以：
                           ↓ 门 C：dasep-approval（本方案！）—— 这才是「业务审核」
 ```
 
-> **⚠️ 三态不可混（沿用 `plugin.zh.md` L-7「授权 ≠ 审核」）**：
+> ** 三态不可混（沿用 `plugin.zh.md` L-7「授权 ≠ 审核」）**：
 > 「有授权」只代表**能用**；「需审核」代表**每次用都要人点头**。一个已授权的连接器，仍然可以在每次「导出当天订单」时要求人批。
 > **本文（业务审核）只管门 C**；门 A/B 归 `asset-authorization` / `rbac` / `asset-market`。**不要**把「能不能用」（rbac）和「这次要不要批」（approval）写进同一张表。
 
@@ -210,7 +198,7 @@ vendor 的审批缝只有 `tools/pre-execute` 一个入口。所以：
 | 粒度 | 场景 | 实现 | 归谁 |
 |---|---|---|---|
 | **资产级「生效前」审核** | 装/启用/放开一个技能或提示词包 | 走**管理面审批流**（不是对话页）：`dasep-rbac` 的 `grant()` 前置一个「需管理员确认」状态；高敏资产**默认 deny**，需显式授权 | `asset-authorization`（**不是**本方案的对话内审批） |
-| **资产级「每次用」审核** | 「这个连接器**每次导出**都要批」 | ✅ **就是 O1** —— 资产（连接器）被调用时**本来就是一个工具调用**，天然进 `pre-execute`，用 L1（连接器实例级）规则即可 | **本方案**（§3.2 L1/L2） |
+| **资产级「每次用」审核** | 「这个连接器**每次导出**都要批」 | **就是 O1** —— 资产（连接器）被调用时**本来就是一个工具调用**，天然进 `pre-execute`，用 L1（连接器实例级）规则即可 | **本方案**（§3.2 L1/L2） |
 
 **推论**：**资产类审核不需要新接缝**。它的「每次用」形态**自动**落到 O1 的同一条管道上；它的「生效前」形态是管理面的授权动作（`rbac`），只需在策略里体现为「**L1/L2 规则按资产维度配置**」。
 
@@ -236,10 +224,9 @@ approvalPolicy:
 
 上面所有规则都要能**按租户/商户、按级别**配 —— 详见 **§3.14**（`租户 → 部门 → 用户` 多级策略与审核人解析）。**商户维度是 O1–O4 全部对象的作用域**，不是并列的第五类。
 
-> **⭐ O1–O4 的字段级契约已落地到文档**：`unified-permission-rbac.zh.md` **§6.5.1 `ApprovalSubject`**
 > 给四类对象定了统一的 `kind`（`operation` / `skill` / `connector` / `prompt-pack` / `agent-reply` / `policy-change`），
 > **§6.5.2 `ApprovalTask`** 给审核单定了跨天所需的字段（`idempotencyKey` / 绝对 `expiresAt` / `consumedAt` / `tenantId`）。
-> ⚠️ 关键结论：**`kind` 只是语义归类，不是四个接缝** —— 三类被审对象（工具 / 技能 / 连接器动作）**物理上都落在同一个 `tools/pre-execute`**。
+> 关键结论：**`kind` 只是语义归类，不是四个接缝** —— 三类被审对象（工具 / 技能 / 连接器动作）**物理上都落在同一个 `tools/pre-execute`**。
 
 ---
 
@@ -317,7 +304,6 @@ flowchart TB
 
 **核心原则（沿用 `permission-model.zh.md` §7.2 铁律）**：**N 个决策源 → meet（最严者胜）→ 1 个决策 → 至多 1 次审批**。业务审核（`dasep-approval`）与系统权限（`skill-guard`）、沙箱提权（vendor `approveEscalation`）**共用同一条 approval 通道、同一个 answerer、同一套 UI** —— 绝不新开第二套审批。
 
-> ★ **两条贯穿全篇的硬约束**（2026-10-14 用户明确追加）：
 > 1. **持久化**：审批会跨天 / 关机 / 重启 ⇒ 单据必须落盘（`PERSIST` 子图，§3.13）。
 > 2. **作用域**：所有策略都要能按 **租户（商户）/ 部门 / 用户** 分级（`GP` 的作用域输入，§3.14）。
 
@@ -348,7 +334,7 @@ flowchart TB
 |---|---|---|---|
 | `pass` | 直接放行 | pre-execute 返回 `allow` | — |
 | `approve` | **进审核队列，通过后才返回数据** | pre-execute 返回 `{kind:'ask'}` | 参数已就绪 → 生成**审核单**（业务类型/单据/金额/风险/差异） |
-| `redact` | 脱敏后放行 | **post-execute `block` + 替换** 或工具内做 | ⚠️ **不能**在 pre-execute 改参数（vendor 明禁） |
+| `redact` | 脱敏后放行 | **post-execute `block` + 替换** 或工具内做 | **不能**在 pre-execute 改参数（vendor 明禁） |
 | `limit` | 限量放行（如最多 100 行），超出转审批 | 工具参数改写**不可行** → 改为**工具内实现**或 post-execute 裁剪 | 同上 |
 | `block` | 直接拒绝 + 审计 | pre-execute 返回 `{kind:'deny', reason}` | 原因进模型上下文，让它知道为什么 |
 
@@ -402,7 +388,7 @@ interface BusinessApprovalTask extends ApprovalAskView {
 
 **为什么复用 `ApprovalAskView` 而不是另起一套**：UI（授权条 / ToolCard / 收件箱）只需读一个类型；系统权限的 ask 与业务审核的 ask 走**同一条 pending 表、同一个 respond RPC**。多出来的字段在系统权限场景下为空，UI 降级渲染即可。
 
-> ⚠️ **敏感数据边界**：审核单里放的是**摘要与预览**，不是原始数据。`plugin.zh.md` §2.6 第 22 项明写「**不存被审核数据原文**」、「原始返回报文明文不落盘（L-5）」。预览只给前 N 行 + `truncated` 标记；详情要拿原始数据，走**带权限校验的二次请求**。
+> **敏感数据边界**：审核单里放的是**摘要与预览**，不是原始数据。`plugin.zh.md` §2.6 第 22 项明写「**不存被审核数据原文**」、「原始返回报文明文不落盘（L-5）」。预览只给前 N 行 + `truncated` 标记；详情要拿原始数据，走**带权限校验的二次请求**。
 
 ### 3.4 「模型回复涉及业务审核」怎么办（限制 A 的解法）
 
@@ -411,13 +397,13 @@ interface BusinessApprovalTask extends ApprovalAskView {
 | 调用业务工具前审核 | `pre-execute` → `ask` | 主路线，已通 |
 | **工具返回的数据**要审核后才能进模型 | `post-execute` → `block` | ★ **现成接缝**（但只能**自动**）：工具已跑完，按规则把结果变 `isError` + 反馈，数据不进上下文。适合「查询类连接器返回敏感数据」 |
 | 工具返回数据要**脱敏**后进模型 | `post-execute` → `accept` + 替换 `content` | `accept` 支持替换 `content`；`redact` 动作落这里 |
-| **工具返回的数据要「人批」后**才进模型 | ⚠️ **做不到** → 只能在 `pre-execute` **跑之前**先 `ask` | 见 §3.4.1：`post-execute` **没有 `ask`** |
-| **模型对用户的最终回复**要审核 | ⚠️ **无现成接缝** → 需自建「回合末审核点」 | vendor 没有「模型输出审校」hook。可行做法：**让这条回复也经过一个工具**（如 `submit_reply(text)`），或用 `agent/pre-step` / 回合 tail 拦截。**建议作为二期扩展，不要塞进一期** |
+| **工具返回的数据要「人批」后**才进模型 | **做不到** → 只能在 `pre-execute` **跑之前**先 `ask` | 见 §3.4.1：`post-execute` **没有 `ask`** |
+| **模型对用户的最终回复**要审核 | **无现成接缝** → 需自建「回合末审核点」 | vendor 没有「模型输出审校」hook。可行做法：**让这条回复也经过一个工具**（如 `submit_reply(text)`），或用 `agent/pre-step` / 回合 tail 拦截。**建议作为二期扩展，不要塞进一期** |
 | 模型回复命中合规词表 | `dasep-guardrail`（护栏层，非审批层） | 词表 + 双向脱敏；无需人批的自动处理走这里 |
 
 **建议的一期边界**：**A 层（pre-execute `ask`）+ B 层（post-execute `block`/redact）**。C 层（回合末审核模型回复）标记为二期，因为它需要 vendor 提供新接缝或我们自建——**不要在一期假装能做**。
 
-#### 3.4.1 ⚠️ `post-execute` **不能**做人批（措辞修正）
+#### 3.4.1 `post-execute` **不能**做人批（措辞修正）
 
 `packages/core/tools/src/index.ts` L613–619，`PostToolDecision` 的**完整定义**：
 
@@ -432,8 +418,8 @@ export type PostToolDecision =
 
 | 想要的语义 | 能不能做 | 结论 |
 |---|---|---|
-| 工具结果**按规则**拦掉/脱敏 | ✅ `post-execute` | 这是它的正确用法 |
-| 工具结果**要人批**后才进模型 | ❌ 无通道 | **只能在 `pre-execute` 先 `ask`**（在工具跑之前问），或让**工具内部自己**发起审批（走轨 1 / 轨 2） |
+| 工具结果**按规则**拦掉/脱敏 | `post-execute` | 这是它的正确用法 |
+| 工具结果**要人批**后才进模型 | 无通道 | **只能在 `pre-execute` 先 `ask`**（在工具跑之前问），或让**工具内部自己**发起审批（走轨 1 / 轨 2） |
 
 > **一句话**：**`pre-execute` = 唯一的人批接缝；`post-execute` = 自动后处理（脱敏 / 裁剪 / 阻断）。**
 
@@ -443,16 +429,16 @@ vendor 只给 `allowed-once`。四档授权**必须我们在策略层实现**：
 
 | 档 | 语义 | 实现 | 现状 |
 |---|---|---|---|
-| **仅本次** | 只批这一次调用 | `respond(allow)` → `allowed-once`，不记任何东西 | ✅ 已有（`scope='once'`） |
-| **本回合内同类** | 本回合同格不再问 | `approval-store` 的 `turns` 表 + `hasTurnGrant`；`agent/pre-step` 换回合清空 | ✅ 已有（`scope='turn'`） |
+| **仅本次** | 只批这一次调用 | `respond(allow)` → `allowed-once`，不记任何东西 | 已有（`scope='once'`） |
+| **本回合内同类** | 本回合同格不再问 | `approval-store` 的 `turns` 表 + `hasTurnGrant`；`agent/pre-step` 换回合清空 | 已有（`scope='turn'`） |
 | **本会话内同类** | 本会话不再问 | 按 `(sessionId, grantKey)` 记一个集合，会话结束失效 | ⬜ 需新增（`approval-store` 扩展） |
 | **总是允许**（持久） | 跨会话永久生效 | **落策略层的一条规则**（不是 approval 通道！）：写到业务审核策略的「我的例外」段，带 `expiresAt`；策略引擎下次匹配时直接 `pass` | ⬜ 需新增 |
 
 **关键设计**：前三档是**运行态记忆**（内存，会话粒度），第四档是**策略**（持久，可撤销可审计）。**两者不要混在一个 store 里** —— 第四档必须能在「设置 → 审核策略」里被用户看见、撤销，并且落 `dasep-audit`。
 
-⚠️ **`permission-model.zh.md` §0 的 P4 注明「目录类不可实现」**：因为系统权限的档位是**目录/路径**，无法枚举「所有当前目录 + 未来新增的目录」。但**业务审核的 grantKey 是`连接器实例 + 动作`（可枚举、有界）**，所以**业务审核的「总是允许」是可实现的** —— 这是两者的重要区别，别被 P4 的结论误伤。
+ **`permission-model.zh.md` §0 的 P4 注明「目录类不可实现」**：因为系统权限的档位是**目录/路径**，无法枚举「所有当前目录 + 未来新增的目录」。但**业务审核的 grantKey 是`连接器实例 + 动作`（可枚举、有界）**，所以**业务审核的「总是允许」是可实现的** —— 这是两者的重要区别，别被 P4 的结论误伤。
 
-### 3.6 `callId` 透传（P1-C 的前置依赖）
+### 3.6 `callId` 透传
 
 `model-output-presentation-gap.zh.md` 的 **P1-C**（审批挂到工具卡片）**已经有 UI 代码**（`ToolCard.tsx` L263–278），但注释里写明：
 
@@ -462,7 +448,6 @@ vendor 只给 `allowed-once`。四档授权**必须我们在策略层实现**：
 
 **修法（很小）**：vendor 的 `ApprovalRequest` **本来就带 `callId`**（`tools/src/index.ts` L1747 明确传 `callId: exec.callId`）。只需在 `host/dasep-approval.ts` 收到请求时把 `req.callId` 一起 `askForApproval({...})` 存进 `ApprovalAskView`，前端改为**按 `callId` 精确匹配**（`toolName` 匹配降级为兜底）。**这是业务审核做「精确挂卡片」的前提，建议列为前置项。**
 
-> ★ **2026-10-14 复核追加**：`callId` 透传**不只是「挂对卡片」的优化，而是并发场景的必需品**（见 §3.6.1）—— 同一步可能同时有多个 ask，按 `toolName` 匹配会**挂错或丢单**。故 **B0 升为 P0**。
 
 #### 3.6.1 并行工具调用 → 同一步多个 ask 并发到达（UI 心智要改）
 
@@ -491,7 +476,7 @@ executionMode(exec: ToolExecutionInput): ToolExecutionMode {
 | `PermissionAskBar` 兜底条 | **只显示一条** → 并发时**漏掉第二个** | **新增 B4b**：支持 pending **队列/聚合**（`待审核 (2)` + 展开逐条） |
 | 多个卡片同时高亮 | 用户不知先批哪个 | **新增 B4c**：只有「当前焦点 pending」高亮，其余显示「等待审核（队列第 2 位）」 |
 
-> ⚠️ 并发审批的**顺序不保证**（parallel scheduler 不承诺 FIFO）。所以**不能**设计成「必须先批 A 才能批 B」—— 每条 ask **独立 settle**。
+> 并发审批的**顺序不保证**（parallel scheduler 不承诺 FIFO）。所以**不能**设计成「必须先批 A 才能批 B」—— 每条 ask **独立 settle**。
 
 ### 3.6.2 `agent/pre-step`：被低估的第三个接缝（但不是人批通道）
 
@@ -513,7 +498,7 @@ export type PreStepDecision =
 | **改写/注入消息** | `enter` 携带 `messages`，可注入审核提示、护栏说明、「该操作已被拦」的更正 |
 | **请求系列控制** | `startsRequestSeries` 可开新的消息系列 |
 
-**⚠️ 但它不是人批通道**：`PreStepDecision` **没有 `ask`**，`preStep` 内部**不 await 人**。硬在此挂人批 = 自己 await 一个长 Promise → 与限制 C 同款风险，且**没有审计对**。
+** 但它不是人批通道**：`PreStepDecision` **没有 `ask`**，`preStep` 内部**不 await 人**。硬在此挂人批 = 自己 await 一个长 Promise → 与限制 C 同款风险，且**没有审计对**。
 
 **正确定位**：适合**护栏式拦截 / 改写**（自动、无人）。若要做「用户消息进模型前需人批」，应实现为**轨 2 的单据**（先 `reject` 该 step + 提示用户去审批），而不是在此 await。
 
@@ -589,7 +574,7 @@ export type PreStepDecision =
 
 | 情况 | 服务端 | 前台文案 | 模型看到 |
 |---|---|---|---|
-| 等待审核 | promise 挂起，回合未结束 | 「⏸ 等待审核」+ 审批 UI | —（还没结果） |
+| 等待审核 | promise 挂起，回合未结束 | 「 等待审核」+ 审批 UI | —（还没结果） |
 | 审核拒绝 | `isError` 结果 | 「🚫 已被拒绝」（红） | 「用户拒绝了 order.export」→ 可换做法重试 |
 | 审核超时 | 等同拒绝（120s） | 「⏱ 审核超时，已按拒绝处理」 | 「审批被取消/拒绝」 |
 | 审批被撤回（abort） | `cancelled` → deny | 「审批已取消」 | 「审批被取消」 |
@@ -604,10 +589,10 @@ export type PreStepDecision =
 
 **(e) 切走 / 刷新 / 重连**
 
-- **切走**：`PermissionAskBar` 的 `sessionId` 变 null 即停止轮询并清空（已实现）。**但 pending 在 DSH 进程里仍然存在** —— 切回来还能看到（轮询会重新取到）。✅
-- **刷新页面**：pending 在**进程内 store**，刷新不影响。✅
-- **重启 DSH**：pending 丢失（内存态）→ 挂起的 Promise 也没了 → 会话日志里会留下**只有 `approval/asked` 没有 `approval/decided`** 的孤儿对。⚠️ **这是已知缺口**：重启后该工具调用永久停在「运行中」，直到用户重发。
-  - **建议**：启动时扫描会话日志里的孤儿 `asked`，在会话里补一条「此审批因重启失效，请重试」的提示条（或标记该工具卡为「已失效」）。**属于健壮性项，建议排二期。**
+- **切走**：`PermissionAskBar` 的 `sessionId` 变 null 即停止轮询并清空。**但 pending 在 DSH 进程里仍然存在** —— 切回来还能看到（轮询会重新取到）。
+- **刷新页面**：pending 在**进程内 store**，刷新不影响。
+- **重启 DSH**：pending 丢失（内存态）→ 挂起的 Promise 也没了 → 会话日志里会留下**只有 `approval/asked` 没有 `approval/decided`** 的孤儿对。 **这是已知缺口**：重启后该工具调用永久停在「运行中」，直到用户重发。
+ - **建议**：启动时扫描会话日志里的孤儿 `asked`，在会话里补一条「此审批因重启失效，请重试」的提示条（或标记该工具卡为「已失效」）。**属于健壮性项，建议排二期。**
 - **断网/WS 断开**：审批链路走的是 **HTTP RPC 轮询**（`dasep/approval/pending`），不是 WS 流，所以 **WS 断了审批仍可达** —— 这是个好的解耦。但**审批通过后的工具执行结果**要靠 WS 流回来，重连逻辑见 `dsh-chat-resilience.zh.md`。
 
 ### 3.8 审核收件箱（离开对话也能批）—— 注意要拆成两个视图（B5a / B5b）
@@ -627,16 +612,13 @@ export type PreStepDecision =
 
 **与对话页的关系**：收件箱是**同一批 pending 的另一个视图**（读同一个 RPC、同一个 `respond`）。两者**幂等**：在收件箱批了，对话页的条立刻消失（下一轮轮询）；反之亦然。
 
-> ★ **2026-10-14 复核修正 —— 收件箱要拆成两个视图**（因为限制 C 的「双轨」，§3.10）：
->
 > | | **B5a · 轨 1 视图**（回合内 pending 的跨会话汇总） | **B5b · 轨 2 视图**（业务单据状态机）★ 真工作量 |
 > |---|---|---|
 > | 数据源 | `dasep/approval/pending`（进程内 store） | `dasep-approval` 的**业务单据表**（持久） |
 > | 能做什么 | 通过 / 驳回 / **转交**（但回合仍挂着） | 通过 / 驳回 / **转交 / 加签 / 倒计时 / 升级 / 批量**，全套 |
 > | 超时 | 短（120s，超时=拒绝） | 长（策略 `timeoutMinutes`，可到小时/天） |
-> | 离机审批 | ⚠️ 能批，但批完的回合还在挂 | ✅ 完全支持（回合早已正常结束） |
-> | 重启影响 | ⚠️ 丢 pending → 孤儿 `asked` | ✅ 免疫（单据已持久化） |
->
+> | 离机审批 | 能批，但批完的回合还在挂 | 完全支持（回合早已正常结束） |
+> | 重启影响 | 丢 pending → 孤儿 `asked` | 免疫（单据已持久化） |
 > **「4 小时超时 / 转交 / 加签 / 升级」这些能力全部属于 B5b**（轨 2）—— 早期把它们写在「一种收件箱」里是靠不住的。
 
 ### 3.9 多通道注册式回答器（架构亮点，别做丢）
@@ -657,11 +639,11 @@ dasep-channel（IM：企微 / 钉钉 / 飞书 卡片审批）
 
 **注意 vendor 的语义**：瀑布的**兄弟顺序不是优先级机制**（README 明写 *"sibling listener order is not a policy-priority mechanism"*）；要靠 `next()` 显式串联。我们现有的 `host/dasep-approval.ts` 用了 `prepend: true` 且**不 next**（直接接管），这在**单回答器**时正确；将来加 IM/OA 回答器时，要么改成**显式 next 链**，要么让每个回答器**按「是否 own 这个请求」自行判断**。
 
-#### ⚠️ 由 `never` 语义派生的一个安全提示（原文档未提）
+#### 由 `never` 语义派生的一个安全提示（原文档未提）
 
 `never` 策略下**所有 ask 直接 `rejected`，回答器根本不会被调用**。这与「总是允许」是**两回事**，但组合起来有个坑：
 
-- 若用户在设置里把某连接器配成「**总是允许**」（策略层 pass）→ 引擎不再产生 ask → 不走 approval 通道 → ✅ 无冲突；
+- 若用户在设置里把某连接器配成「**总是允许**」（策略层 pass）→ 引擎不再产生 ask → 不走 approval 通道 → 无冲突；
 - 但若会话 policy 是 `never`（无人值守），而策略引擎**仍**产生 `ask` → vendor 直接拒绝 → **模型看到「被拒」而不是「无人值守放行」**。
 
 **结论**：无人值守场景要「放行」，必须让**策略引擎返回 `allow`（不是 `ask`）**，不能指望 `never` 帮我们放行。**建议在 B1 的策略产物里明确区分「决策=allow」与「决策=ask 但环境无人」**（落地为 **B13**）。
@@ -700,7 +682,6 @@ dasep-channel（IM：企微 / 钉钉 / 飞书 卡片审批）
 ```
 
 > **一句话**：**「挂起」只适合秒/分钟级；小时级以上的业务审批必须走「单据 + 重放」。**
->
 > ★ **轨 2 不是「优化项」而是「必需项」** —— 因为审批天然会**跨天 / 关机 / 重启**（用户已明确这是真实场景）。**单据必须持久化**、状态机必须能**跨进程恢复**，详见 **§3.13**（持久化与恢复专章）。轨 2 若不落盘，等于没做。
 
 #### (c) 轨 2 的续跑细节（关键，别做错）
@@ -714,7 +695,7 @@ dasep-channel（IM：企微 / 钉钉 / 飞书 卡片审批）
 4. 批准后：系统向该会话**注入一条用户消息**（「审核单 AP-xxx 已通过，请继续执行原操作」）+ 可重放的参数摘要；**新回合**里模型重新调工具 —— 此时策略引擎查到「该单据已批」，直接 `pass`（或一次性 `grantToken` 放行）；
 5. 审计：单据状态流转落 `dasep-audit`，与 vendor 的 `approval/asked|decided` **分属两套，不要混**。
 
-> ⚠️ **为什么不让「新回合自动重放」**：自动重放等于**绕过用户** —— 用户可能已经不想做了，或上下文已变。**注入消息让模型决定**才是安全的（也符合 vendor 对 `setPolicy` 投 `user-approval` 消息的同款思路）。
+> **为什么不让「新回合自动重放」**：自动重放等于**绕过用户** —— 用户可能已经不想做了，或上下文已变。**注入消息让模型决定**才是安全的（也符合 vendor 对 `setPolicy` 投 `user-approval` 消息的同款思路）。
 
 #### (d) 分流规则（产品要拍板）
 
@@ -726,7 +707,7 @@ dasep-channel（IM：企微 / 钉钉 / 飞书 卡片审批）
 
 | 场景 | vendor 现状 | 对策 |
 |---|---|---|
-| 主 agent 调业务工具需审核 | ✅ 正常（轨 1 / 轨 2 均可） | 按本方案 |
+| 主 agent 调业务工具需审核 | 正常（轨 1 / 轨 2 均可） | 按本方案 |
 | **子 agent 调业务工具需审核** | ⛔ **不可能弹给人** | 见下三条 |
 | 子 agent 沙箱提权 | ⛔ 同上（`never` 优先于围栏） | 放宽必须**在父级一侧**做 |
 
@@ -765,9 +746,9 @@ dasep-channel（IM：企微 / 钉钉 / 飞书 卡片审批）
 
 | 选项 | 评估 |
 |---|---|
-| **直接开启 Auto review** | ⚠️ 它解决「**Full access 安全兜底**」（防乱删乱泄），**不是**「**业务合规审核**」（谁批、批什么单据、留什么痕）。**语义不同，不能替代**：它不发单据、不记业务字段、不支持转交/加签 |
-| **抄它的架构（推荐）** | ✅ `reviewer + 复用 ask 缝隙 + 风险分级 + 失败可区分` 这套骨架正是 `dasep-business-gate`（B1）可直接借鉴的；差别只在判据（我们=业务策略，它=通用安全效果） |
-| **两者并存** | ✅ Auto review 管**系统安全兜底**，`dasep-business-gate` 管**业务合规**，二者**在 pre-execute 上合流**（B2 的 meet）—— 注意**别各自 ask**（风险 #1） |
+| **直接开启 Auto review** | 它解决「**Full access 安全兜底**」（防乱删乱泄），**不是**「**业务合规审核**」（谁批、批什么单据、留什么痕）。**语义不同，不能替代**：它不发单据、不记业务字段、不支持转交/加签 |
+| **抄它的架构（推荐）** | `reviewer + 复用 ask 缝隙 + 风险分级 + 失败可区分` 这套骨架正是 `dasep-business-gate`（B1）可直接借鉴的；差别只在判据（我们=业务策略，它=通用安全效果） |
+| **两者并存** | Auto review 管**系统安全兜底**，`dasep-business-gate` 管**业务合规**，二者**在 pre-execute 上合流**（B2 的 meet）—— 注意**别各自 ask**（风险 #1） |
 
 ### 3.13 ⭐ 审批会**跨天 / 关机 / 重启 / 升级** —— 持久化与恢复（硬需求）
 
@@ -778,23 +759,23 @@ dasep-channel（IM：企微 / 钉钉 / 飞书 卡片审批）
 
 | 层 | 跨重启后还剩什么 | 结论 |
 |---|---|---|
-| **回合（turn）** | ❌ 进程内存态 + 半开的 Promise **全丢** | 挂起的 `await` **必然**断 |
-| **WS 流** | ❌ 连接断 | 重连重传快照（`dsh-chat-resilience.zh.md`） |
-| **pending store** | ❌ 进程内内存 | 丢（现 `approval-store.ts` 是内存表） |
-| **会话日志** | ✅ 落盘（`sessions/<k>/session-<uuid>/`） | 留下孤儿 `asked`（无 `decided`） |
-| **我们的业务单据** | ✅ **必须落盘**（本方案新增） | **唯一能跨重启的载体** |
+| **回合（turn）** | 进程内存态 + 半开的 Promise **全丢** | 挂起的 `await` **必然**断 |
+| **WS 流** | 连接断 | 重连重传快照（`dsh-chat-resilience.zh.md`） |
+| **pending store** | 进程内内存 | 丢（现 `approval-store.ts` 是内存表） |
+| **会话日志** | 落盘（`sessions/<k>/session-<uuid>/`） | 留下孤儿 `asked`（无 `decided`） |
+| **我们的业务单据** | **必须落盘**（本方案新增） | **唯一能跨重启的载体** |
 
 **⇒ 铁律：跨天审批的唯一实现方式是「轨 2 · 单据持久化 + 重放」（§3.10）。** 不要把轨 1 的挂起回合硬撑到跨天 —— 用户一关机就丢，而且**会话在此期间被永久占住**（不能发新消息，见限制 C）。
 
-> ⚠️ **这正是用户这条提示的价值**：它把 §3.10 的「双轨」从「优化」升级为「**必需**」。轨 2 不是可选项。
+> **这正是用户这条提示的价值**：它把 §3.10 的「双轨」从「优化」升级为「**必需**」。轨 2 不是可选项。
 
 #### (b) 业务单据的**持久化落点**（要拍板）
 
 | 方案 | 落点 | 优点 | 缺点 | 建议 |
 |---|---|---|---|---|
-| **A · 本地 sqlite** | 复用 `dasep-store-sql` / `main.db` 的新域（如 `unit='business_approval'`） | 与现有存储一致；事务/索引现成；离线可用 | SaaS 模式下云端看不到（见 §3.14 数据主权） | ✅ **本地模式默认** |
-| **B · 单据文件（JSON）** | `<dasep home>/approvals/<ticketId>.json` | 极简、可人工排查、跨版本稳 | 无索引/查询弱、并发写要自己加锁 | ⚠️ 仅作**过渡**或 A 的镜像导出 |
-| **C · 管控面（云端）** | `control-plane` 元数据域 | 多端同步、离机审批、审计权威 | 离线不可用；**单据含业务摘要 ⇒ 云端可见性需合规评估** | ✅ **SaaS 模式默认**（+ 本地缓存） |
+| **A · 本地 sqlite** | 复用 `dasep-store-sql` / `main.db` 的新域（如 `unit='business_approval'`） | 与现有存储一致；事务/索引现成；离线可用 | SaaS 模式下云端看不到（见 §3.14 数据主权） | **本地模式默认** |
+| **B · 单据文件（JSON）** | `<dasep home>/approvals/<ticketId>.json` | 极简、可人工排查、跨版本稳 | 无索引/查询弱、并发写要自己加锁 | 仅作**过渡**或 A 的镜像导出 |
+| **C · 管控面（云端）** | `control-plane` 元数据域 | 多端同步、离机审批、审计权威 | 离线不可用；**单据含业务摘要 ⇒ 云端可见性需合规评估** | **SaaS 模式默认**（+ 本地缓存） |
 | **A+C 双写** | 本地 sqlite 权威 + 云端镜像 | 离线可用 + 多端同步 | 冲突解决复杂（云端 vs 本地谁赢） | ★ 推荐终态：**本地权威、云端镜像、冲突以版本号收敛** |
 
 **单据持久化的必备字段**（在 §3.3 `BusinessApprovalTask` 基础上补）：
@@ -834,8 +815,8 @@ interface PersistedApprovalTicket {
    [审批结果] 单据 {ticketId}（导出当天订单）已由 {approver} 于 {time} 通过。
    请重新执行该操作。
    ```
-   → 模型**重新发起**那次工具调用（此时 `pre-execute` 会命中「**已有通过单据**」的短路规则 → `pass`）。
-   **⚠️ 不要自动重放工具调用**（风险 #18：环境已变 → 可能重复副作用）。
+ → 模型**重新发起**那次工具调用（此时 `pre-execute` 会命中「**已有通过单据**」的短路规则 → `pass`）。
+ ** 不要自动重放工具调用**（风险 #18：环境已变 → 可能重复副作用）。
 4. **幂等保护**：`idempotencyKey`（= `ticketId` + 参数指纹）落一条「已完成」标记；若模型重试时发现**已有同键的通过单据**，**本次直接 `pass` 且不重复建单**。
 5. **凭据/Token 可能已过期**：跨天后 `credentialRef` 对应的 token 可能失效 ⇒ 续跑失败要**归因到「凭据过期」**（文案可区分，见 §3.12 借鉴点 4），提示用户重新登录，**而不是**报「审批失败」。
 
@@ -853,8 +834,8 @@ interface PersistedApprovalTicket {
 
 | 对象 | 重启后 | 处理 |
 |---|---|---|
-| **轨 1 的挂起 ask** | ❌ 必成孤儿（`asked` 无 `decided`） | B11：启动扫描会话日志，补一条「审批因重启失效，请重试」提示条 / 标记工具卡失效。**只能如此**（回合已不可恢复） |
-| **轨 2 的业务单据** | ✅ 完好 | 启动时**扫全部非终态单据**，按 `expiresAt` 惰性过期；到点的通知发起人；`approved` 未续跑的**补触发续跑提示**（不自动重放） |
+| **轨 1 的挂起 ask** | 必成孤儿（`asked` 无 `decided`） | B11：启动扫描会话日志，补一条「审批因重启失效，请重试」提示条 / 标记工具卡失效。**只能如此**（回合已不可恢复） |
+| **轨 2 的业务单据** | 完好 | 启动时**扫全部非终态单据**，按 `expiresAt` 惰性过期；到点的通知发起人；`approved` 未续跑的**补触发续跑提示**（不自动重放） |
 
 #### (f) 对落地清单的影响
 
@@ -903,7 +884,7 @@ interface PersistedApprovalTicket {
 > **唯一例外**：**用户级的「显式例外」**（管理员签字授权的 `expiresAt` 例外，§3.5 第四档）可**放宽** —— 因为它是**有人负责的显式动作**，不是配置漂移。
 > **deny（`block`）永远不可被下位放宽**（安全底线）。
 
-> ⚠️ 这与 `rbac` 的「部门默认 → 用户覆盖」**方向相反**（rbac 是用户级可放宽，审批是用户级不可放宽、只有**显式例外**可放宽）。**两套覆盖规则不能共用一段代码**，否则会出现「用户悄悄把审批关了」的合规事故。
+> 这与 `rbac` 的「部门默认 → 用户覆盖」**方向相反**（rbac 是用户级可放宽，审批是用户级不可放宽、只有**显式例外**可放宽）。**两套覆盖规则不能共用一段代码**，否则会出现「用户悄悄把审批关了」的合规事故。
 
 #### (c) **审核人解析**（谁来批 —— 多级下的关键）
 
@@ -991,7 +972,6 @@ approvers:
 **最小可用路径**：**B0 → B1 → B2 → B3 → B4**（轨 1 完整体验：「第三个工具需审核并暂停 → 通过后继续」）→ **B16 + B5b**（轨 2：跨天/重启真正可用，**这是业务审核的价值所在**）→ **B17**（多级/商户）→ **B15**（资产类）→ **B12**（子 agent，视产品是否需要）。
 
 > **轨 1 / 轨 2 不可混做**：B0–B4 只解决**回合内**同步审批（秒级~分钟级）。一旦涉及**转交 / 加签 / 跨会话 / 跨天 / 关机重启**，必然落到轨 2（**B5b + B16**），且**不能**依赖 `ctx.approval.request()` 挂着不放 —— 机制上做不到（§1.5 限制 C、§3.10、§3.13）。
->
 > **★ 若产品明确要求「跨天审批」**（用户已确认这是真实场景），则 **B16 不是可选项**，应提到与 B4 同级的必做项；B5b 也只是 B16 的 UI 外壳。
 
 ---
@@ -1113,5 +1093,5 @@ approvers:
 | 本地 / SaaS 数据所有权（A 类权威源） | `docs/dasep/plugin.zh.md` §1.2 |
 | **本方案与之的分工（别混三套）** | 系统权限 → `permission-model.zh.md`；资产授权 → `dasep-rbac`；业务审核 → **本文 + `dasep-approval`** |
 | 五源合流铁律 | `docs/dasep/permission-model.zh.md` §7.2 |
-| 审批挂卡片（P1-C） | `docs/dasep/model-output-presentation-gap.zh.md` §P1-C |
+| 审批挂卡片 | `docs/dasep/model-output-presentation-gap.zh.md` §P1-C |
 | 本方案补充记录（已合并进本文） | 键约束落 `dasep-desktop/.workbuddy/memory/MEMORY.md`「vendor DSH 审批（approval）硬约束」 |

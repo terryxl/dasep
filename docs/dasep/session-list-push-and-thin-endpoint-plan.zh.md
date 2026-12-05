@@ -1,9 +1,8 @@
-# `session/list` 收敛方案 v3：DSH 状态机移植 + 共享层落位
+# `session/list` 收敛方案：状态机移植与共享层落位
 
 > 两条硬约束（用户定）：
 > **① 主任务对话与数字员工共用的东西一律放上层公共模块（`@dasep-ai/component`），不进 `dasep-desktop`；**
 > **② list 的获取机制完全按 DSH 的实现方式，不自创节流/缓存/补刷。**
->
 > v1/v2 的错已改：全量一次是设计（冷标题靠 `projections` 落）；B 案保留 `title` 键。
 
 ---
@@ -127,15 +126,15 @@ open({ endpoint: '$events', payload: { args: {} }, onItem })
 - `node scripts/dev-all.js --ensure-dsh-env`；**重启 DSH**（host 插件与 insert 行不热更）。
 - 校验生成档里出现 `- id: api-remotes`。
 - **`$events` 的准入前提（实测新增）**：`$events` 要求 peer 是 **owner + `interactions=answer`**
-  （`gateway/src/index.ts:500-504` 与 `requireInteractions`）。浏览器侧那条 peer 由
-  `GET /connect?token=…&interactions=answer` 创建（vendor `browser-auth.ts:307-348` 会
-  `publish(interactions)` 并下发**带 operator id 的 v2 cookie**）；只走 `/?token=…` 得到的是
-  v1 浏览器 cookie（不带 id），够普通 `/api`，**开不了 `$events`**。
-  故 `dasep-desktop/vite.config.ts` 的 token→cookie 交换改为**先试 `/connect?…&interactions=answer`、
-  拿不到 cookie 再退回 `/`**（旧行为保留，绝不把首屏打死）。
+ （`gateway/src/index.ts:500-504` 与 `requireInteractions`）。浏览器侧那条 peer 由
+ `GET /connect?token=…&interactions=answer` 创建（vendor `browser-auth.ts:307-348` 会
+ `publish(interactions)` 并下发**带 operator id 的 v2 cookie**）；只走 `/?token=…` 得到的是
+ v1 浏览器 cookie（不带 id），够普通 `/api`，**开不了 `$events`**。
+ 故 `dasep-desktop/vite.config.ts` 的 token→cookie 交换改为**先试 `/connect?…&interactions=answer`、
+ 拿不到 cookie 再退回 `/`**（旧行为保留，绝不把首屏打死）。
 - **同 peer 只能有一条 mux（实测）**：手工第二条 WS 会收到 `409 Conflict`
-  （`stream-server.ts:486 rejectRemoteStreamUpgrade`）。这就是 `stream.ts` 必须模块级单例、
-  `workspace/follow` 与 `$events` 共用同一条连接的原因 —— 多开一条会被拒。
+ （`stream-server.ts:486 rejectRemoteStreamUpgrade`）。这就是 `stream.ts` 必须模块级单例、
+ `workspace/follow` 与 `$events` 共用同一条连接的原因 —— 多开一条会被拒。
 
 ---
 
@@ -157,7 +156,7 @@ vendor 把列表块定义成**部分投影**（`manager.ts:434-437`：「A list 
 
 体积：281 行 / 198 KB → 约 20 行 / **4–10 KB**；耗时从 0.4–1.5 s 降到几十毫秒。
 
-### 5.1 落地实测（2026-11-14，本机 281 条会话）
+### 5.1 落地实测
 
 | | 官方 `session/list` | `dasep-sessions/list` |
 |---|---|---|
@@ -213,18 +212,7 @@ host 侧因此按 `Iterable<string>` 归一化，**不假设容器类型**。
 - [ ] 新建会话首条发送不闪「新会话」（engaged）。
 - [ ] **数字员工页与主程序侧栏同一会话状态一致**（共用同一快照，无二次拉取）。
 
-### 7.1 已完成的验证（2026-11-14）
-
-- 代码：`dasep-component` / `dasep-desktop` / `dasep-desktop/host` 三份 tsc 全绿；`vite build` 通过；
-  `tests/session-list-refresh-dedupe.test.ts` 9/9（含保序基线、在途重放、单飞、降级节流）。
-- 装配：`active-packages` 增 `api-remotes` → `cordis.patch.yml:20-21` 出现 insert 行，
-  `vendor/.../node_modules/@deepseek-ai/dsh-api-remotes` 已 link。
-- `$events` 直连探针：`/connect?interactions=answer` → 302 + v2 cookie → WS 首帧
-  `{"type":"ready","clientId":…,"host":{…}}`（**通道可用**）。
-- `dasep-sessions/list` 实测：14 行 / 4,824 B，`title` + `sessionListMetadata` 齐全，无员工会话泄漏。
-- 尚未做：GUI 内「连切会话 0 请求」与 waterfall（审批/问询）的端到端验证 —— 需在桌面壳里手工点一轮。
-
-### 7.2 GUI 端到端实测（2026-11-14 23:00，桌面壳）
+### 7.2 GUI 端到端实测
 
 在宿主端点里挂了 `info('会话列表瘦身端点被调用')`（`host/dasep-sessions.ts#list`，记 `total/visible/returned/bytes`），
 用它当**服务端计数器**，绕开 webview 拿不到 HAR 的问题：
@@ -240,8 +228,8 @@ host 侧因此按 `Iterable<string>` 归一化，**不假设容器类型**。
 
 未取得证据的部分（如实记录）：
 - `$events` 的运行期就绪状态：component 侧 `log.info`（`已订阅会话事件` / `事件流已就绪`）**没有落到 app.log**
-  （该前端日志管道只稳定转发 `main.tsx` 启动与少数 store；`dasep-ui.chat-view` 域的信息级日志未出现）。
-  因此「推送已连上」目前只有直连探针成功（§7.1）这一间接证据，没有 运行期 log 佐证。
+ （该前端日志管道只稳定转发 `main.tsx` 启动与少数 store；`dasep-ui.chat-view` 域的信息级日志未出现）。
+ 因此「推送已连上」目前只有直连探针成功（§7.1）这一间接证据，没有 运行期 log 佐证。
 - waterfall（审批条 / `ask_user_question`）仍未经人工触发验证。
 
 ### 7.3 阶段三（员工页）实测：5 s 定时器已撤
@@ -287,19 +275,19 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 
 ### 9.3 根因（前端，与本次改造叠加）
 1. 该会话的持久化里**没有任何 `user/message`**：三轮提问只以 `agent/inbox/spliced` 进过 inbox，
-   紧接着 `removedCount:1` 移除（三轮都在把用户消息落库*之前*就 `turn/end reason=error`
-   `loaded skill name must be a string` 结束了）。
+ 紧接着 `removedCount:1` 移除（三轮都在把用户消息落库*之前*就 `turn/end reason=error`
+ `loaded skill name must be a string` 结束了）。
 2. 投影因此「有轮次、零消息行」。`session/list` 的 `blank` 位仍判该会话「有历史」（`has`）。
 3. `ChatHistory.tsx` 的骨架屏卸载条件写成「`messages.length > 0` 且 `initScrolled`」——
-   零消息时该条件**永不成立**，`skelMounted` 一直为 true，叠上 `renderHistory=false`，
-   于是永久骨架屏。它跟服务端无关，所以换会话能开、这个会话开不了。
+ 零消息时该条件**永不成立**，`skelMounted` 一直为 true，叠上 `renderHistory=false`，
+ 于是永久骨架屏。它跟服务端无关，所以换会话能开、这个会话开不了。
 
-### 9.4 修法（已落地）
+### 9.4 修法
 `dasep-component/src/chat-view/components/chat/ChatHistory.tsx`：
 - 新增 `EMPTY_HISTORY_GRACE_MS = 800` 与 `emptyGaveUp` state：`status === 'ready'` 且 `messages.length === 0`
-  时起 800 ms 宽限，超时即认「确实是空会话」（宽限用于兜住 `setStatus('ready')` 与 `flush()` 的 RAF 合帧差）。
+ 时起 800 ms 宽限，超时即认「确实是空会话」（宽限用于兜住 `setStatus('ready')` 与 `flush()` 的 RAF 合帧差）。
 - `renderHistory` / `skelMounted` / `skelFading` 三处判定统一改用 `stillWaitingHistory = mayHaveHistory && !emptyGaveUp`，
-  零消息且宽限用尽 → 骨架屏释放、走空态。
+ 零消息且宽限用尽 → 骨架屏释放、走空态。
 - `npx tsc -p tsconfig.check.json --noEmit` 通过。
 
 ### 9.5 复测
@@ -308,9 +296,9 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 
 ### 9.6 仍未解决
 - 该会话打开偏慢（ready 约 8–10 s，其它会话 1 s 级），未定位到具体是哪一条 RPC 拖慢，
-  读空会话时多等这几秒不影响正确性，但值得后续单独查。
+ 读空会话时多等这几秒不影响正确性，但值得后续单独查。
 - 该会话历史里**没有任何可显示的消息**（三轮失败发生在提问落库之前），修复 `dasep-module-skills.ts`
-  后新建会话重发 `/openapi-forge` 才能真正验证模块技能链路。
+ 后新建会话重发 `/openapi-forge` 才能真正验证模块技能链路。
 ---
 
 ## 10. 模块技能的工具上不了 wire（`/openapi-forge` 引用了却没工具）
@@ -338,10 +326,10 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 ### 10.3 修法
 `dasep-desktop/host/dasep-skill-pack-index.ts`（共享读取层，`dasep-auto-tool-profile` 的 `skillPack()` 委托它）：
 - 新增 `moduleSkillTools()`：扫 `dasep-modules/<mod>/skills/<dir>/SKILL.md`，读 frontmatter
-  `name` + `allow_tools`，过滤条件与 `dasep-module-skills.ts` 同口径（模块已注入 + 技能未被 `dasep.command.yml` excludes）。
+ `name` + `allow_tools`，过滤条件与 `dasep-module-skills.ts` 同口径（模块已注入 + 技能未被 `dasep.command.yml` excludes）。
 - `loadSkillPack()` 把模块技能并进 `map` / `ids` / `all`（json 读不到也不再直接 return，只要任一侧有内容就产出索引）。
-  这样三处同时受益：`allowedSkillTools`（light 豁免集）、`parseSkillRefFromText`（`/openapi-forge` 短名）、
-  `parseInvokedPackSkillIds`（pre-step 按本轮用户消息补登技能引用，**在 applyProfile 之前**执行）。
+ 这样三处同时受益：`allowedSkillTools`（light 豁免集）、`parseSkillRefFromText`（`/openapi-forge` 短名）、
+ `parseInvokedPackSkillIds`（pre-step 按本轮用户消息补登技能引用，**在 applyProfile 之前**执行）。
 
 ### 10.4 验证
 - frontmatter 解析实跑：`name=openapi-forge`、`allow_tools` 10 项全出。
@@ -352,7 +340,7 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 ### 10.5 顺带结论
 15:48 那次模型「能用 shell」是**假象**：那是 `opencode-local` provider 自己的 `opencode:bash`，
 不是 DSH 的 `pwsh`；DSH 侧工具清单仍是被 light 档裁剩的 10 个。
-## 11. P0 修复：看门狗停止的可区分/可追溯 + 90 秒误触（2026-11-15 16:10）
+## 11. P0 修复：看门狗停止的可区分/可追溯 + 90 秒误触
 
 用户明确「只修复 P0」，本节只记录这两条；P1（首字节与静默分流、429 明确提示）、P2（兜底文案带诊断字段）未做。
 
@@ -363,9 +351,9 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 
 - 差额 94 秒 ≈ 90 秒阈值 + 5 秒巡检粒度 → 是看门狗触发，不是用户点停止。
 - 期间模型跑的全是 `opencode:bash`（15:48:16～15:50:48 六次 `approval/asked|decided`），
-  这类 provider 自带工具**不产生 DSH 的 `tool/call`/`tool/result` 帧** → `pendingTools=0` → 走 90 秒档。
-  最后一条被批准的命令是仓库级 `Get-ChildItem -Recurse`（扫 `E:\Project\dasep` 全量 ts/js/json），
-  执行时间本就可能超过 90 秒 → **误触**。
+ 这类 provider 自带工具**不产生 DSH 的 `tool/call`/`tool/result` 帧** → `pendingTools=0` → 走 90 秒档。
+ 最后一条被批准的命令是仓库级 `Get-ChildItem -Recurse`（扫 `E:\Project\dasep` 全量 ts/js/json），
+ 执行时间本就可能超过 90 秒 → **误触**。
 - 落盘记录与「用户手停」**完全同形**：`turn/end` 只有 `aborted/user`，没有任何「看门狗」标记。
 
 ### 11.2 根因一：前端 warn 从来不落 host 日志（系统性盲区）
@@ -400,24 +388,24 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 ### 11.4 可区分性：三条落地
 
 1. **落盘留痕**：看门狗触发时显式走一次 `dasep/log/write` RPC（`op:"idle-timeout"`,
-   `fields:{sessionId, silentMs, timeout, pendingTools, providerTool, streaming}`），
-   即使 logger 时序再出问题也有落盘证据；`app.log` 可直接按 `idle-timeout` 检索。
+ `fields:{sessionId, silentMs, timeout, pendingTools, providerTool, streaming}`），
+ 即使 logger 时序再出问题也有落盘证据；`app.log` 可直接按 `idle-timeout` 检索。
 2. **文案自带标识**：中断原因改成「…已由「静默看门狗」自动停止，非手动停止」，
-   刷新/切会话回来（`abortReasonStore`）仍能看到，与 `reply-stopped` 区分开。
+ 刷新/切会话回来（`abortReasonStore`）仍能看到，与 `reply-stopped` 区分开。
 3. **DSH 记录层面无法改**：`session/cancel` 的 RPC 契约只有 `{ sessionId }`（`DshCancelRequest`），
-   没有 reason 字段；要写进 `turn/end` 必须改 vendor 内核语义，本轮不做，故以「落盘 + 文案」替代。
+ 没有 reason 字段；要写进 `turn/end` 必须改 vendor 内核语义，本轮不做，故以「落盘 + 文案」替代。
 
 ### 11.5 验证
 
 - `npx tsc -p tsconfig.check.json --noEmit`（dasep-component）exit 0。
 - `npx tsc -p tsconfig.json --noEmit`（dasep-common）exit 0；`tsc -p tsconfig.json` 重建 dist（vite alias 指向 `dist/ui`）。
 - 惰性 logger 实跑：先 `getDefaultLogger('dasep-ui.chat-session')` 再 `initDefaultLogger(sink)`，
-  调用早绑定的 logger 两条（含 `.child()`）全部落到 sink —— 落盘条数=2。
+ 调用早绑定的 logger 两条（含 `.child()`）全部落到 sink —— 落盘条数=2。
 - 未覆盖：本轮改动需**页面重载**（vite dev 读 `dasep-common/dist`），且阈值分档要等一次真实
-  provider 工具长任务才能观察，暂无跑过的实例。
+ provider 工具长任务才能观察，暂无跑过的实例。
 ---
 
-## 12. `session/projections` 拖住首屏（2026-11-15 17:0x）
+## 12. `session/projections` 拖住首屏
 
 ### 12.1 用户口径
 
@@ -440,12 +428,12 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 
 结论：
 1. **冷态 `session/projections` 是进会话路径上最慢的那一发**（2.3–3.3 s），远慢于 follow 快照
-   （0.02–2.06 s），且它返回的内容（投影基线）**follow 快照帧本来就自带**
-   （`hasProjections=yes`，由 `adoptSessionProjections` 回写桶）→ 纯重复。
+ （0.02–2.06 s），且它返回的内容（投影基线）**follow 快照帧本来就自带**
+ （`hasProjections=yes`，由 `adoptSessionProjections` 回写桶）→ 纯重复。
 2. follow 快照的耗时随会话体积/记录数线性增长（145 KB→1.09 s，347 KB→2.06 s），
-   而 projections 冷态基本恒定在 2.3 s 量级 —— 它花的是「把整个会话物化一次」的钱。
+ 而 projections 冷态基本恒定在 2.3 s 量级 —— 它花的是「把整个会话物化一次」的钱。
 3. 两者同会话并发时（`serial-probe` A 组：先发 projections，60 ms 后开 follow），follow 1,088 ms、
-   projections 2,436 ms，页面实际等的是这条更长的一次。
+ projections 2,436 ms，页面实际等的是这条更长的一次。
 
 ### 12.3 改法
 
@@ -453,31 +441,31 @@ DevTools Network 里 `modelCatalog / describe / get / projections / listBySessio
 
 - `Bucket` 增 `projectionsTimer`（`destroyBucket` 里 `clearTimeout`）。
 - `ensureSessionState` 里**不再发** `session/projections`（既不 `await` 也不在后台立即发），
-  关键路径只剩 `sessionMeta/get` → `phase: ready`；`whenSessionStateReady`
-  （工作空间 / 权限 / 模型回显 / 标题）因此立刻可读，不再跟着投影一起等 2–3 s。
+ 关键路径只剩 `sessionMeta/get` → `phase: ready`；`whenSessionStateReady`
+ （工作空间 / 权限 / 模型回显 / 标题）因此立刻可读，不再跟着投影一起等 2–3 s。
 - 新增 `scheduleProjectionFallback(key, sessionId, bucket)`：**5 s 后**才检查
-  「窗口还有租约 && 桶里仍 `projections === null`」，条件成立才补一次投影（正常路径一次都不发）。
-  取 5 s 而不是 3 s：347 KB 会话的 follow 快照自己就要 2.06 s，兜底早于快照落地就会再和
-  follow 抢同一次会话物化。
+ 「窗口还有租约 && 桶里仍 `projections === null`」，条件成立才补一次投影（正常路径一次都不发）。
+ 取 5 s 而不是 3 s：347 KB 会话的 follow 快照自己就要 2.06 s，兜底早于快照落地就会再和
+ follow 抢同一次会话物化。
 - 保留 `refreshSessionProjections`（提交后回填排队项）与 `refreshQueuedFromServer`
-  （桶里已有投影时零请求返回）。
+ （桶里已有投影时零请求返回）。
 
 ### 12.4 验证
 
 - `npx tsc -p tsconfig.check.json --noEmit`（dasep-component）exit 0。
 - 探针侧证据见 12.2；**页面侧待验证**：改动需页面重载（vite dev 直读源码，HMR 一般够用，
-  但保守起见 `Ctrl+R` 一次），重载后 DevTools Network 里打开一个冷会话应只剩
-  `sessionMeta/get` + follow 的 mux 帧，`session/projections` 不再出现（除非 5 s 后仍无投影）。
+ 但保守起见 `Ctrl+R` 一次），重载后 DevTools Network 里打开一个冷会话应只剩
+ `sessionMeta/get` + follow 的 mux 帧，`session/projections` 不再出现（除非 5 s 后仍无投影）。
 
 ### 12.5 仍未解决（如实记录）
 
 - 首屏的**下限**仍是会话物化本身：347 KB / 540 条记录的 follow 快照 2.06 s。本轮只删掉了
-  重复的那一发（省 0.7–3.3 s），没有降低物化成本。要再往下压需要 DSH 侧增量快照或分页快照，属于内核改动。
+ 重复的那一发（省 0.7–3.3 s），没有降低物化成本。要再往下压需要 DSH 侧增量快照或分页快照，属于内核改动。
 - `dasep-skill-pack-index.ts` 的模块技能合并、P0 两条、骨架屏 800 ms 宽限，端到端都还没在页面上复核。
 
 ---
 
-## 13. 「api 都回来了，页面还不加载」= 页面在等 follow 快照（2026-11-16 14:45）
+## 13. 「api 都回来了，页面还不加载」= 页面在等 follow 快照
 
 ### 13.1 复测口径
 
@@ -514,10 +502,10 @@ DSH 刚重启后全部冷态，所以「刚启动那阵子点谁都要等」。
 `dasep-component/src/chat-view/components/chat/useChatSession.ts`：
 
 1. 新增 `SESSION_OPEN_DEBOUNCE_MS = 150`：`activeId` effect 里开流改为**防抖**，
-   连续切会话只开最后一次（原来每点一下都开一条流 → 白付一次物化）。清理函数会清定时器。
+ 连续切会话只开最后一次（原来每点一下都开一条流 → 白付一次物化）。清理函数会清定时器。
 2. 新增 `followedSidRef`：同一会话已有活流时 `startFollow` 直接返回
-   （StrictMode 双挂载 / 无关 state 导致 effect 重跑，不再重开流 = 不再重新物化）；
-   `retryOpen` 显式 `force=true`，错误态「重试打开」仍能真的重开。
+ （StrictMode 双挂载 / 无关 state 导致 effect 重跑，不再重开流 = 不再重新物化）；
+ `retryOpen` 显式 `force=true`，错误态「重试打开」仍能真的重开。
 3. 卸载与切会话的清理里一并复位 `openTimerRef` / `followedSidRef`。
 
 `tsc -p tsconfig.check.json --noEmit` exit 0；只改前端，页面 `Ctrl+R` 生效，无需重启 DSH。
@@ -525,9 +513,9 @@ DSH 刚重启后全部冷态，所以「刚启动那阵子点谁都要等」。
 ### 13.4 未解决（如实记录）
 
 - **冷会话首开的 5–13 s 是服务端物化成本**，前端只能避免「白做/并行做」，不能把这个数变没。
-  真要压下去要么 DSH 侧增量/分页快照，要么给会话加持久化的已物化快照缓存（内核改动）。
+ 真要压下去要么 DSH 侧增量/分页快照，要么给会话加持久化的已物化快照缓存（内核改动）。
 - 页面重载后的**第一次**点击仍然最慢（全冷态）；`projections` 已摘、`listBySession`（0.3 KB）与
-  `selectModel`（0.9 KB）各被调 2–3 次属小浪费，不影响观感，暂未处理。
+ `selectModel`（0.9 KB）各被调 2–3 次属小浪费，不影响观感，暂未处理。
 - 防抖带来「手停下后多等 150 ms」；若观感上仍慢，可降到 80–100 ms，但合并收益相应变小。
 
 ### 13.5 待复核

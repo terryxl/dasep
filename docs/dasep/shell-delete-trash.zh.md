@@ -1,24 +1,23 @@
 # Shell 删除改道回收站
 
-> 状态：已落地（2026-10-19），**2026-11-11 架构重做**｜实现：`scripts/patch-shell-trash.mjs`
 > + `scripts/dasep-trash-preamble.ps1` / `.sh` + 注入到 DSH 主进程的 host worker
 > 生效：`pnpm dev:all` 启动时对 vendor 产物打补丁，**重启 DSH 后生效**
 
-> ⚠️ 下文 §2 / §6 里「在受限 shell 进程里直接调 VB `SendToRecycleBin`」的描述**已作废**，
+> 下文 §2 / §6 里「在受限 shell 进程里直接调 VB `SendToRecycleBin`」的描述**已作废**，
 > 保留作历史背景。当前实现以 §0 为准。
 
-## 0. 当前架构（2026-11-11）：host worker 代送回收站
+## 0. 当前架构：host worker 代送回收站
 
 ### 为什么不能再在被 confine 的 shell 进程里调回收站 API
 
 - `workspace-write` / `read-only` 档下 shell 子进程持有 **WRITE_RESTRICTED 令牌**，对
-  `<卷>:\$RECYCLE.Bin\<SID>` 没有写权限 ⇒ `SHFileOperation` 的 `FOF_ALLOWUNDO` 失败后
-  **退化成永久删除**（文件没了、回收站无 `$I` 记录）。2026-11-11 上午用户实测复现：
-  `Remove-Item -LiteralPath "E:\dasepWorkSpace\111.txt" -Force` 三次授权后文件真删。
+ `<卷>:\$RECYCLE.Bin\<SID>` 没有写权限 ⇒ `SHFileOperation` 的 `FOF_ALLOWUNDO` 失败后
+ **退化成永久删除**（文件没了、回收站无 `$I` 记录）。2026-11-11 上午用户实测复现：
+ `Remove-Item -LiteralPath "E:\dasepWorkSpace\111.txt" -Force` 三次授权后文件真删。
 - `read-only` 档 PowerShell 强制 **ConstrainedLanguage**（见 `sandbox-windows-acl` README 限制节），
-  `Add-Type` / 非核心 .NET 静态调用被禁，旧 preamble 连 VB 类型都拿不到。
+ `Add-Type` / 非核心 .NET 静态调用被禁，旧 preamble 连 VB 类型都拿不到。
 - 10-19 的「真实闭环」验证是直接 `spawnSync('powershell.exe', argv)`，**没走 confine**，
-  所以从没覆盖到用户实际路径 —— 这就是「改过、验过、实际不生效」的原因。
+ 所以从没覆盖到用户实际路径 —— 这就是「改过、验过、实际不生效」的原因。
 
 ### 新链路
 
@@ -31,17 +30,17 @@ Remove-Item / rm → 解析+校验路径 → $env:TEMP/dasep-trash-queue/<id>.re
 
 - 注入点：`patch-shell-trash.mjs` 给 4 个 vendor 目标各注入 **①shell preamble ②host worker IIFE**。
 - worker 跑在 DSH 主进程模块顶层，200ms 轮询；扫 `os.tmpdir()` 根 + 一层子目录，
-  覆盖 confine 时 runner 改过的私有 TEMP。
+ 覆盖 confine 时 runner 改过的私有 TEMP。
 - 启动时 `purge()` 清空残留请求、>30s 的旧请求直接丢弃 —— 防止 DSH 重启后重放，
-  误删后来重建的同名文件（排障时真踩过）。
+ 误删后来重建的同名文件（排障时真踩过）。
 - 成败判据 = **原路径是否还在**（E: 卷 VB 会「回收成功却抛异常」，不能看退出码/异常）。
 - `$I` 记录的是用户原路径，回收站里「原位置」正确。
 - 任何失败一律报错且文件保留，**绝不回落真删**。
 - Windows Git Bash 的 `rm` / `rmdir` / `del` / `unlink` 走同一队列；Linux/macOS 仍走
-  `gio trash` / `osascript`（那边没有 confine 问题）。
+ `gio trash` / `osascript`（那边没有 confine 问题）。
 - 自证日志：preamble 写 `<queue>/preamble.log`，worker 转发到
-  `~/.dasep/logs/trash-ps.log`。**不依赖 `DASEP_TRASH_TRACE`** —— `spawnSpec` 只给 3 个
-  环境变量，旧探针开关根本传不进子进程，日志永远为空，曾误导排障方向。
+ `~/.dasep/logs/trash-ps.log`。**不依赖 `DASEP_TRASH_TRACE`** —— `spawnSpec` 只给 3 个
+ 环境变量，旧探针开关根本传不进子进程，日志永远为空，曾误导排障方向。
 
 ### 验证
 
@@ -52,7 +51,7 @@ Remove-Item / rm → 解析+校验路径 → $env:TEMP/dasep-trash-queue/<id>.re
 ### 生效
 
 **必须重启 DSH**：worker 在模块加载时装进 DSH 主进程，复用 18818 上的旧实例完全无效
-（`dev-all.js` 会打 ⚠️ 提示并给出 pid）。
+（`dev-all.js` 会打 提示并给出 pid）。
 
 ## 1. 为什么不能只配权限矩阵
 
@@ -67,11 +66,11 @@ Remove-Item / rm → 解析+校验路径 → $env:TEMP/dasep-trash-queue/<id>.re
 两个硬约束决定了**必须改 vendor**：
 
 1. **harness 的 fs 工具集没有 delete 工具**。`packages/fs/tool-fs` 只提供
-   `read / read_image / write / edit`，`ctx.fs` 抽象类也没有 `unlink` / `remove` /
-   `delete`。所以删文件唯一路径是 shell。
+ `read / read_image / write / edit`，`ctx.fs` 抽象类也没有 `unlink` / `remove` /
+ `delete`。所以删文件唯一路径是 shell。
 2. **`tools/pre-execute` 改不了命令**。`ToolExecutionInput.arguments` 是 `readonly`，
-   `PreToolDecision` 只有 `allow / deny / cancel / ask`。插件能拦、能拒，**不能把
-   `Remove-Item` 改写成回收站命令**。
+ `PreToolDecision` 只有 `allow / deny / cancel / ask`。插件能拦、能拒，**不能把
+ `Remove-Item` 改写成回收站命令**。
 
 于是只剩一条路：在命令真正交给 pwsh 之前动手。
 
@@ -123,13 +122,13 @@ PowerShell 命令解析优先级 `alias > function > cmdlet`，所以 `rm` / `de
 
 ## 4. 边界（未覆盖）
 
-| 路径 | 状态 | 说明 |
-|---|---|---|
-| `bash` 工具里的 `rm` | ❌ 未覆盖 | Windows 上 Git Bash 可用，模型若选 bash 会真删 |
-| `[System.IO.File]::Delete()` | ❌ 绕过 | 直接 .NET 调用，不经过 `Remove-Item` |
-| `cmd /c del` | ❌ 绕过 | cmd 的 `del` 本身也不进回收站 |
-| `git clean -fd` | ❌ 绕过 | git 自己删，权限矩阵里归 dangerous |
-| 批量 2000+ 文件 | ⚠️ 慢 | SHFileOperation 逐个进回收站；豆包实测 2125 个文件耗时明显 |
+| 路径 | 说明 |
+|---|---|
+| `bash` 工具里的 `rm` | Windows 上 Git Bash 可用，模型若选 bash 会真删 |
+| `[System.IO.File]::Delete()` | 直接 .NET 调用，不经过 `Remove-Item` |
+| `cmd /c del` | cmd 的 `del` 本身也不进回收站 |
+| `git clean -fd` | git 自己删，权限矩阵里归 dangerous |
+| 批量 2000+ 文件 | SHFileOperation 逐个进回收站；豆包实测 2125 个文件耗时明显 |
 
 ## 5. 开关与回滚
 
@@ -177,7 +176,7 @@ $I 边车文件里就是原始路径 —— 能证明「哪个文件、从哪儿
 ## 6.2 重启前必看：`dev:all` 会复用旧 DSH
 
 `scripts/dev-all.js` 发现首选端口已有 DSH 在监听时会**复用旧实例**（日志会打
-`⚠️ 复用现有实例 ⇒ vendor 补丁不会作用于它`）。此时磁盘补丁进不了已运行的进程 ——
+` 复用现有实例 ⇒ vendor 补丁不会作用于它`）。此时磁盘补丁进不了已运行的进程 ——
 表现就是「我重启了 dev:all，删除还是直删」。要真正生效：
 
 ```bash

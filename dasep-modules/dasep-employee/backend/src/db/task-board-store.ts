@@ -890,6 +890,28 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             }))
         },
 
+        /**
+         * 批量统计执行次数（任务板列表「执行 N 次」）。
+         *
+         * 一次 IN 查询拿全页，不给每行发一条 RPC；400 一块避开 SQLite 变量上限。
+         * 只统计真实存在的任务 id；查不到的返回 0（由调用方决定是否显示徽章）。
+         */
+        async countAttempts(taskIds) {
+            const out: Record<string, number> = {}
+            const ids = [...new Set(taskIds.filter((id) => id !== ''))]
+            if (ids.length === 0) return out
+            for (let i = 0; i < ids.length; i += 400) {
+                const chunk = ids.slice(i, i + 400)
+                const marks = chunk.map(() => '?').join(',')
+                const rows = await db.query<{ task_id: string; n: number }>(
+                    `SELECT task_id, COUNT(*) AS n FROM dasep_task_attempt WHERE task_id IN (${marks}) GROUP BY task_id`,
+                    chunk,
+                )
+                for (const r of rows) out[String(r.task_id)] = Number(r.n)
+            }
+            return out
+        },
+
         async remove(id) {
             assertValidTaskId(id)
             await db.exec('DELETE FROM dasep_task WHERE id = ?', [id])

@@ -1,10 +1,9 @@
 # 数字员工模块运行时可配参数清单
 
-> 盘点范围：`dasep-modules/dasep-employee/backend/src`（2026-10-30）。
+> 盘点范围：`dasep-modules/dasep-employee/backend/src`。
 > 「建议落点」三选一：**团队** = 复用 `dasep_team.routing_policy` JSON 扩键；**全局** = 新增 `dasep_module_settings` 键值表；**实体** = 已有列，缺 UI。
 > 优先级：P0 = 直接支撑「Lead 拆分→人工审核→再分配」场景；P1 = 行为明显该让用户调；P2 = 高级/暂缓。
->
-> ⚠️ **2026-11-03 更新**：下表是「改造前硬编码」的历史基线，**A~F 组绝大多数已落到
+> **2026-11-03 更新**：下表是「改造前硬编码」的历史基线，**A~F 组绝大多数已落到
 > `employeeModule` 配置（设置 · 数字员工页可调）**，默认值以
 > `dasep-modules/dasep-employee/backend/src/domain/employee-settings.ts#DEFAULT_EMPLOYEE_MODULE_SETTINGS`
 > 为准。本轮调高的三项：B1 兜底超时 **60s → 240s**、C4 总时限 **2h → 8h（480min）**、
@@ -15,13 +14,13 @@
 
 | # | 参数 | 默认/现状 | 硬编码位置 | 建议落点 |
 |---|---|---|---|---|
-| A1 | 派单前人工审核开关（reviewRequired） | ❌ 无此环节，拆完即派 | task_assign：`employee-collab-tools.ts:741`；意图消费者：`index.ts:507` | 团队 |
-| A2 | 审核范围（仅 Lead 工具派单 / 含 @ 意图自动派单） | ❌ 两条路都直派 | 同上 | 团队 |
-| A3 | 审核超时动作（超时自动放行 / 拒绝 / 转真人） | ❌ 无 | — | 团队 |
-| A4 | 审核超时时长 | ❌ 无 | — | 团队 |
+| A1 | 派单前人工审核开关（reviewRequired） | 无此环节，拆完即派 | task_assign：`employee-collab-tools.ts:741`；意图消费者：`index.ts:507` | 团队 |
+| A2 | 审核范围（仅 Lead 工具派单 / 含 @ 意图自动派单） | 两条路都直派 | 同上 | 团队 |
+| A3 | 审核超时动作（超时自动放行 / 拒绝 / 转真人） | 无 | — | 团队 |
+| A4 | 审核超时时长 | 无 | — | 团队 |
 | A5 | 派单任务初始状态 | 无 `pending_review` 状态（`dasep_task.status` CHECK 约束，需迁移） | `digital-employee-schema.ts` | 全局（建表迁移） |
 
-## B. Lead 意图链（P1）
+## B. Lead 意图链
 
 | # | 参数 | 默认/现状 | 硬编码位置 | 建议落点 |
 |---|---|---|---|---|
@@ -44,15 +43,15 @@
 | C6 | 巡检 tick | 60s | `index.ts:815` | 不建议暴露 |
 | C7 | 每轮扫描上限 | 50 条 | `index.ts:648/753` | 不建议暴露 |
 
-## D. 容错闭环（P1）
+## D. 容错闭环
 
 | # | 参数 | 默认/现状 | 硬编码位置 | 建议落点 |
 |---|---|---|---|---|
 | D1 | 瞬态失败自动重试上限 | `MAX_TASK_RETRY=3` | `task-fault.ts:17` | 全局 |
-| D2 | 瞬态故障特征正则清单（中英文） | 18 条写死 | `task-fault.ts:20` | 全局（P2） |
-| D3 | unknown 故障处置（现按业务失败转死信） | 恒死信 | `index.ts:759` | 全局（P2） |
+| D2 | 瞬态故障特征正则清单（中英文） | 18 条写死 | `task-fault.ts:20` | 全局 |
+| D3 | unknown 故障处置（现按业务失败转死信） | 恒死信 | `index.ts:759` | 全局 |
 
-## E. 审批 / 授权（P1）
+## E. 审批 / 授权
 
 | # | 参数 | 默认/现状 | 硬编码位置 | 建议落点 |
 |---|---|---|---|---|
@@ -69,7 +68,7 @@
 | F3 | 排除标签 excludeTags | 空 | `matching.ts:205` | 团队（已有键） |
 | F4 | 打分权重 MATCH_WEIGHTS（标签/关键词/负载/成功率） | 0.4/0.3/0.2/0.1 | `matching.ts:24` | 全局 |
 | F5 | 负载满分基准 LOAD_FULL | 5 个在办 | `matching.ts:32` | 全局 |
-| F6 | 无历史中性成功率 | 0.5 | `matching.ts:35` | 全局（P2） |
+| F6 | 无历史中性成功率 | 0.5 | `matching.ts:35` | 全局 |
 | F7 | team_form 缺省拉人上限 | 3 | `collab-contract.ts:589` | 全局 |
 
 ## G. 会议策略（P2；已有 JSON 快照机制，缺 UI + 默认值外置）
@@ -79,21 +78,21 @@
 | G1 | 轮次上限 maxRounds | 3 | `types.ts:476`、meeting-store 默认值 | 团队（已有列） |
 | G2 | 共识最少同意数 minAgree | 2 | `types.ts:477` | 团队（已有列） |
 | G3 | 是否允许表决 allowVote | false | `types.ts:478` | 团队（已有列） |
-| G4 | 行动项提取关键词（「行动项/TODO/Action」） | 写死 | `meeting-summary.ts` | 全局（P2） |
+| G4 | 行动项提取关键词（「行动项/TODO/Action」） | 写死 | `meeting-summary.ts` | 全局 |
 
-## H. 配额与消息限制（P2）
+## H. 配额与消息限制
 
 | # | 参数 | 默认/现状 | 硬编码位置 | 建议落点 |
 |---|---|---|---|---|
 | H1 | 团队配额 maxEmployees/maxMembers/maxTasks/maxMeetings | 不限制 | `quota.ts`（已有纯函数校验，无 UI） | 团队（已有列） |
-| H2 | 任务板任务总数上限 | 256 | `task-board-store.ts:10` | 全局（P2） |
-| H3 | mailbox 每收件方待投递上限 | 64 | `domain/mailbox.ts:13` | 全局（P2） |
-| H4 | mailbox 单条字节上限 | 65536 | `domain/mailbox.ts:15` | 全局（P2） |
-| H5 | 群聊/私信正文上限 | 2000 字 | `collab-contract.ts:133/143`、`chat-store.ts:6` | 全局（P2） |
+| H2 | 任务板任务总数上限 | 256 | `task-board-store.ts:10` | 全局 |
+| H3 | mailbox 每收件方待投递上限 | 64 | `domain/mailbox.ts:13` | 全局 |
+| H4 | mailbox 单条字节上限 | 65536 | `domain/mailbox.ts:15` | 全局 |
+| H5 | 群聊/私信正文上限 | 2000 字 | `collab-contract.ts:133/143`、`chat-store.ts:6` | 全局 |
 
 ## I. 实体级设置（已有列，缺 UI；不属于本次「动态参数」主体）
 
-- 员工级：`model`、`sandboxMode`、`contextMode`【**已下线（P2-1）**：假开关，装配链已停止消费，列保留】、`credentialScope`、`capabilityAllowlist`、`capabilityTags`、`status`（`types.ts:23` Employee）
+- 员工级：`model`、`sandboxMode`、`contextMode`【**已下线**：假开关，装配链已停止消费，列保留】、`credentialScope`、`capabilityAllowlist`、`capabilityTags`、`status`（`types.ts:23` Employee）
 - 团队级：`workspacePath`、`sandboxMode`、`credentialScope`、`leadEmployeeId`（`types.ts:86` Team）
 
 ## 落地顺序建议

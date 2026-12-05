@@ -1,16 +1,12 @@
 # DASEP 知识库与向量检索体系（STORE-VECTOR）
 
 > **文档定位**：双库并存模型的**落地口径**。回答四件事：云端库与本地库各是什么、增量扫描怎么做、外部知识库怎么接、检索怎么融合。
->
 > **上位文档**：[`plugin.zh.md`](./plugin.zh.md) 是架构权威文档（插件划分、数据边界、本地库定位）。本文**不重新划分职责**，只在其框架内细化向量/知识这条链路。若冲突，以 [`plugin.zh.md`](./plugin.zh.md) 为准。
->
 > **相关文档**：[`crypto.zh.md`](./crypto.zh.md)（密钥与存储处置）、[`config.zh.md`](./config.zh.md)（配置归属）、[`dasep.zh.md`](./dasep.zh.md) §7（入库流程）。
->
-> **实现状态**：本文是**设计稿**，但**底层已落地一部分**：向量**存储层**（`dasep-storage/src/vector` 的 sqlite/qdrant/cloud/inactive store + `createDasepVectors` 工厂）与**装配层**（`host/bootstrap` 的 `ctx.dasepVectors` 注入，含 embedding 源决策）**已实现**；摄取链（`doc-pipeline` / `knowledge-ingest` / `rag-bridge` 插件）**仍只有配置 schema 与生命周期占位**，没有 embedding 调用、切片、检索编排。文中「已实现 / 未实现」已逐处标注。
 
 ---
 
-## ⚠️ 0. 先说编号：本文引用的 `L-x` 是哪一套
+## 0. 先说编号：本文引用的 `L-x` 是哪一套
 
 `L-` 前缀在本仓库**被复用了 5 套**，含义互不相同。读本文（以及任何引用本文的代码注释）时必须认准出处：
 
@@ -30,12 +26,12 @@
 
 | # | 你的描述 | 判定 | 说明 |
 |---|---|---|---|
-| 1 | 本地向量库与云端向量库并存 | ✅ **合理** | 与 [`plugin.zh.md`](./plugin.zh.md) §1.4.0 的 A/B 类划分自洽：企业库 = A 类云端权威 + 本地缓存（C 类），私人库 = B 类本机私有权威 |
-| 2 | 云端库作商户级知识库，全体员工共享 | ✅ **合理**，但要补 ACL | "全体可见"只是最粗的一种。`§1.6` 要求按 **租户/部门/知识库/文档** 四级分区，部门级隔离是硬要求（`rag-bridge` 的 `enforce_permission_filter`） |
-| 3 | 本地库作员工本机私人知识库，单机私有 | ✅ **合理** | B 类。`DB-5`：永不上云、用户可随时查看/导出/清空 |
-| 4 | 本地与云端同时检索，合并后重排召回 | ✅ **方向对**，但**融合算法、去重键、重排输入约束**三处必须先定（§5） | 直接加权求和是错的——两库相似度分数不可比 |
-| 5 | 本地知识目录定时扫描增量入库 | ⚠️ **概念对，实现要求被严重低估** | 缺增量判定两级化、扫描预算、崩溃恢复、隐私默认、watch 的定位。详见 §3 |
-| 6 | 外部知识库如何对接 | ⚠️ **SPI 在代码里根本不存在** | `SourceProvider` 只存在于 [`plugin.zh.md`](./plugin.zh.md) §2.5 裁决表第 4 条的措辞里。代码中只有 `IExternalAdapter`（`dasep-common/src/types/connectors-types.ts`），那是**业务系统调用**适配器，不是知识源。**第一步是定义这个 SPI**。详见 §4 |
+| 1 | 本地向量库与云端向量库并存 | **合理** | 与 [`plugin.zh.md`](./plugin.zh.md) §1.4.0 的 A/B 类划分自洽：企业库 = A 类云端权威 + 本地缓存（C 类），私人库 = B 类本机私有权威 |
+| 2 | 云端库作商户级知识库，全体员工共享 | **合理**，但要补 ACL | "全体可见"只是最粗的一种。`§1.6` 要求按 **租户/部门/知识库/文档** 四级分区，部门级隔离是硬要求（`rag-bridge` 的 `enforce_permission_filter`） |
+| 3 | 本地库作员工本机私人知识库，单机私有 | **合理** | B 类。`DB-5`：永不上云、用户可随时查看/导出/清空 |
+| 4 | 本地与云端同时检索，合并后重排召回 | **方向对**，但**融合算法、去重键、重排输入约束**三处必须先定（§5） | 直接加权求和是错的——两库相似度分数不可比 |
+| 5 | 本地知识目录定时扫描增量入库 | **概念对，实现要求被严重低估** | 缺增量判定两级化、扫描预算、崩溃恢复、隐私默认、watch 的定位。详见 §3 |
+| 6 | 外部知识库如何对接 | **SPI 在代码里根本不存在** | `SourceProvider` 只存在于 [`plugin.zh.md`](./plugin.zh.md) §2.5 裁决表第 4 条的措辞里。代码中只有 `IExternalAdapter`（`dasep-common/src/types/connectors-types.ts`），那是**业务系统调用**适配器，不是知识源。**第一步是定义这个 SPI**。详见 §4 |
 
 **总评**：六条里 4 条可直接采纳，2 条（#5 #6）从"一句话需求"到"生产级实现"之间缺一大段。下面补齐。
 
@@ -68,7 +64,7 @@
                     └──────────────────────────────────────────────┘
 ```
 
-### 2.1 ⚠️ 关键陷阱：「本地副本」≠「私人库」
+### 2.1 关键陷阱：「本地副本」≠「私人库」
 
 [`plugin.zh.md`](./plugin.zh.md) §1.6 里的 `local_replica`（本地副本双写）和 §2.2 的"私人库"是**两个完全不同的东西**，但名字相近，实现时极易混淆：
 
@@ -98,21 +94,20 @@
 
 | 态 | 落点 | 我方服务器是否持有企业数据 | 适用 |
 |---|---|---|---|
-| **A · 零存储（BYO）** | 客户自有（pgvector / Milvus / Qdrant / 混合云 RDS） | ❌ **架构上不可达** | 高保密、涉密、法务医疗 |
-| **B · 平台托管** | 我方云端权威向量库 | ✅ 仅**切片 + 向量**，**不存原文** | 绝大多数中小企业 |
-| **C · 纯本地** | 本机 | ❌ 不出本机 | 断网要求、单机版（§1.10：单机版恒为 C） |
+| **A · 零存储（BYO）** | 客户自有（pgvector / Milvus / Qdrant / 混合云 RDS） | **架构上不可达** | 高保密、涉密、法务医疗 |
+| **B · 平台托管** | 我方云端权威向量库 | 仅**切片 + 向量**，**不存原文** | 绝大多数中小企业 |
+| **C · 纯本地** | 本机 | 不出本机 | 断网要求、单机版（§1.10：单机版恒为 C） |
 
 > **A 与 B 的差别不是"暂不存储 vs 存储"，而是"存的是原始文件还是切片"**：
-> - **A**：切片与向量都不在我方（术语表原文：「❌ 不是"暂不存储"，是**架构上不可达**」）
+> - **A**：切片与向量都不在我方（术语表原文：「 不是"暂不存储"，是**架构上不可达**」）
 > - **B**：**切片文本会存在我方**。切片是原文的复制品，只是不含原始文件（`L-3` 的准确含义）。
->
 > 这个区别必须在销售话术与 UI 上说准。把模式 B 说成"我们不存企业数据"是**误导**，内审过不了。
 
-### 2.3 ⚠️ 待澄清：`§3.5`「客户端不做多驱动选择」与 BYO 的张力
+### 2.3 待澄清：`§3.5`「客户端不做多驱动选择」与 BYO 的张力
 
 [`plugin.zh.md`](./plugin.zh.md) §3.5 有一条铁律：
 
-> ❌ **客户端不做多驱动选择**。云端用 MySQL 属于 `dasep-saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
+> **客户端不做多驱动选择**。云端用 MySQL 属于 `dasep-saas/api` 自己的持久化，与客户端插件**完全无关**；客户端直连云端数据库就是数据面上云，违背铁律 L-1。
 
 但 §1.6 模式 A 要求客户端直连**客户自有的** pgvector / Milvus / Qdrant，并列出 4 种后端。这里存在**两处张力**，本文的处置建议：
 
@@ -133,7 +128,7 @@
 | `enterprise_replica` | **C** | 可重建 | 企业库本机副本，**非权威**，可整体清空 |
 | `personal_source` | **B** | **本机** | 私人知识源目录，**永不上云** |
 | `personal_doc` | **B** | **本机** | 私人文档元数据 |
-| `doc_acl` | **A** | 管控面（源站 + rbac 求交后落库） | ⚠️ 见 §4.3，**ACL 必须随文档入库** |
+| `doc_acl` | **A** | 管控面（源站 + rbac 求交后落库） | 见 §4.3，**ACL 必须随文档入库** |
 | `rag_stat` | C | 本机 | 已有 |
 
 ---
@@ -163,7 +158,7 @@
 | 模型 API Key 走 vault | `§0.1 L-6` + [`crypto.zh.md`](./crypto.zh.md) | 云端只存密文，客户端在内存中解密使用 |
 | BYO 写出网白名单 | `§1.9.3` | `guardrail.egressCheck()` 唯一出网判定点，越界拒绝 + `dasep/egress/assertion` |
 
-### 3.3 ⚠️ Embedding 位置：可在本机，也可三方云 API
+### 3.3 Embedding 位置：可在本机，也可三方云 API
 
 `doc-pipeline` README 写的是"本地 Embedding：本机算力生成向量"，但 `dasep-common/src/types/model.types.ts` 的 `DasepModelProfile.api` 明确包含 `openai-embeddings` 这类**云端 API**。`model-router`（§2.6 第 16 项）的定位是"三类模型纳管 + 直连三方 API，**无任何流量中转层**"。
 
@@ -175,7 +170,7 @@
 
 **对检索的影响**：rerank 与 embedding 同理（见 §6.5）。这是双库架构里**私人内容是否出网**的总闸门。
 
-### 3.3.1 ✅ 装配层 embedding 源决策（已实现）
+### 3.3.1 装配层 embedding 源决策
 
 存储层**不做向量化**（store 只管存向量/检索），embedding 由摄取链消费。装配层只判断**本地库启不启用**，用一个 `DasepEmbeddingSource` 表达（`dasep-common/src/types/vector-store.types.ts`）：
 
@@ -221,11 +216,11 @@
 }
 ```
 
-  - `baseUrl`：OpenAI 兼容 embedding 服务地址（必填，非空即启用本地库）
-  - `apiKey`：服务鉴权 key（本地外置常为空串；三方购买的服务填 key）
-  - `model`：模型名（如 `text-embedding-3-small`）
-  - `dimensions`：维度，须与 `vector.dimensions` 一致
-  - > 注意：这四字段（尤其 `apiKey/model/dimensions`）目前由摄取链（`doc-pipeline`）消费；**当前摄取链还是空壳**，装配层只取 `baseUrl` 判断本地库启停，其余为摄取链预留。
+ - `baseUrl`：OpenAI 兼容 embedding 服务地址（必填，非空即启用本地库）
+ - `apiKey`：服务鉴权 key（本地外置常为空串；三方购买的服务填 key）
+ - `model`：模型名（如 `text-embedding-3-small`）
+ - `dimensions`：维度，须与 `vector.dimensions` 一致
+ - > 注意：这四字段（尤其 `apiKey/model/dimensions`）目前由摄取链（`doc-pipeline`）消费；**当前摄取链还是空壳**，装配层只取 `baseUrl` 判断本地库启停，其余为摄取链预留。
 
 - SaaS 用户的 embedding 由**企业设置**下发（登录后 `ctx.dasepModels` registry），**不进本机 app.json**；`detectEmbeddingSource` 以 `saas.baseUrl` 非空判 `cloud`。
 
@@ -266,16 +261,16 @@
 
 **harness 没有、必须自建**：向量库 / embedding / RAG / 语义检索（无 milvus / qdrant / lance / hnsw / transformers 依赖）→ 落 `doc-pipeline`(embedding) + `store-vector`；cron 表达式调度 → 自供；本地 OCR → 自建。
 
-#### 3.5.1 ★ 向量库选型定论：**LanceDB 主 + sqlite-vec 降级**（2026-09 定）
+#### 3.5.1 ★ 向量库选型定论：**LanceDB 主 + sqlite-vec 降级**
 
 > 选型原则：**桌面端、一键安装、用户零参与**。不接受"用户要自己装 Docker / 起服务 / 调分片参数"。
 
-**平台预编译矩阵（2026-09 实测 registry，非文档转述）**：
+**平台预编译矩阵**：
 
 | 实现 | 版本 | darwin-x64 | darwin-arm64 | win-x64 | win-arm64 | linux-x64 | linux-arm64 |
 |---|---|---|---|---|---|---|---|
-| **`@lancedb/lancedb`（主）** | 0.39.0 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **`sqlite-vec`（降级）** | 0.1.9 | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| **`@lancedb/lancedb`（主）** | 0.39.0 | | | | | | |
+| **`sqlite-vec`（降级）** | 0.1.9 | | | | | | |
 
 - **两者都是原生二进制**（LanceDB 走 napi-rs 预编译包，sqlite-vec 走 C 扩展预编译包）。因此 §3.5 上面 `node:sqlite` 那句"无原生编译/预编译二进制"的优势**对向量库不成立**，不要拿它当选型依据。
 - **`@lancedb/lancedb-darwin-x64` 这个包存在但停在 0.22.3**，与主线 0.39.0 差 17 个 minor，已不再随主线发布 → **Intel Mac 装 0.39.0 拿不到二进制，源码编译需要 Rust 工具链 + protoc**，这与"一键安装"直接冲突。
@@ -285,25 +280,25 @@
 **选 LanceDB 作主实现的理由**：Node 是一等公民（对比：Qdrant 的进程内路线 Qdrant Edge 官方只给 Python 绑定和 Rust crate）；**向量 + 全文 + SQL 同一引擎**（DataFusion），不必为 RAG 混合检索再引第三套东西；单文件、无分片、无需调 HNSW 参数。
 
 **BM25 / 全文能力（`FULL-TEXT`，已核实 0.39.0 API 面）**：`Index.fts(options)` 建索引 + `query.fullTextSearch(...)` 检索；`FullTextQueryType` 支持 `Match` / `MatchPhrase` / `Boost` / `MultiMatch` / `Boolean`，带 `fuzziness` / `prefixLength` 模糊与 `slop` 短语；`withRowId()` 专为 hybrid 排序。
-> ⚠️ **中文分词是 LanceDB 的独有优势**：`BaseTokenizer` 内置 `jieba/${string}` 与 `lindera/${string}`，中文 BM25 开箱可用。
-> ⚠️ **勿碰 `blockSize: 256`**：源码标注走「experimental FTS V3 format and may introduce breaking changes」，用默认 128。
-> ⚠️ 上游 API 有破坏性变更史（`table.tag()`/`versions()` → `tags.create()`/`list_versions()`；`create_fts_index(..., use_tantivy=True)` 已移除）——**锁版本是硬要求，不是建议**。
+> **中文分词是 LanceDB 的独有优势**：`BaseTokenizer` 内置 `jieba/${string}` 与 `lindera/${string}`，中文 BM25 开箱可用。
+> **勿碰 `blockSize: 256`**：源码标注走「experimental FTS V3 format and may introduce breaking changes」，用默认 128。
+> 上游 API 有破坏性变更史（`table.tag()`/`versions()` → `tags.create()`/`list_versions()`；`create_fts_index(..., use_tantivy=True)` 已移除）——**锁版本是硬要求，不是建议**。
 
-**降级路径的能力真相（⚠️ 必读，不要假设两实现等价）**：
+**降级路径的能力真相（ 必读，不要假设两实现等价）**：
 
 `sqlite-vec` 只做向量，**没有全文检索**。理论上可用 `node:sqlite` 自带的 **FTS5**（实测 Node 26 可用，零新依赖）补 BM25，但**中文实测不可用**：
 
 | 分词器 | 查询 | 命中 |
 |---|---|---|
-| `unicode61` | 任意中文 | ❌ 0 条（CJK 不切分，整句成单 token） |
-| `trigram` | `向量检索`（4 字） | ✅ 1 条 |
-| `trigram` | `数据库`（3 字） | ✅ 1 条 |
-| `trigram` | `向量库`（3 字） | ❌ 0 条（**同为 3 字，行为不一致**） |
-| `trigram` | `向量` / `企业`（2 字） | ❌ 0 条（trigram 最小 3 字符） |
+| `unicode61` | 任意中文 | 0 条（CJK 不切分，整句成单 token） |
+| `trigram` | `向量检索`（4 字） | 1 条 |
+| `trigram` | `数据库`（3 字） | 1 条 |
+| `trigram` | `向量库`（3 字） | 0 条（**同为 3 字，行为不一致**） |
+| `trigram` | `向量` / `企业`（2 字） | 0 条（trigram 最小 3 字符） |
 
 中文用户搜「报销」「合同」这类 **2 字词，在降级路径上 BM25 返回 0 条**。这不是调参能补的。
 
-> ⚠️ **未决**：降级路径是（a）自接中文分词器补齐 parity（多一个依赖，且索引侧与查询侧两套分词逻辑要保持一致），还是（b）**明确接受降级路径只有语义召回、无关键词召回**。倾向 (b) 并把它作为**显式的产品差异**告知用户，因为主路径已覆盖绝大多数场景，而 (a) 会让两套分词逻辑长期分叉。**此项需拍板后回填本节。**
+> **未决**：降级路径是（a）自接中文分词器补齐 parity（多一个依赖，且索引侧与查询侧两套分词逻辑要保持一致），还是（b）**明确接受降级路径只有语义召回、无关键词召回**。倾向 (b) 并把它作为**显式的产品差异**告知用户，因为主路径已覆盖绝大多数场景，而 (a) 会让两套分词逻辑长期分叉。**此项需拍板后回填本节。**
 
 #### 3.5.2 ★ 向量库接缝必须带**能力声明**（否则降级会散落成业务代码里的 if）
 
@@ -418,11 +413,10 @@ VectorStore
 
 **但企业库的本地副本（`enterprise_replica`）必须考虑加密**——这是一个**新增的暴露面**：源在企业，副本却落到了员工机器上。笔记本被拷走时，里面是公司知识。
 
-> ⚠️ **这里有个跨文档的密钥体系问题需要你定**：
+> **这里有个跨文档的密钥体系问题需要你定**：
 > 副本加密需要一个**本机数据密钥**，但 [`crypto.zh.md §6`](./crypto.zh.md) 定的租户 DEK 是**零落盘**的（每次启动从云端取、放内存、退出即消失）。
 > - 用 DEK 加密副本 → DEK 必须落盘 → **直接违反 [`crypto.zh.md`](./crypto.zh.md) 的零落盘设计**；
 > - 用独立本机密钥 → 走 [`crypto.zh.md §6 存储代码`](./crypto.zh.md) 里已实现的 `KeychainRefreshTokenStore` 那套机制（keychain / DPAPI）包一把 per-collection 本机数据密钥。
->
 > **建议后者**。需要你确认是否纳入本轮范围。
 
 ### 4.7 删除与软删除
@@ -541,16 +535,16 @@ export interface ISourceProvider {
 
 > 与 §4.2 是同一个原则：**push 只做加速，pull 才是权威**。不要因为实现了 webhook 就把轮询关掉——漏事件是静默的，用户不会发现，直到某天搜出了一份三年前已撤销的文档。
 
-### 5.4 ⚠️ 权限求交：方向对，但必须落库才能生效
+### 5.4 权限求交：方向对，但必须落库才能生效
 
 `connector-wiki` 的 `enable_intersection_permission`（源站权限 ∩ DASEP 权限）方向正确。求交规则：
 
 | 源站 | DASEP | 结果 |
 |---|---|---|
-| 有权 | 有权 | ✅ 可见 |
-| 无权 | 有权 | ❌ 不可见（源站没有就是没有，DASEP 无权凭空造权限） |
-| 有权 | 无权 | ❌ 不可见（**DASEP 不会因为源站给了权限就放行**） |
-| 无权 | 无权 | ❌ 不可见 |
+| 有权 | 有权 | 可见 |
+| 无权 | 有权 | 不可见（源站没有就是没有，DASEP 无权凭空造权限） |
+| 有权 | 无权 | 不可见（**DASEP 不会因为源站给了权限就放行**） |
+| 无权 | 无权 | 不可见 |
 
 **但求交必须能落地，否则等于没做。** 检索期 `rag-bridge` 要按主体过滤向量结果，前提是**ACL 与文档一起入库**（本文 §2.4 的 `doc_acl` 表）。
 
@@ -633,7 +627,7 @@ ACL 变化：周期性重刷（不只是首次）
 
 ## 6. 统一检索
 
-### 6.1 ⚠️ 权限过滤必须是 pre-filter，不能是后置
+### 6.1 权限过滤必须是 pre-filter，不能是后置
 
 图里"权限预过滤"方向对，但要写死实现约束：
 
@@ -658,23 +652,23 @@ query ────────┤                                              �
 
 **三级检索顺序**（[`plugin.zh.md §2.6 第 19 行`](./plugin.zh.md)）：本机缓存副本 →（开中继）内网中继副本 → 权威向量库；**弱一致，缓存缺失自动降级**。
 
-> ⚠️ 注意这条**顺序**指的是**企业库**的三个落点，与"企业 vs 私人"是**两个正交的轴**。完整矩阵见 §7。
+> 注意这条**顺序**指的是**企业库**的三个落点，与"企业 vs 私人"是**两个正交的轴**。完整矩阵见 §7。
 
-### 6.3 ⚠️ 融合算法：默认 RRF，不要加权归一化
+### 6.3 融合算法：默认 RRF，不要加权归一化
 
 图里写"RRF / 归一化"，二者**只能选一个**作为默认：
 
 | 方案 | 原理 | 评估 |
 |---|---|---|
-| **RRF**（Reciprocal Rank Fusion） | `score = Σ 1/(k + rank_i)`，**只用排名不用分数** | ✅ **推荐作默认**。两库分数天然不可比（不同模型、不同维度、不同库的实现细节），RRF 完全绕开归一化问题；无超参敏感；跨库鲁棒 |
-| min-max 归一化加权 | 先把各库分数映射到 [0,1] 再加权 | ❌ **不推荐**。min-max 依赖当次结果的极值 → 同一查询两次跑权重就变了；不同库的分数分布形状不同，归一化后仍不可比；难调参、难解释 |
-| 原始分数直接相加 | — | ❌ **错**。量纲不同，相加无意义 |
+| **RRF**（Reciprocal Rank Fusion） | `score = Σ 1/(k + rank_i)`，**只用排名不用分数** | **推荐作默认**。两库分数天然不可比（不同模型、不同维度、不同库的实现细节），RRF 完全绕开归一化问题；无超参敏感；跨库鲁棒 |
+| min-max 归一化加权 | 先把各库分数映射到 [0,1] 再加权 | **不推荐**。min-max 依赖当次结果的极值 → 同一查询两次跑权重就变了；不同库的分数分布形状不同，归一化后仍不可比；难调参、难解释 |
+| 原始分数直接相加 | — | **错**。量纲不同，相加无意义 |
 
 **推荐**：默认 RRF，`k = 60`（文献常用值，效果对 `k` 不敏感）。归一化加权作为**高级选项**开放给需要精细控制的用户，并注明只适用于两库 embedding 模型一致的情况。
 
 **RRF 的额外好处**：它天然容忍**一路为空**（企业库不可达时只用私人库的排名），不需要特殊分支。
 
-### 6.4 ⚠️ 去重：内容哈希优先，不是 docId
+### 6.4 去重：内容哈希优先，不是 docId
 
 图里写"按 docId 去重"，**不够**。常见情况：员工把公司发的 PDF 存到了自己的私人目录 → 同一份文件同时存在于企业库和私人库 → `docId` 不同 → 去不掉 → 同一段内容在结果里出现两次。
 
@@ -696,7 +690,7 @@ query ────────┤                                              �
 | **出网约束** | rerank 模型由 `model-router` 解析（`§2.6 第 16 行`）。若解析到**云端 rerank API**，则**私人库的切片文本会出网到模型厂商** |
 | **可关闭且要降级** | `enable_rerank: false` 时退化为融合分数排序，**并显式提示"未启用重排"**（不静默） |
 
-> ⚠️ **私人内容是否出网是一个必须让用户决定的产品问题**。参照 §3.3 的处理：`guardrail` 出网白名单 + 用户知情 + 可关闭。**绝不能默认把员工私人笔记发给第三方模型。**
+> **私人内容是否出网是一个必须让用户决定的产品问题**。参照 §3.3 的处理：`guardrail` 出网白名单 + 用户知情 + 可关闭。**绝不能默认把员工私人笔记发给第三方模型。**
 
 ### 6.6 溯源返回
 
@@ -722,19 +716,19 @@ query ────────┤                                              �
 
 **轴 1 · 企业库健康度**（[`plugin.zh.md §1.9.1`](./plugin.zh.md)，无连字符的 `L0`~`L3`）：
 
-| 级 | 状态 | 触发 | 企业路行为 |
-|---|---|---|---|
-| `L0` | 正常 | 权威库可达 | 权威库检索 + rerank + 副本加速 |
-| `L1` | 仅本地副本 | 远端不可达/超时 | 只查**企业副本**（若已配 `local_replica`），标 `stale: true` |
-| `L2` | 关键词 | 副本未命中 & BM25 可用 | 退化为 BM25，**明确告知"当前为关键词匹配，语义检索不可用"** |
-| `L3` | 无检索 | 索引完全不可用 | 直接回答 + **明确声明"知识库暂不可用，未引用企业文档"** |
+| 级 | 触发 | 企业路行为 |
+|---|---|---|
+| `L0` | 权威库可达 | 权威库检索 + rerank + 副本加速 |
+| `L1` | 远端不可达/超时 | 只查**企业副本**（若已配 `local_replica`），标 `stale: true` |
+| `L2` | 副本未命中 & BM25 可用 | 退化为 BM25，**明确告知"当前为关键词匹配，语义检索不可用"** |
+| `L3` | 索引完全不可用 | 直接回答 + **明确声明"知识库暂不可用，未引用企业文档"** |
 
 **轴 2 · 私人库健康度**（**独立**）：
 
-| 状态 | 私人路行为 |
-|---|---|
-| 正常 | 照常返回，**标 `sourceType: personal`，不标 `stale`** |
-| 索引损坏/不可用 | 该路返回空，**不影响企业路** |
+| 私人路行为 |
+|---|
+| 照常返回，**标 `sourceType: personal`，不标 `stale`** |
+| 该路返回空，**不影响企业路** |
 
 **关键性质**：
 
@@ -747,9 +741,9 @@ query ────────┤                                              �
 | 企业路 | 私人路 | 汇总标注 |
 |---|---|---|
 | `L0` | 正常 | 正常 |
-| `L1`/`L2` | 正常 | ⚠️「企业知识库语义检索不可用，当前为副本/关键词匹配」 |
-| `L3` | 正常 | ⚠️「企业知识库暂不可用，以下仅引用你的私人资料」 |
-| `L0` | 不可用 | ⚠️「私人知识库不可用」 |
+| `L1`/`L2` | 正常 | 「企业知识库语义检索不可用，当前为副本/关键词匹配」 |
+| `L3` | 正常 | 「企业知识库暂不可用，以下仅引用你的私人资料」 |
+| `L0` | 不可用 | 「私人知识库不可用」 |
 | `L3` | 不可用 | 「知识库完全不可用，未引用任何文档」 |
 
 > **绝不静默降级**（`§1.9.1` 原话）：任何降级都要在回答中显式标注，并向 `dasep-notify` 发告警（事件 `dasep/rag/degraded`，载荷 `{ level, reason }`）。
@@ -763,99 +757,99 @@ query ────────┤                                              �
 <html style="margin:0;padding:0;">
 <title>DASEP 双库并存知识检索架构 v2（示意）</title>
 <div style="width:100%;box-sizing:border-box;background:#f7f8fa;color:#222;padding:18px;font-family:-apple-system,'Segoe UI','Microsoft YaHei',sans-serif;font-size:14px;line-height:1.5;">
-  <div style="text-align:center;font-size:17px;font-weight:700;margin-bottom:2px;">DASEP 知识库：双库并存 · 统一入库管道 · 双轴降级检索</div>
-  <div style="text-align:center;color:#8a8f98;font-size:12px;margin-bottom:14px;">v2 · 对照 plugin.zh.md §1.4 / §1.6 / §1.9.1 / §2.5 · 实现态全部为空壳</div>
+ <div style="text-align:center;font-size:17px;font-weight:700;margin-bottom:2px;">DASEP 知识库：双库并存 · 统一入库管道 · 双轴降级检索</div>
+ <div style="text-align:center;color:#8a8f98;font-size:12px;margin-bottom:14px;">v2 · 对照 plugin.zh.md §1.4 / §1.6 / §1.9.1 / §2.5 · 实现态全部为空壳</div>
 
-  <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-bottom:14px;font-size:12px;color:#333;">
-    <span style="background:#eaf1fb;border:1px solid #b7cde8;padding:2px 8px;border-radius:4px;">企业侧（A 类云端权威 / C 类本机副本）</span>
-    <span style="background:#e8f7ee;border:1px solid #b2dcc0;padding:2px 8px;border-radius:4px;">私人侧（B 类本机私有权威）</span>
-    <span style="background:#f4f4f6;border:1px solid #cfd2d8;padding:2px 8px;border-radius:4px;">共享管道 / 统一收口</span>
-  </div>
+ <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-bottom:14px;font-size:12px;color:#333;">
+ <span style="background:#eaf1fb;border:1px solid #b7cde8;padding:2px 8px;border-radius:4px;">企业侧（A 类云端权威 / C 类本机副本）</span>
+ <span style="background:#e8f7ee;border:1px solid #b2dcc0;padding:2px 8px;border-radius:4px;">私人侧（B 类本机私有权威）</span>
+ <span style="background:#f4f4f6;border:1px solid #cfd2d8;padding:2px 8px;border-radius:4px;">共享管道 / 统一收口</span>
+ </div>
 
-  <!-- ① 数据源 -->
-  <div style="display:flex;gap:12px;flex-wrap:wrap;">
-    <div style="flex:1 1 300px;background:#eaf1fb;border:1px solid #b7cde8;border-radius:8px;padding:10px 12px;">
-      <div style="font-weight:700;color:#2456a6;">企业数据源（管理员授权）</div>
-      <div style="margin-top:4px;font-size:12.5px;color:#333;">
-        · 管理员上传 / 企业共享盘 / NAS / SMB<br>
-        · <strong>SourceProvider SPI</strong>（<u>待定义</u>）：飞书 · 语雀 · 钉钉 · Confluence · 内部系统（web 降级连接器）<br>
-        · <strong>webhook 只做加速，轮询 diff 才是权威</strong>；<strong>必须回传墓碑</strong>，源站删除才能收敛<br>
-        · 权限：源站主体 ∩ rbac → <strong>随文档落库</strong>，周期重刷（离职/撤权即收敛）
-      </div>
-      <div style="margin-top:6px;font-size:12px;color:#c0392b;">✕ 不用"员工私人目录扫描"当企业库数据源　✕ 源站搜索不参与融合排序（只做溯源引导 / 兜底）</div>
-    </div>
-    <div style="flex:1 1 300px;background:#e8f7ee;border:1px solid #b2dcc0;border-radius:8px;padding:10px 12px;">
-      <div style="font-weight:700;color:#1f7a43;">私人数据源（本机）</div>
-      <div style="margin-top:4px;font-size:12.5px;color:#333;">
-        · <strong>必须显式选目录，默认不扫全盘</strong>；首次扫描出预览待确认<br>
-        · 增量两级判定：<strong>mtime+size 廉价跳过 → 变化才流式算 contentHash</strong><br>
-        · <strong>fs.watch 只做加速，定时 diff 才是权威</strong>（防漏事件）<br>
-        · 预算：文件数/字节/时长/并发上限 + checkpoint 断点续扫
-      </div>
-      <div style="margin-top:6px;font-size:12px;color:#7a4b00;">只喂<strong>私人库</strong>，原文永不上云；源文件本就明文躺在本机，故副本<strong>默认不加密</strong>（避免虚假安全感）</div>
-    </div>
-  </div>
+ <!-- ① 数据源 -->
+ <div style="display:flex;gap:12px;flex-wrap:wrap;">
+ <div style="flex:1 1 300px;background:#eaf1fb;border:1px solid #b7cde8;border-radius:8px;padding:10px 12px;">
+ <div style="font-weight:700;color:#2456a6;">企业数据源（管理员授权）</div>
+ <div style="margin-top:4px;font-size:12.5px;color:#333;">
+ · 管理员上传 / 企业共享盘 / NAS / SMB<br>
+ · <strong>SourceProvider SPI</strong>（<u>待定义</u>）：飞书 · 语雀 · 钉钉 · Confluence · 内部系统（web 降级连接器）<br>
+ · <strong>webhook 只做加速，轮询 diff 才是权威</strong>；<strong>必须回传墓碑</strong>，源站删除才能收敛<br>
+ · 权限：源站主体 ∩ rbac → <strong>随文档落库</strong>，周期重刷（离职/撤权即收敛）
+ </div>
+ <div style="margin-top:6px;font-size:12px;color:#c0392b;">✕ 不用"员工私人目录扫描"当企业库数据源　✕ 源站搜索不参与融合排序（只做溯源引导 / 兜底）</div>
+ </div>
+ <div style="flex:1 1 300px;background:#e8f7ee;border:1px solid #b2dcc0;border-radius:8px;padding:10px 12px;">
+ <div style="font-weight:700;color:#1f7a43;">私人数据源（本机）</div>
+ <div style="margin-top:4px;font-size:12.5px;color:#333;">
+ · <strong>必须显式选目录，默认不扫全盘</strong>；首次扫描出预览待确认<br>
+ · 增量两级判定：<strong>mtime+size 廉价跳过 → 变化才流式算 contentHash</strong><br>
+ · <strong>fs.watch 只做加速，定时 diff 才是权威</strong>（防漏事件）<br>
+ · 预算：文件数/字节/时长/并发上限 + checkpoint 断点续扫
+ </div>
+ <div style="margin-top:6px;font-size:12px;color:#7a4b00;">只喂<strong>私人库</strong>，原文永不上云；源文件本就明文躺在本机，故副本<strong>默认不加密</strong>（避免虚假安全感）</div>
+ </div>
+ </div>
 
-  <div style="text-align:center;margin:6px 0;color:#2456a6;">↓ 汇入统一入库管道（同一套，仅 sink 分流）↓</div>
+ <div style="text-align:center;margin:6px 0;color:#2456a6;">↓ 汇入统一入库管道（同一套，仅 sink 分流）↓</div>
 
-  <!-- ② 管道 -->
-  <div style="background:#f4f4f6;border:1px solid #cfd2d8;border-radius:8px;padding:10px 12px;">
-    <div style="font-weight:700;color:#444;">统一入库管道</div>
-    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px;">
-      <span style="background:#fff;border:1px solid #d0d3d8;border-radius:6px;padding:4px 10px;">doc-pipeline<br><span style="font-size:12px;color:#666;">解析 / OCR / 切片 / Embedding / 同源 BM25</span></span>
-      <span style="color:#666;">→</span>
-      <span style="background:#fff;border:1px solid #d0d3d8;border-radius:6px;padding:4px 10px;">knowledge-ingest<br><span style="font-size:12px;color:#666;">编排 / 预算 / 断点 / 配额 / 写前断言</span></span>
-      <span style="color:#666;">→</span>
-      <span style="background:#fff;border:1px solid #d0d3d8;border-radius:6px;padding:4px 10px;">store-vector（分流）<br><span style="font-size:12px;color:#666;">私人→本机 · 企业→按三态</span></span>
-    </div>
-    <div style="margin-top:6px;font-size:12px;color:#7a4b00;">⚠️ Embedding <u>不一定</u>在本机：model-router 可能解析到三方云 API，此时切片文本出网（需白名单 + 用户知情 + 可关闭）。原文永不上云（L-3）。幂等键 = hash(collection+docId+contentHash+chunkIndex)。</div>
-  </div>
+ <!-- ② 管道 -->
+ <div style="background:#f4f4f6;border:1px solid #cfd2d8;border-radius:8px;padding:10px 12px;">
+ <div style="font-weight:700;color:#444;">统一入库管道</div>
+ <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px;">
+ <span style="background:#fff;border:1px solid #d0d3d8;border-radius:6px;padding:4px 10px;">doc-pipeline<br><span style="font-size:12px;color:#666;">解析 / OCR / 切片 / Embedding / 同源 BM25</span></span>
+ <span style="color:#666;">→</span>
+ <span style="background:#fff;border:1px solid #d0d3d8;border-radius:6px;padding:4px 10px;">knowledge-ingest<br><span style="font-size:12px;color:#666;">编排 / 预算 / 断点 / 配额 / 写前断言</span></span>
+ <span style="color:#666;">→</span>
+ <span style="background:#fff;border:1px solid #d0d3d8;border-radius:6px;padding:4px 10px;">store-vector（分流）<br><span style="font-size:12px;color:#666;">私人→本机 · 企业→按三态</span></span>
+ </div>
+ <div style="margin-top:6px;font-size:12px;color:#7a4b00;"> Embedding <u>不一定</u>在本机：model-router 可能解析到三方云 API，此时切片文本出网（需白名单 + 用户知情 + 可关闭）。原文永不上云（L-3）。幂等键 = hash(collection+docId+contentHash+chunkIndex)。</div>
+ </div>
 
-  <div style="text-align:center;margin:6px 0;color:#2456a6;">↓ 分流 ↓</div>
+ <div style="text-align:center;margin:6px 0;color:#2456a6;">↓ 分流 ↓</div>
 
-  <!-- ③ 双库 -->
-  <div style="display:flex;gap:12px;flex-wrap:wrap;">
-    <div style="flex:1 1 300px;background:#eaf1fb;border:1px solid #b7cde8;border-radius:8px;padding:10px 12px;">
-      <div style="font-weight:700;color:#2456a6;">企业知识库（云端权威）</div>
-      <div style="margin-top:4px;font-size:12.5px;color:#333;">
-        · 商户级共享，<strong>四级 ACL：租户/部门/知识库/文档</strong><br>
-        · 三态：A 零存储 BYO（切片向量都不在我方，架构上不可达）· B 平台托管（<u>切片+向量在云端，不含原文</u>）· C 纯本地<br>
-        · 本机<strong>副本</strong>：C 类、非权威、LRU 可淘汰、丢了能重建
-      </div>
-    </div>
-    <div style="flex:1 1 300px;background:#e8f7ee;border:1px solid #b2dcc0;border-radius:8px;padding:10px 12px;">
-      <div style="font-weight:700;color:#1f7a43;">私人知识库（本地向量库）</div>
-      <div style="margin-top:4px;font-size:12.5px;color:#333;">
-        · 单机唯一用户 · 纯离线 · 不发任何网络请求<br>
-        · B 类本机私有<strong>权威</strong> · 系统<strong>不自动清空</strong><br>
-        · 用户可随时查看 / 导出 / 清空（DB-5）
-      </div>
-    </div>
-  </div>
-  <div style="background:#fdecea;border:1px solid #f0b8ae;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;color:#8a2c1c;">
-    🚨 <strong>副本 ≠ 私人库。</strong>降级 L1「仅本地副本」<u>绝不可用私人库顶替</u>——否则把私人内容当企业知识返回（stale 语义错 + 数据边界事故）。代码与 UI 上禁止用同一个 "local" 指代两者。
-  </div>
+ <!-- ③ 双库 -->
+ <div style="display:flex;gap:12px;flex-wrap:wrap;">
+ <div style="flex:1 1 300px;background:#eaf1fb;border:1px solid #b7cde8;border-radius:8px;padding:10px 12px;">
+ <div style="font-weight:700;color:#2456a6;">企业知识库（云端权威）</div>
+ <div style="margin-top:4px;font-size:12.5px;color:#333;">
+ · 商户级共享，<strong>四级 ACL：租户/部门/知识库/文档</strong><br>
+ · 三态：A 零存储 BYO（切片向量都不在我方，架构上不可达）· B 平台托管（<u>切片+向量在云端，不含原文</u>）· C 纯本地<br>
+ · 本机<strong>副本</strong>：C 类、非权威、LRU 可淘汰、丢了能重建
+ </div>
+ </div>
+ <div style="flex:1 1 300px;background:#e8f7ee;border:1px solid #b2dcc0;border-radius:8px;padding:10px 12px;">
+ <div style="font-weight:700;color:#1f7a43;">私人知识库（本地向量库）</div>
+ <div style="margin-top:4px;font-size:12.5px;color:#333;">
+ · 单机唯一用户 · 纯离线 · 不发任何网络请求<br>
+ · B 类本机私有<strong>权威</strong> · 系统<strong>不自动清空</strong><br>
+ · 用户可随时查看 / 导出 / 清空（DB-5）
+ </div>
+ </div>
+ </div>
+ <div style="background:#fdecea;border:1px solid #f0b8ae;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12.5px;color:#8a2c1c;">
+ 🚨 <strong>副本 ≠ 私人库。</strong>降级 L1「仅本地副本」<u>绝不可用私人库顶替</u>——否则把私人内容当企业知识返回（stale 语义错 + 数据边界事故）。代码与 UI 上禁止用同一个 "local" 指代两者。
+ </div>
 
-  <div style="text-align:center;margin:6px 0;color:#2456a6;">↓ 双路并行检索 → 预过滤 → 融合 → 重排 ↓</div>
+ <div style="text-align:center;margin:6px 0;color:#2456a6;">↓ 双路并行检索 → 预过滤 → 融合 → 重排 ↓</div>
 
-  <!-- ④ 检索 -->
-  <div style="background:#f0edfa;border:1px solid #c9bce8;border-radius:8px;padding:10px 12px;">
-    <div style="font-weight:700;color:#4a2f91;">统一检索：rag-bridge（唯一的门）</div>
-    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px;">
-      <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">双路并行<br><span style="font-size:12px;color:#666;">企业路 [副本→中继→权威] ‖ 私人路 [本机]<br>各自独立超时，云端不阻塞本地</span></span>
-      <span style="color:#666;">→</span>
-      <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">ACL <strong>预过滤</strong><br><span style="font-size:12px;color:#666;">作为 filter 下发，<u>不可后置</u>（后置会因无权文档挤占 top-k 而崩）</span></span>
-      <span style="color:#666;">→</span>
-      <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">融合 + 去重<br><span style="font-size:12px;color:#666;"><strong>默认 RRF</strong>（k=60，只用排名，绕开分数不可比）<br>去重键：contentHash 优先 → (vendor,sourceDocId) → docId</span></span>
-      <span style="color:#666;">→</span>
-      <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">Rerank<br><span style="font-size:12px;color:#666;">输入已过滤 · 走 model-router · <u>云端 rerank 会使私人文本出网</u> · 可关闭并提示</span></span>
-      <span style="color:#666;">→</span>
-      <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">溯源返回<br><span style="font-size:12px;color:#666;">必带 sourceType（企业/私人）+ stale + 降级级</span></span>
-    </div>
-    <div style="margin-top:6px;font-size:12px;color:#6b5b8a;">
-      <strong>降级链是两条正交轴：</strong>企业路 L0 正常 → L1 仅<strong>企业副本</strong>(stale) → L2 BM25 → L3 显式声明不可用；私人路独立，<strong>永远纯本地、不受网络影响</strong>（对应 A-3 断网全功能）。绝不静默降级，一律发 <code>dasep/rag/degraded</code>。
-    </div>
-  </div>
+ <!-- ④ 检索 -->
+ <div style="background:#f0edfa;border:1px solid #c9bce8;border-radius:8px;padding:10px 12px;">
+ <div style="font-weight:700;color:#4a2f91;">统一检索：rag-bridge（唯一的门）</div>
+ <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px;">
+ <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">双路并行<br><span style="font-size:12px;color:#666;">企业路 [副本→中继→权威] ‖ 私人路 [本机]<br>各自独立超时，云端不阻塞本地</span></span>
+ <span style="color:#666;">→</span>
+ <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">ACL <strong>预过滤</strong><br><span style="font-size:12px;color:#666;">作为 filter 下发，<u>不可后置</u>（后置会因无权文档挤占 top-k 而崩）</span></span>
+ <span style="color:#666;">→</span>
+ <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">融合 + 去重<br><span style="font-size:12px;color:#666;"><strong>默认 RRF</strong>（k=60，只用排名，绕开分数不可比）<br>去重键：contentHash 优先 → (vendor,sourceDocId) → docId</span></span>
+ <span style="color:#666;">→</span>
+ <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">Rerank<br><span style="font-size:12px;color:#666;">输入已过滤 · 走 model-router · <u>云端 rerank 会使私人文本出网</u> · 可关闭并提示</span></span>
+ <span style="color:#666;">→</span>
+ <span style="background:#fff;border:1px solid #cfc4e6;border-radius:6px;padding:4px 10px;">溯源返回<br><span style="font-size:12px;color:#666;">必带 sourceType（企业/私人）+ stale + 降级级</span></span>
+ </div>
+ <div style="margin-top:6px;font-size:12px;color:#6b5b8a;">
+ <strong>降级链是两条正交轴：</strong>企业路 L0 正常 → L1 仅<strong>企业副本</strong>(stale) → L2 BM25 → L3 显式声明不可用；私人路独立，<strong>永远纯本地、不受网络影响</strong>（对应 A-3 断网全功能）。绝不静默降级，一律发 <code>dasep/rag/degraded</code>。
+ </div>
+ </div>
 </div>
 </html>
 
@@ -890,36 +884,36 @@ query ────────┤                                              �
 
 | # | 不变量 | 本设计是否满足 | 备注 |
 |---|---|---|---|
-| `A-1` | 数据面零出网 | ✅ 依赖 `guardrail` 白名单 + `§2.2` 三态 | BYO 端点须显式登记 |
-| `A-2` | SaaS 模式本地库可整体清空重建 | ✅ 企业副本 C 类可重建（`DB-3`） | 私人库 B 类**不可**整体清空（是用户资产） |
-| `A-3` | 本地模式断网全功能 | ✅ 私人路纯离线独立（§7） | 企业路走 L2/L3 |
-| `A-4` | 每个决策只有一个 owner | ✅ 写去哪=ingest / 读什么=rag / 怎么存=store-vector / 切片算法=doc-pipeline | §2.5 裁决表第 4/5/6 条 |
-| `A-5` | 依赖图无环 | ✅ `doc-pipeline → store-vector`、`ingest → {pipeline, store}`、`rag → {store, rbac, router}` | |
-| `A-6` | 插件可独立启停 | ✅ 全部服务声明可选（R4） | rerank/连接器/副本均可关 |
-| `A-7` | 内容零载荷 | ✅ 遥测仅发 `{ level, reason }` | |
-| `A-8` | 零存储可验证 | ✅ 模式 A 出网白名单 + 一键自检（`§1.9.3`） | 仅模式 A 成立 |
-| `A-9` | 未审核数据不进模型上下文 | ✅ 检索结果经权限过滤后才组装（§6.1） | |
-| `A-11` | 所有表已声明类别与权威源 | ✅ §2.4 | |
+| `A-1` | 数据面零出网 | 依赖 `guardrail` 白名单 + `§2.2` 三态 | BYO 端点须显式登记 |
+| `A-2` | SaaS 模式本地库可整体清空重建 | 企业副本 C 类可重建（`DB-3`） | 私人库 B 类**不可**整体清空（是用户资产） |
+| `A-3` | 本地模式断网全功能 | 私人路纯离线独立（§7） | 企业路走 L2/L3 |
+| `A-4` | 每个决策只有一个 owner | 写去哪=ingest / 读什么=rag / 怎么存=store-vector / 切片算法=doc-pipeline | §2.5 裁决表第 4/5/6 条 |
+| `A-5` | 依赖图无环 | `doc-pipeline → store-vector`、`ingest → {pipeline, store}`、`rag → {store, rbac, router}` | |
+| `A-6` | 插件可独立启停 | 全部服务声明可选（R4） | rerank/连接器/副本均可关 |
+| `A-7` | 内容零载荷 | 遥测仅发 `{ level, reason }` | |
+| `A-8` | 零存储可验证 | 模式 A 出网白名单 + 一键自检（`§1.9.3`） | 仅模式 A 成立 |
+| `A-9` | 未审核数据不进模型上下文 | 检索结果经权限过滤后才组装（§6.1） | |
+| `A-11` | 所有表已声明类别与权威源 | §2.4 | |
 
 ---
 
 ## 11. 待定 / 风险
 
-| # | 事项 | 状态 |
-|---|---|---|
-| 1 | **`SourceProvider` SPI 契约**未定义（代码中不存在） | **最高优先**，是 §4/§5 的前置 |
-| 2 | BYO 是否收敛到单协议（§2.3）——`§3.5`「不做多驱动选择」与 §1.6 四后端的张力 | 需你定 |
-| 3 | 企业副本是否加密、用哪把本机密钥（§4.6）——与 [`crypto.zh.md`](./crypto.zh.md) 零落盘设计交互 | 需你定 |
-| 4 | 私人库内容是否允许发往云端 embedding/rerank（§3.3、§6.5） | 需你定，默认已设 false |
-| 5 | 两库 embedding 模型是否强制统一 | 建议**不强制**（用户有选择权），靠 RRF 容忍差异 |
-| 6 | 平台 API 配额需实测（飞书/Confluence 限流严格程度） | 待实测 |
-| 7 | 切片策略具体算法（语义边界如何判定） | `doc-pipeline` 已有配置（800/120 token），算法未实现 |
-| 8 | ACL 主体归一化映射表（各平台 open_id → 统一 principal） | 需与 `rbac` 协同设计 |
-| 9 | SaaS 端无源码（`dasep-saas/api` 只有 Dockerfile） | 云端 API 契约无法在本仓库落地 |
-| 10 | 全链路均为空壳 | 上述所有设计**尚无一行实现**，需排期 |
-| 11 | **Windows on ARM 无向量库预编译包**（§3.5.1）——LanceDB 与 sqlite-vec 均缺 | **需你定**：列为不支持 / 源码编译（与"一键安装"冲突）/ 引入第三个实现 |
-| 12 | **降级路径的中文 BM25 处置**（§3.5.1）——自接分词器补 parity，还是接受"仅语义召回"并显式告知 | **需你定**，倾向接受降级 |
-| 13 | **内存型 `CredentialProvider` 的挂载方式**（[`dsh-capability.zh.md §2.8.1`](./dsh-capability.zh.md)）——`credentials` 服务名已被 `credentials-local` 占用 | **需你定**，倾向"包一层，不改 vendored DSH" |
+| # | 事项 |
+|---|---|
+| 1 | **`SourceProvider` SPI 契约**未定义（代码中不存在） |
+| 2 | BYO 是否收敛到单协议（§2.3）——`§3.5`「不做多驱动选择」与 §1.6 四后端的张力 |
+| 3 | 企业副本是否加密、用哪把本机密钥（§4.6）——与 [`crypto.zh.md`](./crypto.zh.md) 零落盘设计交互 |
+| 4 | 私人库内容是否允许发往云端 embedding/rerank（§3.3、§6.5） |
+| 5 | 两库 embedding 模型是否强制统一 |
+| 6 | 平台 API 配额需实测（飞书/Confluence 限流严格程度） |
+| 7 | 切片策略具体算法（语义边界如何判定） |
+| 8 | ACL 主体归一化映射表（各平台 open_id → 统一 principal） |
+| 9 | SaaS 端无源码（`dasep-saas/api` 只有 Dockerfile） |
+| 10 | 全链路均为空壳 |
+| 11 | **Windows on ARM 无向量库预编译包**（§3.5.1）——LanceDB 与 sqlite-vec 均缺 |
+| 12 | **降级路径的中文 BM25 处置**（§3.5.1）——自接分词器补 parity，还是接受"仅语义召回"并显式告知 |
+| 13 | **内存型 `CredentialProvider` 的挂载方式**（[`dsh-capability.zh.md §2.8.1`](./dsh-capability.zh.md)）——`credentials` 服务名已被 `credentials-local` 占用 |
 
 
 ---

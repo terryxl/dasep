@@ -196,6 +196,8 @@ export const EMPLOYEE_METHODS = {
   taskTokenUsage: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskTokenUsage`,
   /** 任务执行历史（2026-11-26）：每一次执行（第几次/谁跑的/哪条会话/起止/结果/失败原因） */
   taskAttempts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAttempts`,
+  /** 任务执行次数（2026-12-05）：批量统计，任务板列表「执行 N 次」 */
+  taskAttemptCounts: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskAttemptCounts`,
   // ---------- 交付验收（2026-11-01）：待验收列表 + 通过/打回 ----------
   /** 待验收任务（看板「待验收」区 / 侧栏角标）。 */
   taskPendingReview: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskPendingReview`,
@@ -2205,6 +2207,19 @@ export function employeeChannelMethods(
         })
       }
       return out
+    },
+    /**
+     * 批量执行次数（2026-12-05）：任务板列表每行「执行 N 次」。
+     * 单次 IN 查询拿全页，不为每行发一条 taskAttempts RPC。
+     */
+    'employee/taskAttemptCounts': async (args): Promise<Record<string, number>> => {
+      let taskIds: string[] = []
+      if (Array.isArray(args.taskIds)) {
+        taskIds = args.taskIds.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
+      } else if (args.taskIds !== undefined && args.taskIds !== null) {
+        throw new Error('taskIds 必须为字符串数组')
+      }
+      return taskBoardStore.countAttempts(taskIds)
     },
     // ---------- 审计报告（2026-10-30）：任务 token 用量 ----------
     /**
