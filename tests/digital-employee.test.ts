@@ -341,6 +341,41 @@ test('TC-172 句首裸称呼优先于引用（2026-11-08 用户口径：@ > 句�
   if (v2.kind === 'quote') assert.equal(v2.targets[0].employeeId, 'e_xiaoli')
 })
 
+test('TC-173 引用的历史任务已分配 → 执行者接；未分配 → 管家兜底（2026-12-07 用户拍板）', () => {
+  // 已分配：唯一执行者命中花名册 → task-assignee 分支，派给任务执行者。
+  const assigned = resolveL0({
+    text: '重试这个任务', mentions: [], quotes: [{ sourceLabel: '历史任务 · 交付 H5' }],
+    roster: rosterAll, strict: false,
+    taskAssigneeTargets: [{ employeeId: 'e_xiaodong', name: '小东' }],
+  })
+  assert.equal(assigned.kind, 'task-assignee')
+  if (assigned.kind === 'task-assignee') assert.equal(assigned.targets[0].employeeId, 'e_xiaodong')
+
+  // 未分配 / 执行者查不到 → 不注入 → 落 router（调用方投管家）。
+  const unassigned = resolveL0({
+    text: '重试这个任务', mentions: [], quotes: [{ sourceLabel: '历史任务 · 交付 H5' }],
+    roster: rosterAll, strict: false, taskAssigneeTargets: [],
+  })
+  assert.equal(unassigned.kind, 'router')
+
+  // 显式 @ 仍最高：引用任务 + @小丽 → 派小丽，不被执行者抢走。
+  const withAt = resolveL0({
+    text: '重试这个任务', mentions: [{ employeeId: 'e_xiaoli', name: '小丽', explicit: true }],
+    quotes: [{ sourceLabel: '历史任务 · 交付 H5' }], roster: rosterAll, strict: false,
+    taskAssigneeTargets: [{ employeeId: 'e_xiaodong', name: '小东' }],
+  })
+  assert.equal(withAt.kind, 'mention')
+  if (withAt.kind === 'mention') assert.equal(withAt.targets[0].employeeId, 'e_xiaoli')
+
+  // 引用真人发言优先于任务执行者。
+  const withQuote = resolveL0({
+    text: '这个继续', mentions: [], quotes: [{ sourceLabel: '小丽' }],
+    roster: rosterAll, strict: false,
+    taskAssigneeTargets: [{ employeeId: 'e_xiaodong', name: '小东' }],
+  })
+  assert.equal(withQuote.kind, 'quote')
+})
+
 test('TC-171 状态类短句不派活；严格模式也一律由助理直答（2026-11-09）', () => {
   // 明确命中的状态句（忙不忙）→ true；祈使句（帮我整理进度表）→ false
   assert.equal(isStatusQuery('你们现在忙不忙'), true)

@@ -45,7 +45,7 @@ import { setTaskTurnEndHook } from './employee-task-attempt-hook.ts'
 import { setTaskDeclineHook } from './employee-task-decline-hook.ts'
 import { createTaskDeclineReclaimer } from './task-decline-reclaim.ts'
 // 2026-12-02：Lead「只回纯文本、没派活」时的确定性补挂选择框（讨论分支 + 超时兜底共用）。
-import { createLeadIntentAssigneeChooser, shouldOfferAssigneeChoice, findSettledTaskId, findToolAssignedTaskId, isLeadAssignedOwner } from './lead-intent-assignee-chooser.ts'
+import { createLeadIntentAssigneeChooser, shouldOfferAssigneeChoice, hasAssignedTaskRefInText, findSettledTaskId, findToolAssignedTaskId, isLeadAssignedOwner } from './lead-intent-assignee-chooser.ts'
 import { isReadonlySandbox, taskNeedsWritableOutput } from './domain/employee-sandbox.ts'
 // P0-5：记忆面计费归集（复用既有 auditStore 通道落 memory/* 事件）。
 import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
@@ -1978,7 +1978,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           // fire-and-forget 挂一张成员选择框（现有成员 / 创建新员工 / 跳过），选完由系统
           // 现场建任务并派活（一步闭环，见 lead-intent-assignee-chooser.ts）。
           // **绝不 await**：本分支在 2s 轮询的意图消费者里，await 60s 弹层会把后续意图全堵住。
-          if (shouldOfferAssigneeChoice(intent.originalText, intent.replyText)) {
+          // 2026-12-07 短路：引用材料块里已有已分配任务的执行者 → 这条活已经挂着人，
+          // 再弹「选负责人」是误判（管家汇报阻塞点时「前端开发 / 无法 / 补充」会命中缺人关键词）。
+          if (!hasAssignedTaskRefInText(intent.originalText) && shouldOfferAssigneeChoice(intent.originalText, intent.replyText)) {
             void offerAssigneeChoice({
               teamId: intent.teamId,
               leadEmployeeId: intent.leadEmployeeId,
@@ -2193,7 +2195,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             // 与讨论分支的关键词判据互补（那条可能漏判，这条无条件）。只对 task 类补挂：
             // collect/approval 是汇总/授权，不该被引导成再派一份活。
             // fire-and-forget：本循环在 60s 巡检里，await 60s 弹层会拖慢整轮巡检。
-            if (intent.intentKind === 'task') {
+            // 2026-12-07 短路同讨论分支：引用已分配任务时不该让真人重新选负责人。
+            if (intent.intentKind === 'task' && !hasAssignedTaskRefInText(intent.originalText)) {
               void offerAssigneeChoice({
                 teamId: intent.teamId,
                 leadEmployeeId: intent.leadEmployeeId,

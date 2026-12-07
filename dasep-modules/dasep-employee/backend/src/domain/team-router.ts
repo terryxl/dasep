@@ -50,6 +50,12 @@ export type L0Verdict =
       }
     /** 引用回复命中花名册（引用谁就回谁；仅在无任何点名时生效）。 */
     | { kind: 'quote'; targets: Array<{ employeeId: string; name: string }> }
+    /**
+     * 引用了**已分配的历史任务**（2026-12-07 用户拍板）：优先由该任务执行者回复；
+     * 任务未分配（ownerId=null）时不产生此分支，自然落管家兜底。
+     * 排位：显式 @ > 裸称呼 > 引用人 > 本分支 > 状态类 > 管家。
+     */
+    | { kind: 'task-assignee'; targets: Array<{ employeeId: string; name: string }> }
     /** 状态类消息（进度/还在/忙/怎么样了…）。 */
     | { kind: 'status' }
     /** L0 判不出来 → 交「助理即时回执 + 投喂管家」，Router 仅在管家不可用时兜底。 */
@@ -310,6 +316,12 @@ export function resolveL0(input: {
     quotes: readonly QuoteSourceRef[]
     roster: readonly RouteRosterEntry[]
     strict: boolean
+    /**
+     * 引用的历史任务已分配的执行者（2026-12-07 用户拍板，由调用方按 taskId 回查任务板得到）。
+     * 未分配 / 查不到 / 执行者不在花名册 → 空数组 → 落管家兜底。
+     * 仅在无任何点名、且引用人未命中时生效（不抢 @ / 句首称呼的优先级）。
+     */
+    taskAssigneeTargets?: ReadonlyArray<{ employeeId: string; name: string }>
 }): L0Verdict {
     const { text, mentions, quotes, roster } = input
     const explicitHits = mentions.filter((m) => m.explicit === true).map((m) => ({ employeeId: m.employeeId, name: m.name }))
@@ -329,6 +341,11 @@ export function resolveL0(input: {
     // ③ 引用回复（无任何点名时才生效）：引用谁就回谁 —— 对那条回答的追问。
     const quoted = resolveQuoteTargets(quotes, roster)
     if (quoted.length > 0) return { kind: 'quote', targets: quoted }
+    // ③b 引用的历史任务**已分配** → 优先由该任务执行者回复（2026-12-07 用户拍板）。
+    //  任务未分配 / 执行者查不到 → 调用方传空数组 → 落到下面状态类 / 管家主路径。
+    //  排位在引用人之后：同时引用了某人的发言和一条任务时，引用人的直接追问优先。
+    const taskAssignee = input.taskAssigneeTargets ?? []
+    if (taskAssignee.length > 0) return { kind: 'task-assignee', targets: [...taskAssignee] }
     // ④ 状态类：**一律由助理直答**（职责划分：助理负责「当前任务状态」）。
     //    2026-11-09 之前这里是 `!strict && ...`，严格模式下会把「@小丽 进度怎么样了」
     //    变成派活给小丽；现在严格模式只决定寒暄要不要交管家，不碰状态类。

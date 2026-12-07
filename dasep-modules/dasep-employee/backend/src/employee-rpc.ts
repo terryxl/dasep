@@ -1483,8 +1483,9 @@ export function employeeChannelMethods(
       // 不再在后端按主任务截断：子任务要挂到对应主任务名下，丢了就成了孤立行。
       const out = []
       for (const task of tasks) {
-        // 已取消 / 死信是无主终态：引用它们无法落到执行者，只会误触发管家兜底，不进 # 候选。
-        if (task.status === 'cancelled' || task.status === 'dead_letter') continue
+        // 2026-12-07：# 历史任务弹层按「全状态 + 最新优先」展示——已叫停 / 已转死信也进候选，
+        // 方便在群里回溯引用；引用 token 只携带任务上下文，选终态任务不会重新派活。状态标签由
+        // 前端 taskRefPhase 统一渲染（待认领 / 进行中 / 已完成 / 已叫停 / 已转死信…）。
         const owner = task.ownerId === null ? undefined : await employeeStore.get(task.ownerId)
         let assignerId: string | null = null
         let assignerKind: 'human' | 'employee' | 'unknown' = 'unknown'
@@ -2506,11 +2507,26 @@ export function employeeChannelMethods(
       // # 历史任务引用：卡片只带标题/id 不够用。按 id 回查任务板的真实交付小结，
       // 拼成显式材料块随投喂一起给管家，避免它拿工作区里同名/相近文件猜来源。
       const refDetails: string[] = []
+      /**
+       * 2026-12-07 用户拍板：引用的历史任务**已分配** → 优先由该任务执行者回复；
+       * 任务未分配 / 执行者已删 → 不注入，L0 自然落管家接手。
+       * 与材料块同一次回查收集，不额外查库；只取本团队任务。
+       * 执行者不在本团队也能命中（routeToEmployee 开头会 ensureTeamMember 自动拉入）；
+       * 已删除 / 停用则 employeeStore.get 失败 / routeToEmployee 回执拦截，不会误派。
+       */
+      const taskAssigneeTargets: Array<{ employeeId: string; name: string }> = []
       for (const taskId of refTaskIds) {
         const task = await taskBoardStore.get(taskId).catch(() => undefined)
         if (task === undefined || task.teamId !== teamId) continue
-        const ownerName = task.ownerId === null ? '未指派' : (await employeeStore.get(task.ownerId).catch(() => undefined))?.name ?? '未知员工'
-        const summary = task.resultSummary?.trim() !== '' ? task.resultSummary!.trim() : '（无交付小结）'
+        const ownerEmployee = task.ownerId === null ? undefined : await employeeStore.get(task.ownerId).catch(() => undefined)
+        const ownerName = task.ownerId === null ? '未指派' : ownerEmployee?.name ?? '未知员工'
+        if (ownerEmployee !== undefined && !taskAssigneeTargets.some((t) => t.employeeId === ownerEmployee.id)) {
+          taskAssigneeTargets.push({ employeeId: ownerEmployee.id, name: ownerEmployee.name })
+        }
+        // resultSummary 可为 null（死信 / 被叫停 / 未交付的任务都没有小结）：先兜底成空串再 trim，
+        // 不能用 `?.trim() !== '' ? x!.trim()` —— null 时可选链返回 undefined 会进真分支，再对 null 调 trim 抛空指针。
+        const summaryRaw = task.resultSummary ?? ''
+        const summary = summaryRaw.trim() !== '' ? summaryRaw.trim() : '（无交付小结）'
         refDetails.push(
             `- 任务「${task.title}」（id ${task.id}，状态 ${task.status}，负责人 ${ownerName}）\n` +
             `  交付小结：${summary.length > 1500 ? `${summary.slice(0, 1500)}…` : summary}`,
@@ -3144,16 +3160,17 @@ export function employeeChannelMethods(
           //    · 句首裸称呼次之（2026-11-08 升级）：引用 A 的消息但句首喊 B → 派 B（昵称/名字只认句首，句中提及忽略）；
           //    · 引用再次之：无任何点名时，引用谁就回谁（对那条回答的追问）；
           //    · 句中提及不算点名（不再误触多目标拦截）；多目标（多个显式 @）= 拦截提示，不拆分（漏洞4）。
-          const l0 = resolveL0({ text: mentionBody, mentions, quotes: quoted.quotes, roster, strict: strictMode })
-          if (l0.kind === 'mention' && l0.targets.length > 1) {
-            // 多 @ 拦截：一次只能指派一个人（猜错的代价是两个人各做一半）。
+          const l0 = resolveL0({ text: mentionBody, mentions, quotes: quoted.quotes, roster, strict: strictMode, taskAssigneeTargets })
+          if ((l0.kind === 'mention' || l0.kind === 'task-assignee') && l0.targets.length > 1) {
+            // 多目标拦截：一次只能指派一个人（猜错的代价是两个人各做一半）。
+            // 2026-12-07：引用了多条**不同执行者**的任务也按多目标拦，不擅自挑一个。
             await say(formatMultiTargetHint(l0.targets.map((t) => t.name)))
             auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/multi-target-blocked', target: senderName, detailJson: JSON.stringify({ targets: l0.targets.map((t) => t.employeeId) }) })
             log().warn('群聊多 @ 拦截（不派发）', {
               where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.multiTarget',
               fields: { teamId, count: l0.targets.length, targets: l0.targets.map((t) => t.name) },
             })
-          } else if (l0.kind === 'mention' || l0.kind === 'quote') {
+          } else if (l0.kind === 'mention' || l0.kind === 'quote' || l0.kind === 'task-assignee') {
             const target = l0.targets[0]
             // 状态查询（isStatusQuery）由助理直接答、不经过 routeToEmployee，
             // 但「@ 群外的人会自动入群」是弹层已承诺的行为，这里先补上。
@@ -3168,7 +3185,7 @@ export function employeeChannelMethods(
             // 状态类优先于派活：@小丽 进度怎么样了 → 助理答状态，不建任务。
             // 状态类一律由助理直答（2026-11-09）：严格模式也不把「@小丽 进度怎么样了」变成派活。
             if (isStatusQuery(mentionBody)) await answerStatus(target, mentionBody)
-            else await routeToEmployee(target, { viaQuote: l0.kind === 'quote' })
+            else await routeToEmployee(target, { viaQuote: l0.kind === 'quote' || l0.kind === 'task-assignee' })
           } else if (l0.kind === 'status') {
             // 无目标的「做到哪了」：有在跑的 → 逐个报；没有 → 明确说没有。
             await answerStatus(undefined, mentionBody)

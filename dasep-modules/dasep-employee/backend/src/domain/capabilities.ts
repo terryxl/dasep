@@ -86,21 +86,33 @@ export function normalizeCapabilityAllowlist(
 }
 
 /**
- * 新建员工时的默认能力白名单（2026-11-03 用户口径，2026-11-11 补交互项）。
+ * 新建员工时的默认能力白名单（2026-11-03 用户口径，2026-11-11 补交互项，
+ * 2026-12-07 补 shell 工具）。
  *
- * 基础项 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_fetch）。
+ * 基础项 = 文件读写（read/read_image/grep/glob/write/edit/str_replace_editor）+ 联网（web_fetch）
+ *   + shell（pwsh/bash，2026-12-07 用户口径：产出型岗位默认要能跑 npm install / npm run build；
+ *     无 shell 的员工接到构建任务只能回「接不了」，随后被误判为业务错误转死信）。
  * 交互项 = ask_user_question（员工中途向用户提问；权限矩阵 interactive 组三档 allow）。
  * web_search 于 2026-11-04 P0 下线：DSH 侧未注册（需 DeepSeek 官方 key），留着只会是无效白名单项。
  *
+ * ⚠️ shell 能否真正执行仍由**权限档**决定：read-only 档在权限矩阵里是 hide，勾了也用不了；
+ *   workspace-write / danger-full-access 才是 allow。这里只保证「默认勾选、不因白名单被摘」。
+ *   任务复杂度档（light）对员工白名单里的工具做了豁免（host/dasep-auto-tool-profile.ts
+ *   #employeeKeepForSync），所以默认勾上后 light 档也不会把它藏掉。
+ *
  * 前端新建向导经 `@domain/capabilities` **直接引用本常量**（2026-11-11 起不再各存一份）：
  * 那边是「新建向导默认勾选」，这边是「装配降级兜底」（员工库读不到那一轮按这份默认收窄）。
- * 共用真源 = 降级时员工拿到的工具与平时完全一致，不存在漂移（多给是越权、少给是失能）。
+ * 对话模式建员工（team-builder 草案 / employee_create 预填）走 withDefaultEmployeeCapabilities，
+ * 同样以本常量为底 —— 两个入口默认集完全一致。
  * ⚠️ 运行时基础交互工具（ask_user_question / present）另由 dasep-common 的
  * `keepBaseInteractionTools` 常驻豁免，二者不冲突：这里是「默认勾什么」，那里是「一定给什么」。
  */
 export const DEFAULT_EMPLOYEE_CAPABILITIES: readonly string[] = [
     'read', 'read_image', 'grep', 'glob', 'write', 'edit', 'str_replace_editor',
     'web_fetch',
+    // 2026-12-07：产出型岗位默认要有命令行（npm install / build、跑测试、产出 dist）。
+    // 权限矩阵 shell 组 = ["pwsh", "bash"]；两个都列，DSH 注册哪个就生效哪个。
+    'pwsh', 'bash',
     // 2026-11-11：员工中途向用户提问（权限矩阵 interactive 组，三档 allow）。
     // 白名单制下不列进来 ⇒ employeeDenyTools 会把工具摘掉，员工问不出来。
     'ask_user_question',

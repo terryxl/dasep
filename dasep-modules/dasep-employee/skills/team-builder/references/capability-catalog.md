@@ -24,12 +24,14 @@
 **创建团队/员工时服务端自动补齐的「完整默认能力集」**（模型不需要也不能重复写）：
 真源是 `domain/capabilities.ts#DEFAULT_EMPLOYEE_CAPABILITIES`，与员工创建向导默认勾选同一份，含两部分——
 1. 基础工具：`read` / `read_image` / `grep` / `glob` / `write` / `edit` / `str_replace_editor` / `web_fetch` / `ask_user_question`；
-2. 8 项全员协作面：`task_report` / `task_complete` / `task_ask` / `task_list_mine` /
-   `teammate_message` / `task_delegate` / `team_chat_say` / `team_chat_read`。
+2. shell 工具：`pwsh` / `bash`（2026-12-07 起默认勾上——产出型岗位要能跑 `npm install` / `npm run build`；
+   能否真执行取决于 sandboxMode：read-only 档在权限矩阵里是 hide，勾了也用不了）；
+3. 9 项全员协作面：`task_report` / `task_complete` / `task_ask` / `task_list_mine` /
+   `teammate_message` / `task_delegate` / `team_chat_say` / `team_chat_read` / `routine_manage`。
 
 服务端在草案校验（`validateTeamDraft`）与落库（`provisionTeam`）两处都会并入这份全集并去重保序。
-**2026-11-26 修复**：此前只补第 2 部分协作面，模型漏写基础工具时新建员工连文件都读不了；现在两部分一并补。
-模型只需按岗位补这份默认集**之外**的能力（如 `bash`/`run_code` 等）；存量员工编辑不会自动加回被用户取消的勾选。
+**2026-11-26 修复**：此前只补协作面，模型漏写基础工具时新建员工连文件都读不了；现在全部一并补。
+模型只需按岗位补这份默认集**之外**的能力（如 `run_code` / `subagent` 等）；存量员工编辑不会自动加回被用户取消的勾选。
 
 **可见工具还要再过三轴交集**：权限档 × 任务复杂度档（light/strong）× 技能轴。
 所以「配了能力」不等于「模型一定看得见」；light 档会把非 `LIGHT_TOOL_IDS` 的工具摘掉。

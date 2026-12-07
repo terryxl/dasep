@@ -43,10 +43,10 @@ import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChat
 import { useTeamTaskCards } from './useTeamTaskCards'
 import { ChatComposer, type ComposerQuoteItem } from '../ChatComposer'
 import { useEmployeeComposerDraft } from '../composerDraft'
-import { encodeTaskRefs } from '../taskRef'
+import { encodeTaskRefs, taskRefsInText } from '../taskRef'
 import { avatarById, employeeAvatar } from '../market/employeeAvatars'
 import { employeeDisplayName, extractUnavailableOriginal, isSystemMessage, UNAVAILABLE_RECEIPT_MARK, useLeadProxyEnabled } from '../shared'
-import { classifyIntent } from '@domain/index'
+import { classifyIntent, isStatusQuery } from '@domain/index'
 import { COPY_METADATA_TIP, writeClipboard } from '../lib/messageMetadata'
 import styles from './team-chat.module.scss'
 import shared from '../employees.module.scss'
@@ -281,8 +281,14 @@ function predictWakeTarget(
     quotes: readonly QuoteRef[],
     members: readonly { id: string; name: string; nickname?: string | null; avatar?: string | null }[],
     leadId: string | null,
+    /** 引用历史任务的执行者 id（已分配才有，未分配传空）。2026-12-07 用户拍板同上。 */
+    taskAssigneeIds: readonly string[] = [],
 ): OptimisticWake | null {
     if (members.length === 0) return null
+    // 状态类消息（「代码写得怎么样了 / 进度如何」）后端 L0 ④ 一律由助理直答、**零唤醒**
+    // （team-router.ts#resolveL0，带 @ 也一样走 answerStatus）。前端这里必须同步跳过：
+    // 否则助理已经即时答完，群里还挂着一条假的「已接手 / 准备中」占位行，直到 45s 兜底才消失。
+    if (isStatusQuery(body)) return null
     /** 别名（名字 + 昵称）→ 成员 id；最长名优先（与后端 parseMentions 同口径）。 */
     const aliasToId = new Map<string, string>()
     for (const m of members) {
@@ -324,6 +330,13 @@ function predictWakeTarget(
                 (m) => m.name === src || (m.nickname ?? '').trim() === src || employeeDisplayName(m, m.name) === src,
             )
             if (hit !== undefined) hits.add(hit.id)
+        }
+    }
+    // ③b 引用的历史任务已分配 → 执行者接（2026-12-07 用户拍板）；排位在引用人之后、
+    //  管家兜底之前，与后端 resolveL0 ③b 同口径。未分配传空，自然落到下面管家预测。
+    if (hits.size === 0 && taskAssigneeIds.length > 0) {
+        for (const id of taskAssigneeIds) {
+            if (members.some((m) => m.id === id)) hits.add(id)
         }
     }
     // 多目标 = 后端会拦截（谁都不派），不做预测
@@ -1119,30 +1132,26 @@ export function TeamChat(props: TeamChatProps) {
      */
     const pendingRuns = useMemo(() => {
         if (chat.running.length === 0) return []
-        let lastHumanAt = -1
-        for (let i = chat.messages.length - 1; i >= 0; i--) {
-            if (chat.messages[i]!.senderKind === 'human') {
-                lastHumanAt = chat.messages[i]!.createdAt
-                break
-            }
+        /**
+         * 收口判据必须以**每条登记自己的 startedAt**为基准，不能用「最后一条真人消息」。
+         *
+         * 旧版拿全局 lastHumanAt 一刀切：上一轮已经答完、只是 running TTL（10min）没过的
+         * 登记，在新一轮真人消息进来时又被算成「还没答」，于是重新画一条假占位
+         * （用户实报：@前端开发工程师问进度，助理已答，管家却还挂着「已接手 8m05s」）。
+         *
+         * 改成按登记的投喂时刻判定：该员工在这条登记开始之后发过言 = 这条登记已收口。
+         * 仍按「员工已发言」算收口（含失败/中断/截断终态；compacted 是中途事件不算），
+         * 与后端 runningTurns 的 10min TTL 近似互补，不误伤真正还在跑的续轮/排队场景。
+         */
+        const isClosing = (m: TeamChatMessage): boolean => {
+            if (m.senderKind !== 'employee') return false
+            const status = parseAgentStatus(m.content)
+            if (status === null) return true
+            return status.kind === 'reply-error' || status.kind === 'reply-stopped' || status.kind === 'reply-truncated'
         }
-        if (lastHumanAt < 0) return []
-        const replied = new Set(
-            chat.messages
-                .filter((m) => {
-                    if (m.senderKind !== 'employee' || m.createdAt < lastHumanAt) return false
-                    // 2026-11-26：轮次终态（回复失败 / 中断 / 截断）也算「已收口」——
-                    // 否则后端 running 只有 10 分钟 TTL、失败路径不清账，占位行会一直
-                    // 「处理中 4m20s」往下涨，真人以为还在跑。错误卡片由 AgentStatusRow 展示。
-                    const status = parseAgentStatus(m.content)
-                    // 普通回复 = 收口；状态标记里只有**终态**三种算收口。
-                    // compacted 不算 —— 压缩是轮次中途事件，压缩后这一轮还要继续跑。
-                    if (status === null) return true
-                    return status.kind === 'reply-error' || status.kind === 'reply-stopped' || status.kind === 'reply-truncated'
-                })
-                .map((m) => m.senderId),
+        return chat.running.filter(
+            (r) => !chat.messages.some((m) => m.senderId === r.employeeId && m.createdAt >= r.startedAt && isClosing(m)),
         )
-        return chat.running.filter((r) => !replied.has(r.employeeId))
     }, [chat.running, chat.messages])
 
     // 问询轮询门禁（2026-11-14）：回报「本群有员工回合在跑」——群聊里员工回合可能调
@@ -1177,9 +1186,12 @@ export function TeamChat(props: TeamChatProps) {
         const raw = text !== '' && attBlock !== '' ? `${text}\n${attBlock}` : (text !== '' ? text : attBlock)
         const body = encodeQuotes(quotes, encodeTaskRefs(raw))
         // 发送前先预测（正文剥引用块，与后端 mentionBody 同口径）；命中即画占位，零等待。
-        // 历史任务引用只作上下文，不再凭引用 owner 画「准备中」——否则多 owner / 不同 owner
-        // 时前端和后端路由会各说各话。
-        const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [], leadId ?? null)
+        // 2026-12-07：# 历史任务已分配 → 执行者接（与后端按 taskId 回查 owner 同口径）；
+        // 未分配 / 多 owner 不在这里硬猜，交后端 L0 与多目标闸门。
+        const taskAssigneeIds = taskRefsInText(raw)
+            .map((r) => r.assigneeId)
+            .filter((id): id is string => id !== null && id !== '')
+        const wake = predictWakeTarget(splitQuotes(body).body, quotes, members ?? [], leadId ?? null, taskAssigneeIds)
         if (wake !== null) setOptimisticRuns((cur) => [...cur.filter((o) => o.employeeId !== wake.employeeId), wake])
         // 2026-11-25：点发送就立刻清空输入框 + 时间线出真人消息（useTeamChat 乐观行），
         // 不等后端路由/投喂跑完；失败才把正文还回输入框，避免「以为没发出去又发一遍」。

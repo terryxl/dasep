@@ -4,10 +4,59 @@ import {
   findSettledTaskId,
   findToolAssignedTaskId,
   isLeadAssignedOwner,
+  hasAssignedTaskRefInText,
+  shouldOfferAssigneeChoice,
   createLeadIntentAssigneeChooser,
   type LeadIntentAssigneeChooserDeps,
 } from '../dasep-modules/dasep-employee/backend/dist/lead-intent-assignee-chooser.js'
 import { buildEmployeeIdentitySection } from '../dasep-modules/dasep-employee/backend/dist/domain/employee-prompt.js'
+
+// ── 2026-12-07：引用已分配任务 → 不再弹「选负责人」框 ──────────────────────
+const MATERIAL_HEADER = '【引用材料（系统按任务 id 从任务板取；这是本次提问的真实依据，优先于工作区里同名/相近文件）】'
+
+test('引用材料块里负责人已指派 → hasAssignedTaskRefInText = true（短路弹框）', () => {
+  const original = [
+    '重试这个任务',
+    MATERIAL_HEADER,
+    '- 任务「完成 H5 官网依赖安装、构建与本地预览验证，产出可静态部署的 dist/ 产物」（id abc123，状态 dead_letter，负责人 前端开发工程师）',
+    '  交付小结：（无交付小结）',
+  ].join('\n')
+  assert.equal(hasAssignedTaskRefInText(original), true)
+})
+
+test('引用材料块里未指派 → false（仍走选负责人框）', () => {
+  const original = [
+    '重试这个任务',
+    MATERIAL_HEADER,
+    '- 任务「完成 H5 官网」（id abc123，状态 todo，负责人 未指派）',
+  ].join('\n')
+  assert.equal(hasAssignedTaskRefInText(original), false)
+})
+
+test('正文里随口提「前端开发工程师」不算已分配（只认材料块整行）', () => {
+  const original = '请前端开发工程师看一下这个需求\n' + MATERIAL_HEADER + '\n- 任务「X」（id z，状态 todo，负责人 未指派）'
+  assert.equal(hasAssignedTaskRefInText(original), false)
+})
+
+test('多任务引用只要一条已分配 → true', () => {
+  const original = [
+    MATERIAL_HEADER,
+    '- 任务「A」（id a，状态 todo，负责人 未指派）',
+    '- 任务「B」（id b，状态 running，负责人 回归测试工程师）',
+  ].join('\n')
+  assert.equal(hasAssignedTaskRefInText(original), true)
+})
+
+test('实报回归：管家汇报阻塞点的文本仍命中缺人关键词，但短路判据已挡住', () => {
+  const original = [
+    '重试这个任务',
+    MATERIAL_HEADER,
+    '- 任务「完成 H5 官网依赖安装、构建与本地预览验证，产出可静态部署的 dist/ 产物」（id abc123，状态 dead_letter，负责人 前端开发工程师）',
+  ].join('\n')
+  const reply = '前端开发工程师会话无 shell 工具，无法执行 npm install；请选一条或补充说明'
+  assert.equal(shouldOfferAssigneeChoice(original, reply), true, '关键词判据本身仍会命中')
+  assert.equal(hasAssignedTaskRefInText(original), true, '但短路判据拦住，不弹框')
+})
 
 // ── 问题 1：超时巡检前复查「本轮是否已产出任务」 ──────────────────────────
 test('超时巡检：意图创建后窗口内的任务 → 判定已产出，取最新一条 id', () => {

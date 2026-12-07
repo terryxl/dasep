@@ -126,6 +126,29 @@ export function shouldOfferAssigneeChoice(originalText: string, replyText: strin
     return NO_ASSIGNEE_HINTS.some((hint) => combined.includes(hint))
 }
 
+/**
+ * 2026-12-07 用户拍板：引用的历史任务**已分配** → 不该弹「选负责人」框。
+ *
+ * 背景：intent.originalText 是投喂管家的正文 + 任务引用材料块，材料块里每行形如
+ *   `- 任务「xxx」（id …，状态 …，负责人 前端开发工程师）`
+ * 未分配时写「负责人 未指派」。本函数从材料块里读出负责人，只要有一条已分配就返回 true
+ * —— 这条意图已经挂着执行者，再弹「选负责人」是答非所问（用户 14:22 实证：管家汇报
+ * 阻塞点里「前端开发工程师 / 无法 / 补充」命中缺人关键词，弹了框让真人重新选人）。
+ *
+ * 判据只在**材料块行**上取，不在整段原文上搜「工程师」等词（那会误伤正文里的岗位讨论）。
+ */
+export function hasAssignedTaskRefInText(originalText: string): boolean {
+    const text = typeof originalText === 'string' ? originalText : ''
+    // 材料块是后端确定性拼的（`employee-rpc.ts#teamChatSend` 的 refDetails），格式稳定；
+    // 只认「- 任务「…」（id …，状态 …，负责人 …）」整行，避免正文里随口提人名误命中。
+    const lineRe = /^-\s*任务「[^」]+」（id\s+[^，]+，状态\s+[^，]+，负责人\s+([^）]+)）/gm
+    for (const m of text.matchAll(lineRe)) {
+        const owner = (m[1] ?? '').trim()
+        if (owner !== '' && owner !== '未指派' && owner !== '未知员工') return true
+    }
+    return false
+}
+
 /** 可承接任务的在职成员（已按团队过滤；只读也列出但标注，交给真人判断）。 */
 export interface AssigneeCandidate {
     id: string
