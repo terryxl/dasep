@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   findSettledTaskId,
+  findToolAssignedTaskId,
   isLeadAssignedOwner,
   createLeadIntentAssigneeChooser,
   type LeadIntentAssigneeChooserDeps,
@@ -30,6 +31,28 @@ test('超时巡检：超出 30 分钟窗口的任务不算（别把后续轮次�
 test('超时巡检：空列表 / 非法时间戳 → null', () => {
   assert.equal(findSettledTaskId([], 1500), null)
   assert.equal(findSettledTaskId([{ id: 'nan', createdAt: Number.NaN }], 1500), null)
+})
+
+// ── 问题 2（2026-12-05）：兜底建单去重 —— 只认 LLM task_assign 的 assign: 前缀 ──
+test('兜底建单去重：窗口内已有 assign: 任务 → 命中，跳过兜底建单', () => {
+  const tasks = [
+    { id: 'lead-intent-old', createdAt: 2000, sourceKey: 'lead-intent:prev:0' },
+    { id: 'assign-1', createdAt: 2500, sourceKey: 'assign:abc' },
+    { id: 'assign-2', createdAt: 3000, sourceKey: 'assign:def' },
+  ]
+  assert.equal(findToolAssignedTaskId(tasks, 1500), 'assign-2')
+})
+
+test('兜底建单去重：只有 lead-intent: 自己的任务 → 不命中（不自证循环）', () => {
+  const tasks = [{ id: 'self', createdAt: 2500, sourceKey: 'lead-intent:this-intent:0' }]
+  assert.equal(findToolAssignedTaskId(tasks, 1500), null)
+})
+
+test('兜底建单去重：早期 assign: 任务 / 超窗 / null sourceKey 都不算', () => {
+  const base = 1_000_000
+  assert.equal(findToolAssignedTaskId([{ id: 'old', createdAt: base - 1, sourceKey: 'assign:x' }], base), null)
+  assert.equal(findToolAssignedTaskId([{ id: 'late', createdAt: base + 31 * 60 * 1000, sourceKey: 'assign:x' }], base), null)
+  assert.equal(findToolAssignedTaskId([{ id: 'legacy', createdAt: base + 100, sourceKey: null }], base), null)
 })
 
 // ── 问题 3：Lead 绝不能作为任务 owner ────────────────────────────────────

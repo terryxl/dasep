@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createRpcClient } from '../services/client.ts'
 import { CodeBlock } from '../components/chat/markdown/CodeBlock.tsx'
 import { MarkdownText } from '../components/chat/markdown/MarkdownText.tsx'
@@ -46,6 +46,7 @@ export default function SplitPane({
   refreshToken = 0,
   onTextReady,
   onOpenTarget,
+  renderCustom,
 }: {
   target: SplitTarget | null
   /** 外部（顶栏「刷新」按钮）递增这个值即可重新加载内容。 */
@@ -54,6 +55,8 @@ export default function SplitPane({
   onTextReady?: (text: string | null) => void
   /** 在分屏内打开新目标（目录下点子目录 / 文件）；分屏层注入。 */
   onOpenTarget?: (target: SplitTarget) => void
+  /** 自定义视图正文（2026-12-05）：`kind:'custom'` 的 tab 由宿主渲染 —— 公共层不依赖业务模块。 */
+  renderCustom?: (target: SplitTarget) => ReactNode
 }) {
   const [loading, setLoading] = useState(false)
   const [file, setFile] = useState<FileState | null>(null)
@@ -170,6 +173,15 @@ export default function SplitPane({
           <FileView state={file} line={target.line} textRef={textRef} onOpenSystem={openWithSystemApp} />
         ) : target.kind === 'folder' ? (
           <DirView path={target.path} refreshToken={refreshToken} onOpenTarget={onOpenTarget} />
+        ) : target.kind === 'custom' ? (
+          // 宿主自绘视图（数字员工「任务列表」等）：公共层只提供容器与 tab 体系，
+          // 正文内容 / 数据加载 / 交互全由 renderCustom 决定（未注入 = 友好提示）。
+          renderCustom?.(target) ?? (
+            <div className={css.empty}>
+              <p className={css.emptyTitle}>{target.label}</p>
+              <p className={css.emptyHint}>当前宿主未提供该视图的渲染器</p>
+            </div>
+          )
         ) : (
           <>
             {loading && <div className={css.loading}>加载中…</div>}

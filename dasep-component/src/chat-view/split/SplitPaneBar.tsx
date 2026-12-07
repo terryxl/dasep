@@ -128,9 +128,15 @@ export default function SplitPaneBar({
         <button
           type="button"
           className={css.paneBtn}
-          title={target === null || target.kind === 'folder' ? '不可用' : target.kind === 'file' ? '用默认应用打开' : '在系统浏览器打开'}
+          title={
+            target === null || target.kind === 'folder' || target.kind === 'custom'
+              ? '不可用'
+              : target.kind === 'file'
+                ? '用默认应用打开'
+                : '在系统浏览器打开'
+          }
           aria-label="在系统打开"
-          disabled={target === null || target.kind === 'folder'}
+          disabled={target === null || target.kind === 'folder' || target.kind === 'custom'}
           onClick={openSystem}
         >
           <ChatPaneIconExternal />

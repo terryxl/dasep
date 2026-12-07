@@ -4,7 +4,7 @@
  *   两级显示（主任务 / 子任务，子任务按 blockedBy 依赖链归到根主任务名下）
  *   **主任务默认折叠**，点标题前的 ▸ 展开子任务（▾ 收起）；
  *   分页默认 10 条/页（**模块内自研** TaskPager，不用通用组件包）；
- *   行内列：任务名称 / 负责人（未指派回落群聊调度者 Lead）/ 描述（超长省略、悬浮看全文）
+ *   行内列：任务名称 / 负责人（没指派就留空，不拿调度者冒充）/ 描述（超长省略、悬浮看全文）
  *           / 开始时间 / 结束时间 / 状态 + 按钮（对话、查看、产物、审计、删除，共 5 个）。
  *
  * 列对齐实现（2026-10-30 拍板）：行用 **CSS Grid 固定列模板**（名称/负责人/描述/时间×2/状态/操作），
@@ -141,6 +141,23 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   /** 行内写操作（删除）成功后通知列表页重载任务列表。 */
   onChanged: () => void
 }) {
+  // ── 执行次数（2026-12-05）：一次批量 RPC 拿全页，任务板每行显示「执行 N 次」 ──
+  // 次数是增强信息：拉不到就静默不显示徽章，绝不影响列表本身。
+  const [attemptCounts, setAttemptCounts] = useState<Record<string, number>>({})
+  const taskIdsKey = useMemo(() => tasks.map((t) => t.id).join('|'), [tasks])
+  useEffect(() => {
+    if (taskIdsKey === '') {
+      setAttemptCounts({})
+      return
+    }
+    let alive = true
+    void rpc.taskAttemptCounts(taskIdsKey.split('|')).then(
+      (counts) => { if (alive) setAttemptCounts(counts) },
+      () => { /* 执行次数拉不到 → 不显示徽章 */ },
+    )
+    return () => { alive = false }
+  }, [rpc, taskIdsKey])
+
   // ── 等待授权（员工无 UI 会话的授权请求；5s 轮询，仅进行中 tab） ──
   const [approvals, setApprovals] = useState<EmployeeApprovalWire[]>([])
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null)
@@ -581,28 +598,27 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
   const pageRows = groups.slice((safePage - 1) * size, safePage * size)
 
   const employeeName = (id: string): string => employees.find((e) => e.id === id)?.name ?? id
-  const teamOf = (t: TeamTaskWire): TeamDetail | undefined => teams.find((tm) => tm.id === t.teamId)
   /** 协办子任务的原任务标题（原任务不在当前可见集时回落 null）。 */
   const parentTitleOf = (t: TeamTaskWire): string | null => {
     if (t.parentTaskId === null) return null
     return tasks.find((x) => x.id === t.parentTaskId)?.title ?? null
   }
-  /** 负责人口径（2026-10-30 拍板）：指派了负责人显示负责人；否则回落群聊调度者（Lead）。 */
+  /** 负责人口径（2026-12-05 改）：只认真实 owner；没指派就留空，不拿群调度者冒充负责人。 */
   const ownerText = (t: TeamTaskWire): { text: string; tip: string } => {
     if (t.ownerId !== null) return { text: employeeName(t.ownerId), tip: `负责人：${employeeName(t.ownerId)}` }
-    const lead = teamOf(t)?.leadName ?? null
-    if (lead !== null) return { text: `${lead}（调度）`, tip: `未指派负责人，由调度者（Lead）${lead} 分派` }
-    return { text: '—', tip: '未指派负责人，群聊也未设置 Lead' }
+    return { text: '', tip: '尚未指派负责人（群调度者 Lead 不是执行人）；可在群里 @ 指定员工，或点「查看」改派。' }
   }
 
   /**
    * 一行任务（主/子共用一套固定列宽类；子任务在名称列内部缩进，不动行级布局）。
    *
    * `doneCount`：汇总容器下的子任务里已完成的条数（父行折叠时显示「3/5 完成」）。
+   * `childIds`：主行汇总子任务执行次数的 id 列表（真正干活的是子任务，父行只显示合计）。
    */
-  const renderRow = (t: TeamTaskWire, isMain: boolean, childCount: number, isOpen: boolean, doneCount = 0) => {
+  const renderRow = (t: TeamTaskWire, isMain: boolean, childCount: number, isOpen: boolean, doneCount = 0, childIds: readonly string[] = []) => {
     const st = statusOf(t)
     const owner = ownerText(t)
+    const runCount = (attemptCounts[t.id] ?? 0) + childIds.reduce((n, id) => n + (attemptCounts[id] ?? 0), 0)
     // 汇总容器（2026-11-26）：一次派 ≥2 条时后端建的父任务（checkpoint.stage='container'）。
     // 它不开工、没有独立任务会话，所以不显示「对话」——点了只会开出一个空会话。
     const isContainer = t.checkpoint?.stage === 'container'
@@ -644,6 +660,15 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
           {isMain && !isOpen && childCount > 0 && (
             <span className={styles.taskSubCount} title={isContainer ? `子任务已完成 ${doneCount}/${childCount}` : undefined}>
               {isContainer ? `${doneCount}/${childCount}` : `${childCount}子`}
+            </span>
+          )}
+          {/* 执行次数（2026-12-05）：一行 = 一次真实开工（认领/重试/重派），点「查看」看逐次时间/结果/原因。 */}
+          {runCount > 0 && (
+            <span
+              className={styles.taskRunCount}
+              title={`累计执行 ${runCount} 次${childIds.length > 0 ? '（含子任务）' : ''}；点「查看」看每次的时间、状态与原因`}
+            >
+              执行 {runCount} 次
             </span>
           )}
         </span>
@@ -944,6 +969,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
                   children.length,
                   expanded.has(task.id),
                   children.filter((c) => c.status === 'completed').length,
+                  children.map((c) => c.id),
                 )}
                 {expanded.has(task.id) && children.map((c) => renderRow(c, false, 0, false))}
               </div>

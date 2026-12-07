@@ -493,7 +493,7 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
               </div>
               <div className={styles.detailGrid}>
                 <span className={styles.detailKey}>负责人</span>
-                <span>{task.ownerId !== null ? employeeName(task.ownerId) : (team?.leadName != null ? `${team.leadName}（调度者 Lead）` : '未指派')}</span>
+                <span>{task.ownerId !== null ? employeeName(task.ownerId) : ''}</span>
                 <span className={styles.detailKey}>所属群聊</span>
                 <span>{team?.name ?? task.teamId}</span>
                 <span className={styles.detailKey}>开始时间</span>
@@ -574,6 +574,13 @@ export default function TaskDetailPage({ taskId, taskTitle, rpc, onBack, onOpenT
                 )}
                 <span className={styles.detailKey}>子任务</span>
                 <span>{subTasks.length === 0 ? '无' : `${subTasks.length} 个（串行推进）`}</span>
+                {/* 执行次数（2026-12-05）：本任务 + 子任务合计；明细见下方「执行历史」。 */}
+                <span className={styles.detailKey}>执行次数</span>
+                <span>
+                  {attemptGroups.length === 0
+                    ? '暂无记录'
+                    : `${attemptGroups.reduce((n, g) => n + g.attempts.length, 0)} 次（下方看逐次时间 / 结果 / 原因）`}
+                </span>
               </div>
               {/* ── 执行历史（2026-11-26 留痕，2026-11-30 按任务分组）：答「哪条活跑了哪几轮」──
                   父任务=汇总容器时真正跑的是子任务，平铺成一串「第 1 次/第 2 次」看不出归属。 */}

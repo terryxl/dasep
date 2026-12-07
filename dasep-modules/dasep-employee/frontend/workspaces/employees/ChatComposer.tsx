@@ -37,6 +37,7 @@ import {
   type TaskRefOption,
 } from './taskRef'
 import { shouldOpenTaskRefMenu } from './taskRefMenu.model'
+import { taskRefPhaseLabel, taskRefPhaseTone } from './task-status'
 
 /** 引用条里的一格（纯展示，不含编码信息）。 */
 export interface ComposerQuoteItem {
@@ -159,6 +160,14 @@ interface AtToken {
 /** 弹层最多展示几条。2026-10-30：8 → 60 —— 用户反馈「敲 @ 有些人没显示」，
  *  就是被这个上限截掉了；面板本身限高滚动（与壳弹层同款），靠滚动而不是截断。 */
 const MENTION_LIMIT = 60
+
+/** `#` 弹层状态标签类名：与任务列表状态 pill 同配色（run 绿 / wait 黄 / done 灰）。 */
+function statusTagClass(tone: 'run' | 'wait' | 'done'): string {
+  const toneClass = tone === 'run' ? styles.chatMentionStatusRun
+    : tone === 'done' ? styles.chatMentionStatusDone
+      : styles.chatMentionStatusWait
+  return `${styles.chatMentionStatus} ${toneClass}`
+}
 
 export function ChatComposer(props: ChatComposerProps) {
   const {
@@ -452,6 +461,10 @@ export function ChatComposer(props: ChatComposerProps) {
                     >
                       <span className={styles.chatMentionName}>{g.task.title}</span>
                       <span className={styles.chatMentionHint}>{g.task.assignerName} → {g.task.assigneeName}</span>
+                      {/* 状态标签（2026-12-05）：口径与任务板统一，放在负责人之后、同一行末尾。 */}
+                      <span className={statusTagClass(taskRefPhaseTone(g.task))} title={taskRefPhaseLabel(g.task)}>
+                        {taskRefPhaseLabel(g.task)}
+                      </span>
                     </button>
                   </div>
                   {!collapsed && g.children.map((child) => {
@@ -471,6 +484,9 @@ export function ChatComposer(props: ChatComposerProps) {
                       >
                         <span className={styles.chatMentionName}>{child.title}</span>
                         <span className={styles.chatMentionHint}>{child.assignerName} → {child.assigneeName}</span>
+                        <span className={statusTagClass(taskRefPhaseTone(child))} title={taskRefPhaseLabel(child)}>
+                          {taskRefPhaseLabel(child)}
+                        </span>
                       </button>
                     )
                   })}

@@ -36,7 +36,7 @@
  * 文本行并入 content；等后端开附件列后可升级为真文件传输。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, addDraftAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry, type SplitWorkspaceApi } from '@dasep-ai/component'
+import { ChainLog, ComposerAttachments, ICONS, MarkdownTaskLinkContext, MarkdownText, McpUiRenderer, useAutoScrollbar, useChatAttachments, addDraftAttachments, UserQuestionLayer, ApprovalAskLayer, setUserQuestionWorking, SplitLayout, splitCss, useSplitWorkspace, ChatPaneIconSplit, type ChainEntry, type SplitWorkspaceApi, type SplitTarget } from '@dasep-ai/component'
 import { encodeQuotes, splitQuotes, parseAgentStatus, type QuoteInfo, type QuoteRef, type AgentStatusMarker } from '@dasep-ai/common'
 import type { TeamChatChainMessageWire, TeamChatChainWire, TeamChatRunningWire, TeamTaskWire } from '../services/employee.rpc'
 import { useTeamChat, type TeamChatTransport, type TeamChatSender, type TeamChatMessage } from './useTeamChat'
@@ -398,6 +398,11 @@ export interface TeamChatProps {
      * 未注入 = 父级不主动开分屏（组件自用的文件 / 网址打开不受影响）。
      */
     onSplitApi?: (api: SplitWorkspaceApi) => void
+    /**
+     * 分屏自定义视图渲染器（2026-12-05）：父级头部「任务列表」按钮在分屏开 `kind:'custom'` tab，
+     * 正文由此回调渲染（父级持有任务数据与叫停/引用等交互）。未注入 = 分屏只显示 url/file/folder。
+     */
+    renderSplitCustom?: (target: SplitTarget) => ReactNode
 }
 
 function timeLabel(at: number): string {
@@ -439,7 +444,7 @@ function SystemAvatar(): ReactNode {
  */
 
 export function TeamChat(props: TeamChatProps) {
-    const { teamId, sender, transport, title, members, leadId, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings, onMembersChanged, onSplitApi } = props
+    const { teamId, sender, transport, title, members, leadId, injectedQuote, loadChain, onOpenTask, onOpenEmployeeSettings, onMembersChanged, onSplitApi, renderSplitCustom } = props
     const chat = useTeamChat(teamId, sender, transport)
 
     /**
@@ -465,8 +470,11 @@ export function TeamChat(props: TeamChatProps) {
      * 与 `__dasepOpenFileInSplit` 钩子注册全在里面；本页只渲染 `<SplitLayout>` 与开关按钮。
      */
     const split = useSplitWorkspace()
-    // 向上暴露分屏 API：父级头部按钮据此在右侧分屏打开工作目录（openTab 为稳定回调）。
-    useEffect(() => { onSplitApi?.(split) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+    // 向上暴露分屏 API：父级头部按钮据此在右侧分屏打开工作目录 / 任务列表。
+    // 2026-12-05：每次渲染都同步最新对象 —— split 里的 activeTarget/open 是普通 state，
+    // 只在挂载时给一次快照会让父级读到过期的「tab 是否激活」（任务列表轮询据此开关）。
+    // 父级用 ref 接收（不 setState），这里同步不会触发父级重渲染。
+    useEffect(() => { onSplitApi?.(split) }) // eslint-disable-line react-hooks/exhaustive-deps
     // 模型任务中途询问确认：群聊没有稳定的 DSH sessionId，用 teamId + 运行中员工的
     // sessionId 一起做归属匹配；'global' 兜底显示无归属问询（本地 requestAsk 也走这里）。
     // 接入逻辑（轮询 / 挑选 / 提交 / 跳过）由共用 UserQuestionLayer 负责，本页只给 scopes。
@@ -1380,7 +1388,7 @@ export function TeamChat(props: TeamChatProps) {
             {/* 右侧分屏（与主程序 Chat 页同一份实现）：左列 = 整个群聊（tab / 消息流 / 输入区），
                 右列 = 分屏横条 + 正文。左列被标成 `data-dasep-chat-messages`（SplitLayout 默认打），
                 因此只有消息区里的网址 / 文件会在分屏打开，其余入口仍走系统程序。 */}
-            <SplitLayout workspace={split}>
+            <SplitLayout workspace={split} renderCustom={renderSplitCustom}>
             {title !== undefined && <div className={shared.msgTitle}>{title}</div>}
             {/* 对话 / 推理链路 双档 tab（与单聊 ChatPanel 同口径）；分屏开关贴右 */}
             <div className={styles.teamTabRow}>

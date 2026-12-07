@@ -45,7 +45,7 @@ import { setTaskTurnEndHook } from './employee-task-attempt-hook.ts'
 import { setTaskDeclineHook } from './employee-task-decline-hook.ts'
 import { createTaskDeclineReclaimer } from './task-decline-reclaim.ts'
 // 2026-12-02：Lead「只回纯文本、没派活」时的确定性补挂选择框（讨论分支 + 超时兜底共用）。
-import { createLeadIntentAssigneeChooser, shouldOfferAssigneeChoice, findSettledTaskId, isLeadAssignedOwner } from './lead-intent-assignee-chooser.ts'
+import { createLeadIntentAssigneeChooser, shouldOfferAssigneeChoice, findSettledTaskId, findToolAssignedTaskId, isLeadAssignedOwner } from './lead-intent-assignee-chooser.ts'
 import { isReadonlySandbox, taskNeedsWritableOutput } from './domain/employee-sandbox.ts'
 // P0-5：记忆面计费归集（复用既有 auditStore 通道落 memory/* 事件）。
 import { recordMemoryBilling, MEMORY_BILLING_ACTIONS } from './memory-billing.ts'
@@ -1799,6 +1799,20 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             detailJson: JSON.stringify({ intentId: intent.id, mentions: mentions.map((m) => m.name) }),
           })
           await leadIntentStore!.markDone(intent.id)
+          return
+        }
+        // 2026-12-05 去重闸：同一条真人消息，Lead 会话轮次里可能已经调 task_assign 派过活
+        // （sourceKey 为 `assign:` 前缀），兜底定时器随后又按原文拆一遍 → 一件事建两张任务
+        // （实证：2e290b5c 详细版 + a0299276 笼统版）。本路径只认 LLM 派活产物，绝不把兜底
+        // 自己上一轮建的 `lead-intent:` 任务算成「已派活」（否则自证循环、永远跳过）。
+        // 命中就把意图收口到已派的那张任务，不再建单/播报，避免群里再冒一条「已创建任务」。
+        const toolAssignedId = findToolAssignedTaskId(await taskBoardStore!.listByTeam(intent.teamId), intent.createdAt)
+        if (toolAssignedId !== null) {
+          await leadIntentStore!.markSettledByChooser(intent.id, toolAssignedId)
+          log().info('Lead 意图兜底建单跳过：本轮已由 task_assign 派活', {
+            where: `${WHERE.file}#apply()`,
+            fields: { teamId: intent.teamId, intentId: intent.id, taskId: toolAssignedId },
+          })
           return
         }
         if (mentions.length > 0) {

@@ -36,6 +36,7 @@ export default function SplitLayout({
   mainClassName,
   className,
   style,
+  renderCustom,
 }: {
   /** `useSplitWorkspace()` 的返回值 —— 状态与动作全在公共 hook 里。 */
   workspace: SplitWorkspaceApi
@@ -44,6 +45,8 @@ export default function SplitLayout({
   mainClassName?: string
   className?: string
   style?: CSSProperties
+  /** 自定义分屏正文（`kind:'custom'` 的 tab）：宿主业务侧渲染，公共层只透传。 */
+  renderCustom?: (target: SplitTarget) => ReactNode
 }) {
   const rowRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ startX: number; startW: number } | null>(null)
@@ -140,7 +143,7 @@ export default function SplitLayout({
               onCopy={() => void workspace.copyContent()}
               onToggleFull={() => workspace.setFull(!workspace.full)}
             />
-            {workspace.open && <SplitPane target={bar.target} refreshToken={workspace.refreshToken} onTextReady={workspace.onPaneTextReady} onOpenTarget={workspace.openTab} />}
+            {workspace.open && <SplitPane target={bar.target} refreshToken={workspace.refreshToken} onTextReady={workspace.onPaneTextReady} onOpenTarget={workspace.openTab} renderCustom={renderCustom} />}
           </div>
         </>
       )}

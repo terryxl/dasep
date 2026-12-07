@@ -61,6 +61,35 @@ export function findSettledTaskId(
 }
 
 /**
+ * 2026-12-05：兜底建单链路专用去重判据。
+ *
+ * 一条真人消息会同时走两条建单路径：
+ *   ① Lead 在会话轮次里调 `task_assign` → sourceKey 以 `assign:` 开头（细粒度、带执行人）；
+ *   ② 意图定时器兜底 `planGoalTasks(originalText)` → sourceKey 形如 `lead-intent:<intentId>:<i>`（粗粒度）。
+ * ①先落地后②必须跳过，否则同一件事建两遍（实证：2e290b5c 与 a0299276 是同一份 H5 开发）。
+ *
+ * 与 `findSettledTaskId` 的区别：那个只要窗口内有任意任务就算「已判定」，用于**超时巡检**
+ * （那条路径本来就不建任务，宽松无害）；本函数只认 `assign:` 前缀的 LLM 派活任务 —— 用于
+ * **兜底建单主链路**，不能把兜底自己上一轮建的任务也算成「已派活」而误跳过（自证循环）。
+ * 关键词仅 `'assign:'`：新任务 sourceKey 都是小写前缀，历史旧任务 sourceKey 可能为 null，
+ * 不在本判据范围内（旧数据本就没有双链路问题）。
+ */
+export function findToolAssignedTaskId(
+    tasks: readonly { id: string; createdAt: number; sourceKey: string | null }[],
+    intentCreatedAt: number,
+    windowMs: number = TASK_SETTLE_WINDOW_MS,
+): string | null {
+    let hit: string | null = null
+    for (const t of tasks) {
+        if (!Number.isFinite(t.createdAt)) continue
+        if (t.createdAt < intentCreatedAt || t.createdAt > intentCreatedAt + windowMs) continue
+        if (t.sourceKey === null || !t.sourceKey.startsWith('assign:')) continue
+        hit = t.id
+    }
+    return hit
+}
+
+/**
  * Lead 只做意图判定 / 拆解 / 选人指派 / 跟进上报，**绝不能作为任务 owner**。
  * 确定性建单（chooser handOff）与 task_assign 共用这一判据，堵住「任务派回管家自己」。
  */

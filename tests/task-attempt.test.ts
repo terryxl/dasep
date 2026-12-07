@@ -157,3 +157,19 @@ test('A5 不同任务的执行历史互不串（按 task_id 隔离）', async ()
         await h.cleanup()
     }
 })
+
+test('A6 批量执行次数：一次拿多个任务的次数，无记录的任务返回 0，空 id 忽略', async () => {
+    const h = await harness()
+    try {
+        const a = await h.newTask('任务 A')
+        const b = await h.newTask('任务 B')
+        await h.board.startAttempt({ taskId: a.id, employeeId: h.worker.id, source: 'retry' })
+        const counts = await h.board.countAttempts([a.id, b.id, a.id, '', a.id])
+        assert.equal(counts[a.id], 2)
+        assert.equal(counts[b.id], 1)
+        assert.deepEqual(Object.keys(counts).sort(), [a.id, b.id].sort())
+        assert.deepEqual(await h.board.countAttempts([]), {})
+    } finally {
+        await h.cleanup()
+    }
+})

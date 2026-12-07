@@ -1508,6 +1508,16 @@ export function employeeChannelMethods(
           assignerId, assignerName, assignerKind,
           assigneeId: task.ownerId, assigneeName: owner?.name ?? (task.ownerId === null ? '待认领' : '员工（已删除）'),
           createdAt: task.createdAt,
+          // 2026-12-05：# 历史任务弹层要显示状态标签。这里只回传**判定用的原始字段**，
+          // 文案与配色统一由前端 task-status.ts 的 taskPhase/TASK_PHASE_LABEL 决定，
+          // 避免后端再造一套状态说法与任务板漂移。
+          status: task.status,
+          reviewState: task.reviewState,
+          dispatchState: task.dispatchState,
+          cancelledAt: task.cancelledAt,
+          askState: task.askState,
+          blockedBy: task.blockedBy,
+          ownerId: task.ownerId,
         })
       }
       // 主任务按最新时间优先（组内子任务顺序由前端排）；总量兜底，避免超大群一次灌爆。

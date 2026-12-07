@@ -1577,6 +1577,28 @@ button.chatMentionHead {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* # 历史任务弹层状态标签（2026-12-05）：口径与任务板统一、配色与任务列表状态 pill 一致。
+   放在「分配者→执行者」之后、同一行末尾靠右；字体保持小字，不抢标题。 */
+.chatMentionStatus {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+.chatMentionStatusRun {
+  color: #4ade80;
+  background: rgba(74, 222, 128, 0.12);
+}
+.chatMentionStatusWait {
+  color: #facc15;
+  background: rgba(250, 204, 21, 0.1);
+}
+.chatMentionStatusDone {
+  color: var(--popup-text-4, var(--text-3));
+  background: var(--white-07, rgba(255, 255, 255, 0.06));
+}
 /* 主子两级：主任务行前的折叠箭头（无子任务时占位对齐）。 */
 .chatMentionArrow {
   flex: 0 0 auto;
@@ -3276,6 +3298,18 @@ button.chatMentionHead {
   border-radius: 6px;
   padding: 0 5px;
   line-height: 16px;
+}
+
+/* 执行次数徽标（2026-12-05）：一行 = 一次真实开工（认领/重试/重派） */
+.taskRunCount {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-3);
+  background: var(--fill-2, rgba(0, 0, 0, 0.06));
+  border: 1px solid var(--border-2, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+  padding: 0 5px;
+  line-height: 15px;
 }
 
 /* 转派 / 协办小徽标（任务名称旁） */
@@ -5042,6 +5076,18 @@ button.chatMentionHead {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
   overflow: hidden;
 }
+/* 分屏嵌入模式（2026-12-05）：铺满右分屏，去掉浮层定位/阴影/圆角 —— 分屏本身已有边框与 tab。 */
+.taskFloatEmbedded {
+  position: static;
+  inset: auto;
+  width: auto;
+  height: 100%;
+  z-index: auto;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
 .taskFloatHead {
   flex: none;
   display: flex;
@@ -5124,6 +5170,14 @@ button.chatMentionHead {
 .taskFloatRow:hover {
   background: rgba(255, 255, 255, 0.04);
 }
+/* 主子表（2026-12-05）：一组主任务 + 其下缩进的子任务；子任务行标题淡化，层级一眼可见。 */
+.taskFloatGroup {
+  display: block;
+}
+.taskFloatSub .taskRowTitle {
+  color: var(--text-3);
+  font-size: 12px;
+}
 .taskFloatRowMain {
   display: flex;
   align-items: center;
@@ -5165,6 +5219,17 @@ button.chatMentionHead {
 }
 .taskRowCell {
   flex: none;
+}
+/* 负责人（2026-12-05）：从第二行挪到主行、紧挨状态徽章左侧。字体刻意保持原来的
+   淡色小字（与 .taskRowMeta 同字号同色），不放大、不加彩色底，避免抢标题和状态的视觉。 */
+.taskRowOwner {
+  flex: none;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
 }
 .taskRowCellTeam {
   flex: 1 1 auto;

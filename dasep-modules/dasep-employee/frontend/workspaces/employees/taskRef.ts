@@ -12,6 +12,18 @@ export interface TaskRefOption {
     assigneeId: string | null
     assigneeName: string
     createdAt: number
+    /**
+     * 状态判定原始字段（2026-12-05，后端 employee/taskRefs 提供）：# 弹层显示状态标签用。
+     * 全部可选 —— 旧缓存 / 老后端没这些字段时，taskRefPhase 会按「待认领」兜底，不影响引用编码。
+     * 文案与口径统一走 task-status.ts，不在这里另造一套。
+     */
+    status?: 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'dead_letter'
+    reviewState?: 'submitted' | 'accepted' | 'rejected' | null
+    dispatchState?: 'proposed' | 'approved' | 'rejected' | null
+    cancelledAt?: number | null
+    askState?: 'waiting' | null
+    blockedBy?: string[]
+    ownerId?: string | null
 }
 
 /** 主子分组后的一行：主任务 + 它名下的子任务。 */

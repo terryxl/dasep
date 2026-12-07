@@ -276,11 +276,7 @@ export default function TaskAuditPage({ taskId, taskTitle, rpc, onBack }: {
               </div>
               <div className={styles.detailGrid}>
                 <span className={styles.detailKey}>负责人</span>
-                <span>
-                  {task.ownerId !== null
-                    ? employeeName(task.ownerId)
-                    : (team?.leadName != null ? `${team.leadName}（调度者 Lead）` : '未指派')}
-                </span>
+                <span>{task.ownerId !== null ? employeeName(task.ownerId) : ''}</span>
                 <span className={styles.detailKey}>所属群聊</span>
                 <span>{team?.name ?? task.teamId}</span>
                 <span className={styles.detailKey}>开始时间</span>

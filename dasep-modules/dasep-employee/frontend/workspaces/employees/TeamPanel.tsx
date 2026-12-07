@@ -231,15 +231,38 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
     return out
   }, [team, allEmployees, rosterMode])
 
-  // ── 「任务列表」浮动竖条（2026-10-31）─────────────────────────────────────────
-  const [tasksOpen, setTasksOpen] = useState(false)
+  // ── 「任务列表」右侧分屏视图（2026-12-05：从浮动竖条改到分屏，主子表展示）──────
+  /** 分屏里任务列表 tab 的唯一 key / 标题（renderSplitCustom 与 openTab 共用同一常量）。 */
+  const TASK_LIST_TAB_KEY = 'team-task-list'
+  const TASK_LIST_TAB_LABEL = `任务列表 · ${teamDisplayName(team, allEmployees)}`
+  /** 任务列表 tab 是否激活（决定数据轮询：只有真正在看才拉，不在后台空转）。 */
+  const [tasksTabActive, setTasksTabActive] = useState(false)
   const [teamTasks, setTeamTasks] = useState<TeamTaskWire[]>([])
   const [stopBusyId, setStopBusyId] = useState<string | null>(null)
   /** 注入 TeamChat 输入盒的引用（任务列表「引用回复」）。 */
   const [injectedQuote, setInjectedQuote] = useState<{ key: string; label: string; text: string; token: number } | null>(null)
-  /** 面板开着才拉：10s 轮询群聊任务。 */
+  /** 打开任务列表：在右侧分屏开一个自定义 tab（已存在则激活），同时开始拉数据。 */
+  const openTaskListTab = (): void => {
+    const api = splitApiRef.current
+    if (api === null) return
+    api.openTab({ kind: 'custom', key: TASK_LIST_TAB_KEY, label: TASK_LIST_TAB_LABEL })
+    setTasksTabActive(true)
+  }
+  /** 同步「任务列表 tab 是否激活」：切到别的 tab / 关闭 / 收起分屏都停轮询。 */
   useEffect(() => {
-    if (!tasksOpen) return
+    const api = splitApiRef.current
+    if (api === null) return
+    const sync = () => setTasksTabActive(
+      api.open && api.activeTarget?.kind === 'custom' && api.activeTarget.key === TASK_LIST_TAB_KEY,
+    )
+    sync()
+    // 分屏状态是自 hook 的 useState，没有订阅：用轻量轮询跟随（与 10s 数据拉取独立，200ms 无感）。
+    const t = window.setInterval(sync, 200)
+    return () => window.clearInterval(t)
+  }, [])
+  /** tab 激活才拉：10s 轮询群聊任务。 */
+  useEffect(() => {
+    if (!tasksTabActive) return
     let alive = true
     const load = () => {
       rpc.taskList(team.id).then((l) => { if (alive) setTeamTasks(l) }).catch(() => { /* 拉失败保留旧数据 */ })
@@ -247,7 +270,7 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
     load()
     const t = setInterval(load, 10000)
     return () => { alive = false; clearInterval(t) }
-  }, [rpc, team.id, tasksOpen])
+  }, [rpc, team.id, tasksTabActive])
   /** 执行中（非终态）+ 历史任务（已完成 / 已叫停 / 已转死信）；执行中按开工时间倒序，历史按创建时间倒序。 */
   const { activeTasks, historyTasks } = useMemo(() => {
     const active: TeamTaskWire[] = []
@@ -317,9 +340,9 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
           </button>
           <button
             type="button"
-            className={tasksOpen ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
-            title="查看该群聊进行中的任务（标题 / 状态 / 执行耗时 / 执行人）"
-            onClick={() => setTasksOpen((v) => !v)}
+            className={tasksTabActive ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
+            title="在右侧分屏打开该群聊的任务列表（主子表：标题 / 状态 / 执行耗时 / 执行人）"
+            onClick={openTaskListTab}
           >
             {ICONS['filecheck']}
             任务列表
@@ -339,27 +362,29 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
           onOpenEmployeeSettings={onOpenEmployeeSettings}
           onMembersChanged={onMembersChanged}
           onSplitApi={(api) => { splitApiRef.current = api }}
+          renderSplitCustom={(target) =>
+            target.kind === 'custom' && target.key === TASK_LIST_TAB_KEY ? (
+              <TaskListPanel
+                title="群聊任务"
+                activeTasks={activeTasks}
+                historyTasks={historyTasks}
+                empNameOf={empNameOf}
+                stopBusyId={stopBusyId}
+                embedded
+                onClose={() => splitApiRef.current?.closeTab(splitApiRef.current.activeTabId ?? '')}
+                onStop={(t) => void stopTask(t)}
+                onOpenTask={onOpenTask}
+                onQuote={(t) => setInjectedQuote({
+                  key: `task:${t.id}`,
+                  label: `任务 · ${empNameOf(t.ownerId)}`,
+                  text: `[任务] ${t.title}`,
+                  token: Date.now(),
+                })}
+              />
+            ) : null
+          }
         />
       </div>
-      {/* 任务列表浮动竖条（悬浮在聊天区右上；就地看/叫停/引用，不跳任务板） */}
-      {tasksOpen && (
-        <TaskListPanel
-          title="群聊任务"
-          activeTasks={activeTasks}
-          historyTasks={historyTasks}
-          empNameOf={empNameOf}
-          stopBusyId={stopBusyId}
-          onClose={() => setTasksOpen(false)}
-          onStop={(t) => void stopTask(t)}
-          onOpenTask={onOpenTask}
-          onQuote={(t) => setInjectedQuote({
-            key: `task:${t.id}`,
-            label: `任务 · ${empNameOf(t.ownerId)}`,
-            text: `[任务] ${t.title}`,
-            token: Date.now(),
-          })}
-        />
-      )}
     </aside>
   )
 }

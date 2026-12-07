@@ -283,6 +283,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
    * 本面板只负责渲染 `<SplitLayout>` 与头部那个开关按钮。
    */
   const split = useSplitWorkspace()
+  /** 最新分屏对象镜像（split 每次渲染新对象；给下方 200ms 同步定时器读最新态，避免闭包捕获旧快照）。 */
+  const splitRef = useRef(split)
+  splitRef.current = split
   /** 打开当前员工单聊工作目录：取后端解析后的员工根目录，在右侧分屏目录浏览视图打开。 */
   const openWorkspaceDir = async (): Promise<void> => {
     try {
@@ -736,14 +739,32 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
   /** 会话打开中：既没结果也没报错（此时消息区显示骨架 / 输入框禁用）。 */
   const opening = chatSession === null && chatError === null
 
-  // ── 「任务列表」浮动竖条（2026-10-31）：该员工在各群聊的当前任务 ─────────────────
-  const [tasksOpen, setTasksOpen] = useState(false)
+  // ── 「任务列表」右侧分屏视图（2026-12-05：从浮动竖条改到分屏，主子表展示）──────
+  const TASK_LIST_TAB_KEY = 'employee-task-list'
+  const TASK_LIST_TAB_LABEL = `任务列表 · ${employeeDisplayName(employee, employeeId)}`
+  /** 任务列表 tab 是否激活（决定数据轮询：只有真正在看才拉）。 */
+  const [tasksTabActive, setTasksTabActive] = useState(false)
   const [empTasks, setEmpTasks] = useState<TeamTaskWire[]>([])
   const [stopBusyId, setStopBusyId] = useState<string | null>(null)
   /** 执行人 / 群聊显示名（面板打开时拉一次；员工改名低频，不轮询）。 */
   const [taskNames, setTaskNames] = useState<{ emp: Record<string, string>; team: Record<string, string> }>({ emp: {}, team: {} })
+  /** 打开任务列表：在右侧分屏开自定义 tab（已存在则激活）。 */
+  const openTaskListTab = (): void => {
+    split.openTab({ kind: 'custom', key: TASK_LIST_TAB_KEY, label: TASK_LIST_TAB_LABEL })
+    setTasksTabActive(true)
+  }
+  /** 同步 tab 激活态（切 tab / 关闭 / 收起分屏都停轮询）。 */
   useEffect(() => {
-    if (!tasksOpen) return
+    const sync = () => {
+      const s = splitRef.current
+      setTasksTabActive(s.open && s.activeTarget?.kind === 'custom' && s.activeTarget.key === TASK_LIST_TAB_KEY)
+    }
+    sync()
+    const t = window.setInterval(sync, 200)
+    return () => window.clearInterval(t)
+  }, [])
+  useEffect(() => {
+    if (!tasksTabActive) return
     let alive = true
     const load = () => {
       // 任务↔会话隔离（2026-11-04）：单聊任务列表只显示「本单聊里派出来的任务」
@@ -753,9 +774,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
     load()
     const t = setInterval(load, 10000)
     return () => { alive = false; clearInterval(t) }
-  }, [rpc, employeeId, tasksOpen])
+  }, [rpc, employeeId, tasksTabActive])
   useEffect(() => {
-    if (!tasksOpen) return
+    if (!tasksTabActive) return
     let alive = true
     Promise.all([rpc.employeeList().catch(() => []), rpc.teamList().catch(() => [])])
       .then(([es, ts]) => {
@@ -767,7 +788,7 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         setTaskNames({ emp, team })
       })
     return () => { alive = false }
-  }, [rpc, tasksOpen])
+  }, [rpc, tasksTabActive])
   /** 执行中（非终态）+ 历史任务（终态）；执行中按开工时间倒序，历史按创建时间倒序。 */
   const { activeEmpTasks, historyEmpTasks } = useMemo(() => {
     const active: TeamTaskWire[] = []
@@ -979,7 +1000,30 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
           左列仍是整块对话面板（头部 / tab / 消息流 / 输入框），右列是分屏横条 + 正文。
           左列被标成 `data-dasep-chat-messages`（SplitLayout 默认打），
           因此只有「消息区里的网址 / 文件」会在分屏打开，头部按钮、任务面板等仍走系统程序。 */}
-      <SplitLayout workspace={split}>
+      <SplitLayout workspace={split} renderCustom={(target) =>
+        target.kind === 'custom' && target.key === TASK_LIST_TAB_KEY ? (
+          <TaskListPanel
+            title={`${employee?.name ?? '员工'} 的任务`}
+            activeTasks={activeEmpTasks}
+            historyTasks={historyEmpTasks}
+            empNameOf={(id) => (id === null ? '未分配' : (taskNames.emp[id] ?? '未知员工'))}
+            teamNameOf={(id) => taskNames.team[id] ?? ''}
+            stopBusyId={stopBusyId}
+            embedded
+            onClose={() => split.closeTab(split.activeTabId ?? '')}
+            onStop={(t) => void stopTask(t)}
+            onOpenTask={onOpenTask}
+            onQuote={(t) => quoteReply({
+              messageId: null,
+              seq: null,
+              role: 'ai',
+              from: 'external',
+              sourceLabel: `任务 · ${t.ownerId === null ? '未分配' : (taskNames.emp[t.ownerId] ?? '未知员工')}`,
+              text: `[任务] ${t.title}`,
+            })}
+          />
+        ) : null
+      }>
       <div className={styles.chatHead}>
         {avatarNode}
         <span className={styles.chatTitle}>
@@ -1048,9 +1092,9 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
             </button>
             <button
               type="button"
-              className={tasksOpen ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
-              title="查看该员工进行中的任务（标题 / 状态 / 执行耗时 / 执行人；行尾 ⋮ 可详细 / 叫停 / 引用回复）"
-              onClick={() => setTasksOpen((v) => !v)}
+              className={tasksTabActive ? `${styles.headGhost} ${styles.headGhostOn}` : styles.headGhost}
+              title="在右侧分屏打开该员工的任务列表（主子表：标题 / 状态 / 执行耗时 / 执行人）"
+              onClick={openTaskListTab}
             >
               {ICONS['filecheck']}
               任务列表
@@ -1285,28 +1329,6 @@ export default function ChatPanel({ employeeId, employee, rpc, taskId, onClose, 
         }
       />
       </>
-      )}
-      {/* 任务列表浮动竖条（悬浮在聊天区右上；该员工跨群聊的当前任务） */}
-      {tasksOpen && (
-        <TaskListPanel
-          title={`${employee?.name ?? '员工'} 的任务`}
-          activeTasks={activeEmpTasks}
-          historyTasks={historyEmpTasks}
-          empNameOf={(id) => (id === null ? '未分配' : (taskNames.emp[id] ?? '未知员工'))}
-          teamNameOf={(id) => taskNames.team[id] ?? ''}
-          stopBusyId={stopBusyId}
-          onClose={() => setTasksOpen(false)}
-          onStop={(t) => void stopTask(t)}
-          onOpenTask={onOpenTask}
-          onQuote={(t) => quoteReply({
-            messageId: null,
-            seq: null,
-            role: 'ai',
-            from: 'external',
-            sourceLabel: `任务 · ${t.ownerId === null ? '未分配' : (taskNames.emp[t.ownerId] ?? '未知员工')}`,
-            text: `[任务] ${t.title}`,
-          })}
-        />
       )}
       </SplitLayout>
     </ChatDropZone>

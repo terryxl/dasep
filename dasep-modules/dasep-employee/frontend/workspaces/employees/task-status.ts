@@ -12,7 +12,7 @@ import type { TeamTaskWire } from './services/employee.rpc'
  * 这里只做语义判定，不碰样式：各组件自己的 `module.scss` 类名不同，
  * 由调用方把 phase 映射到自己的类，避免把 CSS Modules 的类名绑进公共判定。
  */
-export type TaskPhase = 'cancelled' | 'dead_letter' | 'submitted' | 'dispatch' | 'waiting' | 'rework' | 'blocked' | 'pending' | 'in_progress' | 'completed'
+export type TaskPhase = 'cancelled' | 'dead_letter' | 'submitted' | 'dispatch' | 'waiting' | 'rework' | 'blocked' | 'assigned' | 'pending' | 'in_progress' | 'completed'
 
 /**
  * 阶段判定。优先级按「谁在等谁」排：
@@ -44,6 +44,9 @@ export function taskPhase(
   // 判据必须同时要「有负责人」+「有前置依赖」：只有依赖没负责人 = 真·待认领，只有负责人没依赖
   // = 已指派但没人认领（也是待认领），都不能算「等待前置」。
   if (t.status === 'pending' && (t.ownerId ?? null) !== null && (t.blockedBy?.length ?? 0) > 0) return 'blocked'
+  // 已指派待开工（2026-12-05）：负责人已经定了、也没有前置依赖，只是还没人点认领。
+  // 这和「待认领」（ownerId 为空、谁都可以接）是两回事，不能混用一个文案。
+  if (t.status === 'pending' && (t.ownerId ?? null) !== null) return 'assigned'
   if (t.status === 'pending') return 'pending'
   // 等待答复：员工卡住了、把人问住，任务挂起（SLA 暂停）。说成「进行中」会让真人以为
   // 活在他那儿正常推进，其实就是没人回他一句话 —— 这是最该被发现的一种「停」。
@@ -66,6 +69,7 @@ export const TASK_PHASE_LABEL: Record<TaskPhase, string> = {
   waiting: '等待答复',
   rework: '返工中',
   blocked: '等待前置',
+  assigned: '待开工',
   pending: '待认领',
   in_progress: '进行中',
   completed: '已完成',
@@ -115,8 +119,12 @@ export const TASK_PHASE_HELP: Record<TaskPhase, TaskPhaseHelp> = {
     meaning: '负责人已经指派好了，但这条任务是串行链上的一环，要等它前面的任务完成才会自动开工。派活时对带前置依赖的子任务刻意先不认领，前置一收口就会自动解锁并叫醒负责人——不是没人接，也不是卡住了。',
     next: '不用操作，也不用重新派人或 @ 催。想看为什么还没动，点「查看」打开任务详情里的依赖链；前面的任务一完成，这条会自动变成「进行中」。',
   },
+  assigned: {
+    meaning: '负责人已经指派好了（负责人列有名字），只是还没点认领开工。它和「待认领」不同：待认领是真没人接、负责人列为空；这条已经有人负责，只是还没动手。',
+    next: '等负责人开工即可；急用可在详情页点「对话」催他。超过时限会被 SLA 催办并自动回收。',
+  },
   pending: {
-    meaning: '任务已发布但还没员工认领。注意和「待派发」的区别：那是管家草案等人批准，这是公开等人接；和「等待前置」也不同，那条已经有负责人、只是在等前置任务。',
+    meaning: '任务已发布但**负责人列为空**，还没有员工认领。注意和「待派发」的区别：那是管家草案等人批准；和「等待前置 / 待开工」也不同，那两条已经有负责人。群调度者（管家）不是执行人，不算负责人。',
     next: '等员工自行认领；急用可在群里 @ 指定员工，或用「发布任务」重新指派。超过时限会被 SLA 催办并自动回收。',
   },
   in_progress: {
@@ -127,6 +135,49 @@ export const TASK_PHASE_HELP: Record<TaskPhase, TaskPhaseHelp> = {
     meaning: '真正完成（验收通过或无需验收直接结算），后继串行任务已解锁。叫停 / 死信是独立终态，不会显示成这个。',
     next: '无需操作。点「产物」可取交付文件归档。',
   },
+}
+
+/**
+ * `#` 历史任务引用弹层的状态判定入参（2026-12-05）。
+ *
+ * 后端 `employee/taskRefs` 只带回判定所需的**原始字段**，且老数据/旧后端可能全缺 —— 所以字段
+ * 全部可选。这里统一补全默认值后交给 `taskPhase`，保证弹层和任务板/详情/任务列表说的是
+ * 同一套中文状态，不在弹层里另写一份映射。
+ */
+export interface TaskRefStatusInput {
+  status?: 'pending' | 'in_progress' | 'completed' | 'cancelled' | 'dead_letter'
+  reviewState?: 'submitted' | 'accepted' | 'rejected' | null
+  dispatchState?: 'proposed' | 'approved' | 'rejected' | null
+  cancelledAt?: number | null
+  askState?: 'waiting' | null
+  blockedBy?: string[]
+  ownerId?: string | null
+}
+
+/** `#` 弹层状态阶段：复用唯一判定口径 taskPhase。缺字段按「待认领」兜底。 */
+export function taskRefPhase(input: TaskRefStatusInput): TaskPhase {
+  return taskPhase({
+    status: input.status ?? 'pending',
+    reviewState: input.reviewState ?? null,
+    dispatchState: input.dispatchState ?? null,
+    cancelledAt: input.cancelledAt ?? null,
+    askState: input.askState ?? null,
+    blockedBy: input.blockedBy ?? [],
+    ownerId: input.ownerId ?? null,
+  })
+}
+
+/** `#` 弹层状态标签文案（与任务板同一份 TASK_PHASE_LABEL）。 */
+export function taskRefPhaseLabel(input: TaskRefStatusInput): string {
+  return TASK_PHASE_LABEL[taskRefPhase(input)]
+}
+
+/** 状态标签配色分档：进行中/返工=run(绿)，终态=done(灰/蓝)，其余=wait(黄)。 */
+export function taskRefPhaseTone(input: TaskRefStatusInput): 'run' | 'wait' | 'done' {
+  const phase = taskRefPhase(input)
+  if (phase === 'in_progress' || phase === 'rework') return 'run'
+  if (isTerminalPhase(phase)) return 'done'
+  return 'wait'
 }
 
 /**

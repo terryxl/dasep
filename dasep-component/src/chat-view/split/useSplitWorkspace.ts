@@ -116,7 +116,13 @@ export function useSplitWorkspace(): SplitWorkspaceApi {
 
   const copyContent = useCallback(async () => {
     const active = tabsRef.current.find((t) => t.id === activeTabId)?.target ?? null
-    const fallback = active === null ? '' : active.kind === 'url' ? active.url : active.path
+    const fallback = active === null
+      ? ''
+      : active.kind === 'url'
+        ? active.url
+        : active.kind === 'custom'
+          ? active.label
+          : active.path
     const text = contentRef.current !== '' ? contentRef.current : fallback
     if (text === '') return
     try {
