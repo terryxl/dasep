@@ -3283,6 +3283,12 @@ button.chatMentionHead {
   transform: rotate(90deg);
 }
 
+/* 无子任务的主任务：箭头隐形占位（同宽），不可见不可点，只保证标题与有子任务的行对齐。 */
+.taskChevronGhost {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* 子任务缩进占位（比折叠箭头更宽，标题层级一眼可见） */
 .taskSubIndent {
   flex: 0 0 32px;
@@ -4508,6 +4514,173 @@ button.chatMentionHead {
   font-size: 12px;
   color: var(--text-3);
   white-space: nowrap;
+}
+
+/* ── 历史产物页：目录浏览（2026-12-07）──
+   与「产物」平铺列表分开：像资源管理器那样逐层显示当前目录的下一级文件与目录，
+   顶部下拉联动团队/员工，当前目录行点击在资源管理器打开。
+   下拉用固定宽度（不复用 .boardTargetSelect 的 flex:1），避免把标题/计数挤出头部。 */
+
+/* 头部筛选下拉：固定宽度，随筛选目标切换工作空间。 */
+.histTargetSelect {
+  flex: 0 0 auto;
+  width: 168px;
+  min-width: 120px;
+  height: 30px;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: solid 1px var(--line-soft);
+  border-radius: 9px;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0 8px;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+
+  &:hover {
+    border-color: var(--line);
+  }
+
+  &:focus {
+    border-color: var(--brand);
+    box-shadow: 0 0 0 3px var(--brand-14);
+  }
+}
+
+/* 行内图标（文件夹 / 文件）：与文字基线对齐，撑开固定宽度。 */
+.histIcon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 2px;
+  color: var(--text-3);
+  vertical-align: middle;
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+/* 目录导航行：返回上级 + 面包屑。 */
+.histNav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+.histUpBtn {
+  flex: 0 0 auto;
+  border: solid 1px var(--line-soft);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    border-color: var(--brand);
+    color: var(--brand);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+}
+
+.histCrumbs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.histCrumbWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.histCrumb {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 2px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+
+  &:hover {
+    color: var(--brand);
+  }
+}
+
+.histCrumbSep {
+  color: var(--text-3);
+  font-size: 12px;
+  user-select: none;
+}
+
+/* 当前所在目录行（诉求 2）：整行可点，在资源管理器中打开该目录。 */
+.histCwd {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  border: solid 1px var(--line-soft);
+  border-radius: 10px;
+  background: var(--white-07);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 8px 12px;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--brand);
+  }
+
+  .histIcon {
+    color: var(--brand);
+  }
+}
+
+.histCwdPath {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.histCwdHint {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-size: 11px;
 }
 
 /* ── 头部「发布任务」主按钮（品牌色胶囊） ── */

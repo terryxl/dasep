@@ -997,6 +997,40 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             return after.length > 0 && after[0]!.n > 0
         },
 
+        async reviveForRetry(id, expectedRevision, ownerId) {
+            assertValidTaskId(id)
+            assertValidTaskId(ownerId)
+            await assertOwnerClaimable(ownerId)
+            // 2026-12-07 用户拍板：引用历史任务「重试」= 复活**原任务**，不新建一条标题叫「重试」的活。
+            // 仅终态可复活（在飞任务的重试走已有自动重试/续轮，不在这里改状态）；
+            // 清 dead_letter / cancelled_at / 交付与等待态 / last_error，让任务干净地重新开工。
+            // retry_count 保留：它是累计失败次数（S35 看门狗按它判死信），清零会让统计失真；
+            // 「执行 N 次」由 dasep_task_attempt 行记录，调用方随后 startAttempt(source='retry')。
+            const sql =
+                "UPDATE dasep_task SET status = 'in_progress', dead_letter = 0, cancelled_at = NULL, " +
+                'owner_id = ?, claimed_at = strftime(\'%s\',\'now\') * 1000, last_error = NULL, ' +
+                'review_state = NULL, submitted_at = NULL, reviewed_at = NULL, reviewed_by = NULL, review_note = NULL, result_summary = NULL, ' +
+                'ask_state = NULL, ask_question = NULL, asked_at = NULL, asked_to = NULL, sla_state = NULL, ' +
+                "revision = revision + 1, updated_at = strftime('%s','now') * 1000, activity_at = strftime('%s','now') * 1000, state_changed_at = strftime('%s','now') * 1000 " +
+                "WHERE id = ? AND revision = ? AND status IN ('dead_letter','cancelled','completed')"
+            const revived = await casUpdate(
+                id,
+                expectedRevision,
+                sql,
+                [ownerId, id, expectedRevision],
+                '不允许复活重试（须终态：死信 / 已叫停 / 已完成）',
+            )
+            try {
+                await insertAttempt(db, { taskId: id, employeeId: ownerId, source: 'retry' })
+            } catch (err) {
+                log().warn('复活重试记录执行历史失败（不影响开工）', {
+                    where: `${WHERE.file}#reviveForRetry().insertAttempt`,
+                    fields: { taskId: id, ownerId, error: String(err) },
+                })
+            }
+            return revived
+        },
+
         async touchActivity(id) {
             assertValidTaskId(id)
             // 旁路心跳：不看 revision（不与业务 CAS 打架）、不刷 state_changed_at / updated_at /

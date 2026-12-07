@@ -628,14 +628,19 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         {/* 任务名称（固定列宽）：主任务带折叠箭头；子任务缩进（状态在「状态」列） */}
         <span className={styles.taskCellName} title={t.title}>
           {isMain ? (
-            <button
-              type="button"
-              className={isOpen ? `${styles.taskChevron} ${styles.taskChevronOpen}` : styles.taskChevron}
-              title={isOpen ? '收起子任务' : `展开 ${childCount} 个子任务`}
-              onClick={() => toggleExpand(t.id)}
-            >
-              ›
-            </button>
+            childCount > 0 ? (
+              <button
+                type="button"
+                className={isOpen ? `${styles.taskChevron} ${styles.taskChevronOpen}` : styles.taskChevron}
+                title={isOpen ? '收起子任务' : `展开 ${childCount} 个子任务`}
+                onClick={() => toggleExpand(t.id)}
+              >
+                ›
+              </button>
+            ) : (
+              /* 无子任务：不渲染可点箭头，只留等宽隐形占位，标题与有子任务的行对齐（2026-12-07）。 */
+              <span className={`${styles.taskChevron} ${styles.taskChevronGhost}`} aria-hidden="true">›</span>
+            )
           ) : (
             <span className={styles.taskSubIndent} aria-hidden="true" />
           )}

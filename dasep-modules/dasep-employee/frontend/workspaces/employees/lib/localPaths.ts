@@ -101,3 +101,47 @@ export function joinArtifactPath(root: string, rel: string): string {
   const sep = /^([a-zA-Z]:|\\\\)/.test(cleanRoot) || cleanRoot.includes('\\') ? '\\' : '/'
   return `${cleanRoot}${sep}${rel.replace(/\//g, sep)}`
 }
+
+/**
+ * 列一个本地目录的**直接子项**（目录 + 文件，只一层，不递归）。
+ *
+ * 走 DSH 宿主桥 `dasep/fs/listLocalDir`（`dasep-desktop/host/dasep-tools.ts` 的
+ * LOCAL_METHODS，与 revealPath / openFileAtLine 挂在同一个 `/api/dasep/*` 前缀路由）。
+ * 分屏「工作目录」视图用的就是这个能力；历史产物页复用来显示**真实目录**（含空目录，
+ * 递归扫文件做不到），2026-12-07。
+ *
+ * 与 `revealLocalPath` 的区别：这里只读目录、不改系统状态，且**必须显式降级**——
+ * 浏览器预览 / 老版本壳没这个本地方法时会抛，返回 ok:false 让调用方回退到
+ * 「用 workspaceArtifacts 全量文件在前端聚合目录树」，绝不白屏。
+ */
+export interface ArtifactDirEntry {
+  name: string
+  /** 绝对路径。 */
+  path: string
+  isDir: boolean
+  hidden: boolean
+}
+
+export interface ArtifactDirListing {
+  ok: boolean
+  path: string
+  entries: ArtifactDirEntry[]
+  error?: string
+}
+
+/** `dasep/fs/listLocalDir` 完整 method（channel `dasep` + 裸方法名）。 */
+const LIST_LOCAL_DIR_METHOD = 'dasep/fs/listLocalDir'
+
+export async function listArtifactDir(absDir: string): Promise<ArtifactDirListing> {
+  try {
+    const rpc = createDshRpc()
+    const res = await rpc.call<ArtifactDirListing>(LIST_LOCAL_DIR_METHOD, { args: { path: absDir } })
+    if (typeof res?.ok !== 'boolean' || !Array.isArray(res.entries)) {
+      return { ok: false, path: absDir, entries: [], error: '宿主返回的目录数据格式不正确' }
+    }
+    return res
+  } catch (err) {
+    // 浏览器预览（无 DSH 同源后端）/ 老壳未注册该本地方法 → 降级信号，由调用方兜底。
+    return { ok: false, path: absDir, entries: [], error: err instanceof Error ? err.message : String(err) }
+  }
+}

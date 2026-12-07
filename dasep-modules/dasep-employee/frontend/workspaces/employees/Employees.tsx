@@ -53,6 +53,8 @@ const TaskBoardPanel = lazy(() => import('./TaskBoardPanel'))
 const TaskPublishPage = lazy(() => import('./TaskPublishPage'))
 const TaskDetailPage = lazy(() => import('./TaskDetailPage'))
 const TaskArtifactsPage = lazy(() => import('./TaskArtifactsPage'))
+// 历史产物 = 目录浏览版（2026-12-07）；taskId 模式的「产物」仍走 TaskArtifactsPage。
+const HistoryArtifactsPage = lazy(() => import('./HistoryArtifactsPage'))
 const TaskAuditPage = lazy(() => import('./TaskAuditPage'))
 const EmployeeWizard = lazy(() => import('./EmployeeWizard'))
 const EmpSettingDialog = lazy(() => import('./EmpSettingDialog'))
@@ -864,9 +866,8 @@ export default function Employees() {
               />
             )}
             {boardPage.name === 'historyArtifacts' && (
-              <TaskArtifactsPage
-                historyTarget={boardPage.target}
-                historyName={boardPage.targetName}
+              <HistoryArtifactsPage
+                initialTarget={boardPage.target}
                 rpc={rpc}
                 onBack={() => setBoardPage({ name: 'list' })}
               />

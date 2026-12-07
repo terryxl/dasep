@@ -272,7 +272,7 @@ function FileView({
   )
 }
 
-/** 目录浏览视图：列一层目录，点子目录进入、点文件在分屏内打开。 */
+/** 目录浏览视图：**就地树形展开**——文件夹点击只在当前树里展开 / 收起下级（不新开 tab、不切目标）；点文件才在分屏内预览。 */
 function DirView({
   path,
   refreshToken,
@@ -308,8 +308,9 @@ function DirView({
     return () => { alive = false }
   }, [path, refreshToken])
 
-  const open = (e: LocalDirEntry): void => {
-    onOpenTarget?.(e.isDir ? { kind: 'folder', path: e.path } : { kind: 'file', path: e.path })
+  /** 只有文件才打开分屏目标；文件夹走节点自己的展开/收起。 */
+  const openFile = (filePath: string): void => {
+    onOpenTarget?.({ kind: 'file', path: filePath })
   }
 
   return (
@@ -326,11 +327,96 @@ function DirView({
         <div className={css.empty}><p className={css.emptyHint}>该目录下没有文件或子文件夹</p></div>
       )}
       {entries?.map((e) => (
-        <button key={e.path} type="button" className={css.dirRow} onClick={() => open(e)}>
-          <span className={css.dirRowIcon}>{ICONS[e.isDir ? 'folder' : 'filetext']}</span>
-          <span className={css.dirRowName}>{e.name}</span>
-        </button>
+        <DirTreeNode key={e.path} entry={e} depth={0} onOpenFile={openFile} />
       ))}
+    </div>
+  )
+}
+
+/** 树节点：文件夹就地展开/收起（懒加载下级）；文件点击在分屏打开。 */
+function DirTreeNode({
+  entry,
+  depth,
+  onOpenFile,
+}: {
+  entry: LocalDirEntry
+  depth: number
+  onOpenFile: (path: string) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [children, setChildren] = useState<LocalDirEntry[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const loadChildren = (): void => {
+    let alive = true
+    setError(null)
+    rpc
+      .listLocalDir(entry.path)
+      .then((res) => {
+        if (!alive) return
+        if (!res.ok) {
+          setError(res.error ?? '读取目录失败')
+          return
+        }
+        setChildren(res.entries.filter((e) => !e.hidden))
+      })
+      .catch((err: unknown) => {
+        if (!alive) return
+        setError(err instanceof Error ? err.message : String(err))
+      })
+  }
+
+  const toggle = (): void => {
+    if (!entry.isDir) {
+      onOpenFile(entry.path)
+      return
+    }
+    if (expanded) {
+      setExpanded(false)
+      return
+    }
+    // 已拉到子目录就不回源：收起再展开只就地复用缓存；失败（children 仍为 null）允许重试。
+    if (children === null) loadChildren()
+    setExpanded(true)
+  }
+
+  return (
+    <div>
+      <div
+        role="button"
+        tabIndex={0}
+        className={css.dirRow}
+        style={{ paddingLeft: `${14 + depth * 16}px` }}
+        onClick={toggle}
+        onKeyDown={(ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault()
+            toggle()
+          }
+        }}
+      >
+        {entry.isDir ? (
+          <span className={expanded ? `${css.dirCaret} ${css.dirCaretOpen}` : css.dirCaret}>
+            {ICONS.down}
+          </span>
+        ) : (
+          <span className={css.dirCaret} aria-hidden="true" />
+        )}
+        <span className={css.dirRowIcon}>{ICONS[entry.isDir ? 'folder' : 'filetext']}</span>
+        <span className={css.dirRowName}>{entry.name}</span>
+      </div>
+      {entry.isDir && expanded && (
+        <div className={css.dirChildren}>
+          {error !== null && <div className={css.dirMuted}>读取子目录失败：{error}</div>}
+          {error === null && children === null && <div className={css.loading}>读取中…</div>}
+          {error === null && children !== null && children.length === 0 && (
+            <div className={css.dirMuted}>（空文件夹）</div>
+          )}
+          {children?.map((c) => (
+            <DirTreeNode key={c.path} entry={c} depth={depth + 1} onOpenFile={onOpenFile} />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

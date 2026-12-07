@@ -46,6 +46,8 @@ import type { MatchScore } from './matching.js'
 // 与「没人指定时挑谁」的 scoreEmployee（相对排序、含负载/成功率）是两件事，不要混用。
 import { capabilityFit } from './domain/capability-domain.ts'
 import { taskRefsOf } from './domain/task-ref-routing.ts'
+// 2026-12-07：引用任务 +「重试/继续」空指令 → 复活原任务，不新建（goalFromIntentText 同源词表）。
+import { isRetryDirective } from './lead-intent-assignee-chooser.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { createDmChatService } from './dm-chat-service.ts'
 import { afterAccept, afterComplete, announceReviewed, approveAndStart, cancelDependentsOf, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
@@ -2949,6 +2951,46 @@ export function employeeChannelMethods(
                     await sayAsEmployee(emp, `这条活我没接住（${err instanceof Error ? err.message : String(err)}），消息已保留在群里，可稍后再发一次或 @ 指定同事。`)
                 }
                 return
+            }
+            // 2026-12-07 用户拍板：引用历史任务 +「重试/继续」空指令 = **复活原任务**，
+            // 不是新建一条标题叫「重试」的活。原任务（死信/已叫停/已完成）状态直接改回 in_progress，
+            // 重试次数与执行历史由 dasep_task_attempt 累加（原任务上继续计数，不另起新任务从 1 开始）。
+            // 只认「引用了任务 id」且正文是空指令；带新指令的引用仍按新任务派活（真人新需求优先）。
+            // 必须在 lead 直投之后（管家不承接任务）、常规新建之前。
+            if (opts.viaQuote && isRetryDirective(content) && refTaskIds.length > 0) {
+              let revived = false
+              for (const taskId of refTaskIds) {
+                const origin = await taskBoardStore.get(taskId).catch(() => undefined)
+                if (origin === undefined || origin.teamId !== teamId) continue
+                // 只复活指派给该员工的任务（L0 已把执行者路由到他）；未分配 / 别人的任务不碰。
+                if (origin.ownerId !== emp.id) continue
+                try {
+                  const task = await taskBoardStore.reviveForRetry(origin.id, origin.revision, emp.id)
+                  const fromId = lead.leadEmployeeId ?? emp.id
+                  await mailboxService.dispatchTask(emp.id, fromId, { id: task.id, title: task.title, teamId })
+                  await chatStore.send({
+                    teamId,
+                    senderKind: 'human',
+                    senderId: SYSTEM_USER_ID,
+                    senderName: '助理',
+                    content: `任务「${task.title}」已恢复为进行中，由 ${emp.name} 继续执行；执行次数与历史在原任务上累计。`,
+                  })
+                  auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/revive-retry', target: task.title, detailJson: JSON.stringify({ taskId: task.id, ownerId: emp.id, fromStatus: origin.status }) })
+                  log().info('引用任务重试 → 原任务复活并投喂（未新建任务）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.reviveRetry',
+                    fields: { teamId, taskId: task.id, ownerId: emp.id, fromStatus: origin.status, refCount: refTaskIds.length },
+                  })
+                  revived = true
+                  break
+                } catch (err) {
+                  // 复活失败（并发已改状态 / 投喂失败）→ 不 silently 丢消息，落到下面的常规新建兜底。
+                  log().warn('引用任务复活失败（回落常规派发）', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.reviveRetryFallback',
+                    fields: { taskId: origin.id, ownerId: emp.id, error: String(err) },
+                  })
+                }
+              }
+              if (revived) return
             }
             try {
               // P0-3 精确去重（2026-10-31）：同一条群聊消息派给同一员工，无论因重试/重启恢复/并发被处理几次，

@@ -248,24 +248,36 @@ export default function TeamPanel({ team, rpc, onRenameTeam, onOpenTask, onOpenE
     api.openTab({ kind: 'custom', key: TASK_LIST_TAB_KEY, label: TASK_LIST_TAB_LABEL })
     setTasksTabActive(true)
   }
-  /** 同步「任务列表 tab 是否激活」：切到别的 tab / 关闭 / 收起分屏都停轮询。 */
+  /** 同步「任务列表 tab 是否激活」：切到别的 tab / 关闭 / 收起分屏都停轮询。
+   *  注意：`splitApiRef.current` 由 TeamChat 稍后经 onSplitApi 回传，挂载那一刻可能还是 null；
+   *  因此每拍都从 ref 重新读最新 API，不能在首次 null 时直接 return 后就不再重试 ——
+   *  否则恢复 / 预置打开的任务面板永远判为未激活，任务拉取 effect 永不触发，面板空显。 */
   useEffect(() => {
-    const api = splitApiRef.current
-    if (api === null) return
-    const sync = () => setTasksTabActive(
-      api.open && api.activeTarget?.kind === 'custom' && api.activeTarget.key === TASK_LIST_TAB_KEY,
-    )
+    let alive = true
+    const sync = () => {
+      if (!alive) return
+      const api = splitApiRef.current
+      if (api === null) return
+      setTasksTabActive(
+        api.open && api.activeTarget?.kind === 'custom' && api.activeTarget.key === TASK_LIST_TAB_KEY,
+      )
+    }
     sync()
     // 分屏状态是自 hook 的 useState，没有订阅：用轻量轮询跟随（与 10s 数据拉取独立，200ms 无感）。
     const t = window.setInterval(sync, 200)
-    return () => window.clearInterval(t)
+    return () => { alive = false; window.clearInterval(t) }
   }, [])
   /** tab 激活才拉：10s 轮询群聊任务。 */
   useEffect(() => {
     if (!tasksTabActive) return
     let alive = true
     const load = () => {
-      rpc.taskList(team.id).then((l) => { if (alive) setTeamTasks(l) }).catch(() => { /* 拉失败保留旧数据 */ })
+      rpc.taskList(team.id)
+        .then((l) => { if (alive) setTeamTasks(l) })
+        .catch((err) => {
+          // 拉失败保留旧数据；控制台留痕，避免面板空显时无从判断是「真没任务」还是「拉取失败」。
+          console.warn('[TeamPanel] taskList 拉取失败，保留现有任务列表：', err)
+        })
     }
     load()
     const t = setInterval(load, 10000)

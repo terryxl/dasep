@@ -255,9 +255,32 @@ function clip(text: string, max: number): string {
  *   · 正文是空指令 → 从引用块里挖「任务『XXX』」；挖不到就退而取含「任务/前端/开发」等
  *     目标语义的一整句；都没有才保留原空指令（绝不臆造）。
  */
-const EMPTY_DIRECTIVES: readonly string[] = [
+export const EMPTY_DIRECTIVES: readonly string[] = [
     '重试', '继续', '再试', '再试一次', '重试一下', '重来', 'go', 'retry', 'continue',
 ]
+
+/**
+ * 「重试 / 继续 / 再试」类**空指令**判据（剥掉引用块后判定）。
+ *
+ * 2026-12-07 用户拍板：引用历史任务 + 空指令 = 复活原任务，不新建「重试」任务。
+ * 允许带语气词与指代后缀（真实输入多为「重试这个任务」「麻烦再试一次」「继续吧」），
+ * 因此不用严格相等（那会漏掉绝大多数真实重试）；但**只要带了新指令就 false** ——
+ * 「重试，但这次改用 Vite 5」「重试这个任务，只做首页」是新需求，按新任务派活。
+ * 核心词与 EMPTY_DIRECTIVES 保持同步（tests 里有防漂移断言）。
+ */
+// 尾部只允许：空白 / 标点 / 语气与指代虚词，且可任意组合（「重试这个任务 吧」也命中）。
+// 一旦出现实义新指令（「重试，但这次改用 Vite 5」）就匹配失败 —— 那是新需求，按新任务派。
+const RETRY_TAIL = '(?:[\\s，,。.！!？?、~～…:：;；—\\-]|一下|一次|这个任务|这个活|这个|这活|任务|它|吧|呢|啦|呗|哈|啊|下|遍|试试|看看|一把)*'
+const RETRY_DIRECTIVE_RE = new RegExp(
+    `^(?:请|麻烦|帮我|再|来|就|那|好|然后|直接)*\\s*` +
+    `(?:重试|继续|再试|重来|go|retry|continue)` +
+    RETRY_TAIL + '$',
+)
+
+export function isRetryDirective(text: string): boolean {
+    const body = splitQuotes(typeof text === 'string' ? text : '').body.trim().toLowerCase()
+    return body !== '' && RETRY_DIRECTIVE_RE.test(body)
+}
 
 export function goalFromIntentText(originalText: string): string {
     const { quotes, body } = splitQuotes(originalText ?? '')

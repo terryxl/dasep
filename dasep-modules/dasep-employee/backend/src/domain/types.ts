@@ -1164,6 +1164,14 @@ export interface ITaskBoardStore {
     /** S35 容错闭环：置死信（dead_letter=1 + status='dead_letter'；仅未结算任务可写）。 */
     markDeadLetter(id: string, reason: string): Promise<boolean>
     /**
+     * 2026-12-07 真人「引用原任务 + 重试」→ 把**原任务**复活为 in_progress（不新建任务）。
+     *
+     * 仅终态（dead_letter / cancelled / completed）可复活；清死信/叫停标记、交付与等待态、
+     * last_error；**保留 retry_count**（重试次数是历史事实，交给 attempt 表累加；清零会让
+     * 「执行 N 次」与失败统计对不上）。调用方随后 startAttempt(source='retry') + dispatchTask。
+     */
+    reviveForRetry(id: string, expectedRevision: number, ownerId: string): Promise<TeamTask>
+    /**
      * 2026-11-07 心跳：记录一次「真实产出/活动」（员工在群里回话、流式产出落地等）。
      *
      * 刻意**不走 CAS、不看 revision**（旁路信号，不能和业务写互相挤掉）、不刷
