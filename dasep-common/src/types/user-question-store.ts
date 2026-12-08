@@ -34,6 +34,30 @@ interface PendingEntry {
 const pending = new Map<string, PendingEntry>()
 /** 无 UI 会话登记表（数字员工模块可 markHeadlessUserQuestionSession 登记）。 */
 const headlessSessions = new Set<string>()
+
+/**
+ * 问询收口钩子（2026-12-08）：回答 / 超时 / abort 三条路径统一触发一次，业务模块据此做
+ * **确定性副作用**（如「用户确认补 Shell 权限」→ 写员工能力白名单）。
+ *
+ * 为什么放在 store 的 `finish` 而不是 RPC 的 respond：超时是 timer 直接 finish 的，
+ * 不经过 respond RPC；只在 respond 挂钩会漏掉「超时默认放行」这条链路。
+ * 钩子是 fire-and-forget（内部自行 catch），绝不阻塞 Promise settle / 模型继续。
+ */
+export interface UserQuestionSettledEvent {
+    view: UserQuestionAskView
+    /** null = 会话被中止（signal abort）。 */
+    answer: UserQuestionAnswer | null
+    /** 超时按「跳过」settle 的标记（区别于真人点了跳过）。 */
+    viaTimeout: boolean
+}
+type UserQuestionSettledHook = (event: UserQuestionSettledEvent) => void
+const settledHooks = new Set<UserQuestionSettledHook>()
+
+/** 注册问询收口钩子，返回注销函数（进程级单例，与 pending 同进程）。 */
+export function setUserQuestionSettledHook(hook: UserQuestionSettledHook): () => void {
+    settledHooks.add(hook)
+    return () => { settledHooks.delete(hook) }
+}
 /**
  * 最近一次「用户真实作答」（超时 / 跳过不记，按 sessionId 覆盖）。
  * 2026-12-02：模型问询与后端确定性 chooser 会问同一件事（如「建前端员工」），
@@ -130,7 +154,7 @@ export function askUserQuestion(input: {
 
     return new Promise<UserQuestionAnswer | null>((resolve) => {
         let done = false
-        const finish = (answer: UserQuestionAnswer | null): void => {
+        const finish = (answer: UserQuestionAnswer | null, viaTimeout = false): void => {
             if (done) return
             done = true
             const entry = pending.get(id)
@@ -141,9 +165,17 @@ export function askUserQuestion(input: {
                 }
                 pending.delete(id)
             }
+            // 业务钩子 fire-and-forget：同步派发、各自 catch，绝不阻塞 settle / 模型继续。
+            for (const hook of settledHooks) {
+                try {
+                    hook({ view, answer, viaTimeout })
+                } catch {
+                    // 钩子异常不影响问询本身（与 approval/user-question 的 best-effort 口径一致）。
+                }
+            }
             resolve(answer)
         }
-        const timer = setTimeout(() => finish(skippedUserQuestionAnswer(questions)), timeoutMs)
+        const timer = setTimeout(() => finish(skippedUserQuestionAnswer(questions), true), timeoutMs)
         const entry: PendingEntry = { view, settle: finish, timer }
         if (input.signal !== undefined) {
             entry.signal = input.signal

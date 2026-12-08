@@ -481,7 +481,7 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             )
         },
 
-        async claim(id, expectedRevision, employeeId) {
+        async claim(id, expectedRevision, employeeId, callOpts) {
             assertValidTaskId(id)
             assertValidTaskId(employeeId)
             await assertOwnerClaimable(employeeId)
@@ -508,7 +508,9 @@ export function createTaskBoardStore(db: IAppDb, opts?: TaskBoardStoreOptions): 
             // F5（2026-10-31）回收冷却闸门：刚被 SLA 回收的任务，**原负责人**在冷却窗口内不得再认领。
             // 挡的是「认领 → 超时 → 回收 → 立刻又认领」的死循环（看门狗回收等于白做）。
             // 只约束原负责人：换人接手（Lead 改派 / 同事接力）不受影响 —— 那是正确解法。
-            const cooldownMs = opts?.reclaimCooldownMs?.() ?? 0
+            // 2026-12-07：per-call 豁免 —— Lead 主动改派 / 改派意图超时兜底退回原负责人时，
+            // 那是明确决策，不该被这道防「自动认领→超时→回收→立刻又自动认领」死循环的闸门拦死。
+            const cooldownMs = callOpts?.bypassReclaimCooldown === true ? 0 : (opts?.reclaimCooldownMs?.() ?? 0)
             if (
                 cooldownMs > 0 &&
                 task.lastReclaimOwnerId !== null &&

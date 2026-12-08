@@ -26,6 +26,9 @@ export * from './team-prompt.ts'
 export * from './employee-avatar.ts'
 export * from './configuredLlm.ts'
 export * from './task-fault.ts'
+// 2026-12-08：群聊「这条真人消息是不是在回答上一条追问」的续轮判据（纯函数）。
+// 「1 / 确认创建…」这类选项答复必须续给上面那位发言者，不能被当成寒暄零唤醒吞掉。
+export * from './reply-continuation.ts'
 export * from './employee-settings.ts'
 // G1（2026-11-01）：常驻职责（Routine）契约。
 export * from './routine.ts'

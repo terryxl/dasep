@@ -22,8 +22,12 @@ export interface LocalDirEntry {
     path: string
     /** 是否子目录。 */
     isDir: boolean
-    /** 是否隐藏（POSIX 以点开头；Windows 隐藏属性不暴露）。 */
-    hidden: boolean
+  /** 是否隐藏（POSIX 以点开头；Windows 隐藏属性不暴露）。 */
+  hidden: boolean
+  /** 直接子文件数（不含隐藏项；-1 = 目录不可读/未知）。只给 isDir 行填。 */
+  childFileCount?: number
+  /** 直接子文件夹数（不含隐藏项；-1 = 目录不可读/未知）。只给 isDir 行填。 */
+  childDirCount?: number
 }
 
 /** fs/listLocalDir 结果（**不抛**；`ok:false` 时 `error` 带原因，`entries` 为空数组）。 */

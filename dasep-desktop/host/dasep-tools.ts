@@ -166,6 +166,27 @@ const LOCAL_METHODS: Record<string, (args: Record<string, unknown>) => Promise<u
         hidden: d.name.startsWith('.'),
       }))
       entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name))
+      // 子项数量（2026-12-08）：给每个子目录补「直接子文件数 / 直接子文件夹数」，前端列表
+      // 直接显示，不必为每个文件夹再发一次列目录请求（N+1）。不递归、不计隐藏项；读不到
+      // 记 -1（UI 不显示数量，区别于「0 个子项」）。超大目录只算前 200 个，避免列目录卡住。
+      const counted = entries.filter((e) => e.isDir).slice(0, 200)
+      await Promise.all(counted.map(async (e) => {
+        try {
+          const kids = await readdir(e.path, { withFileTypes: true })
+          let files = 0
+          let dirs = 0
+          for (const k of kids) {
+            if (k.name.startsWith('.')) continue
+            if (k.isDirectory()) dirs += 1
+            else files += 1
+          }
+          e.childFileCount = files
+          e.childDirCount = dirs
+        } catch {
+          e.childFileCount = -1
+          e.childDirCount = -1
+        }
+      }))
       return { ok: true, path, entries } satisfies ListLocalDirResult
     } catch (error) {
       return {

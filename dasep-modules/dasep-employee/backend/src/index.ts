@@ -20,7 +20,7 @@ import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
 import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
-import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
+import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY, shouldReclaimTask, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
 // 2026-12-04：Lead 意图派活前的「是不是找错人」闸门（能力域判据与真人@直派共用同一份词表）。
 import { isImplementationMismatch } from './domain/capability-domain.ts'
 import { DEFAULT_LEAD_COLLAB_CAPABILITIES, DEFAULT_COLLAB_CAPABILITIES } from './domain/collab-capabilities.ts'
@@ -41,6 +41,9 @@ import { getEmployeeRunningTurns } from './employee-running-turns.js'
 // 2026-11-26 任务执行闭环：员工轮次结束后收口执行历史 / 失败自动重试 / 耗尽退回待认领。
 // 终态信号由 employee-assembly 产生（那边的 deps 里转发到本注册表）。
 import { setTaskTurnEndHook } from './employee-task-attempt-hook.ts'
+// 2026-12-08：引用已收回任务 +「重试」→ 弹「复用原任务」的负责人选择框（信号由 employee-rpc 转发）。
+import { setTaskRetryChooserHook } from './employee-task-retry-chooser-hook.ts'
+import { installCapabilityAskHook } from './employee-capability-ask-hook.ts'
 // 2026-12-01：员工明确拒接任务 → 立即回收 + 真人选人/建人问询（信号由 employee-reply 转发）。
 import { setTaskDeclineHook } from './employee-task-decline-hook.ts'
 import { createTaskDeclineReclaimer } from './task-decline-reclaim.ts'
@@ -1337,21 +1340,29 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     if (n > 0) log().info(`mailbox 崩溃恢复：重投 ${n} 条待投递消息`, { where: `${WHERE.file}#apply()`, recovered: n })
   })
   // ---------------------------------------------------------------------------
-  // 任务执行闭环（2026-11-26 用户口径：要根治 —— 员工轮次失败后任务不能永久卡在进行中）
+  // 任务执行闭环（2026-11-26 起；2026-12-08 按用户口径调整「失败归属」）
   //
-  // 此前断点：员工轮次失败只写群聊一条「回复失败」，**任务本身毫无感知**（既不记 last_error、
-  // 不重试、也不退回），SLA 又只看 activity_at，于是六条任务在 429 之后整整 35 分钟没人管。
-  // 现在：任务会话一轮结束 → ①收口执行历史；②失败则写 last_error + retry_count++；
-  // ③还有重试额度 → 退避后自动重投喂；④额度耗尽 → release 退回「待认领」并群播报。
+  // 2026-12-08 用户口径（本次调整，核心）：
+  //   · 「模型 / 网络 / 限流 / 超时」等**非员工问题**（turn-end 的 reply-error 全部属于这类）
+  //     → **绝不收回任务**：保留负责人不动，退避 30s/60s 重新投喂。现实里绝大多数失败是这一类。
+  //   · 只有「**员工做不了**」才收回：明确拒接走 task-decline（立即收回 + 弹选人框），
+  //     主动回报的业务失败由 S35 巡检收回（留原负责人）。守卫这里不掺和这两类。
+  //   · 每个任务**累计最多 MAX_TASK_RETRY 次执行**（含初次；按 dasep_task_attempt 行数计，
+  //     「收回 → 重新认领」后仍然累计）；上限用尽仍失败 → **终止（转死信）**，不再收回。
   //
-  // 口径：**叫停不是失败** —— `reply-stopped` 只收口历史，不重试、不退池（叫停是人的即时动作，
-  // 与重启无关）。`reply-truncated`（输出撞上限）同样只收口不重试，避免死循环。
+  // 口径：**叫停不是失败** —— `reply-stopped` 只收口历史，不重试、不退池。
+  //        `reply-truncated`（输出撞上限）同样只收口不重试，避免死循环。
   // ---------------------------------------------------------------------------
-  const TASK_FAIL_AUTO_RETRIES = 2 // 初次执行之外，自动重试 2 次（共 3 次尝试）
   const TASK_RETRY_BACKOFF_MS = 30_000 // 第 n 次重试前等 n×30s（给上游限流一点恢复时间）
+  // 守卫正在管的任务（安排退避重试后登记「到期时间」）：S35 巡检见到未到期的不再插手，
+  // 避免它抢在守卫前把任务 release 收回 / 按 business 直接死信（这正是「429 后被收回」的根因）。
+  // 进程重启后本表为空 → S35 按「无未结束 retry attempt」自行兜底重投喂，不会丢单。
+  const retryGuard = new Map<string, number>()
   setTaskTurnEndHook(async (ev) => {
     const board = taskBoardStore
     if (board === undefined || board === null) return
+    // 这一轮已经有终态 → 上一轮安排的重试已生效，撤销守卫标记（S35 可重新接管后续轮次）。
+    retryGuard.delete(ev.taskId)
     const outcome =
       ev.markerKind === null ? 'ok' : ev.markerKind === 'reply-stopped' ? 'stopped' : ev.markerKind === 'reply-truncated' ? 'truncated' : 'error'
     const reason = ev.markerKind === null ? null : (ev.message ?? '本轮执行失败（未给出原因）')
@@ -1372,18 +1383,29 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     try {
       failed = await board.progress(task.id, task.revision, { failed: { reason: reason ?? '本轮执行失败' } })
     } catch (err) {
-      // revision 变了（真人刚好在改任务）→ 这一轮不追，交给 SLA/看板。
+      // revision 变了（真人刚好在改任务）→ 这一轮不追，交给 S35/看板。
       log().warn('任务失败记账跳过（revision 冲突）', {
         where: `${WHERE.file}#apply().taskAttempt.progress`,
         fields: { taskId: ev.taskId, error: String(err) },
       })
       return
     }
-    const used = failed.retryCount
+    // ③ 累计执行次数（含初次、跨收回累计）：达到上限 → 终止；否则保留负责人退避重试。
+    let execCount = failed.retryCount
+    try {
+      const counted = await board.countAttempts([task.id])
+      const n = counted[task.id]
+      if (typeof n === 'number' && n > 0) execCount = n
+    } catch (err) {
+      log().warn('统计执行次数失败（退回 retry_count 口径）', {
+        where: `${WHERE.file}#apply().taskAttempt.countAttempts`,
+        fields: { taskId: ev.taskId, error: String(err) },
+      })
+    }
     const leadId = (await teamStore!.get(task.teamId).catch(() => undefined))?.leadEmployeeId ?? ev.employeeId
-    if (used <= TASK_FAIL_AUTO_RETRIES) {
-      // ③ 自动重试：先记一条 retry 执行历史，退避后重新投喂（投喂前再核一次归属）。
-      const delayMs = TASK_RETRY_BACKOFF_MS * used
+    if (execCount < MAX_TASK_RETRY) {
+      // ④ 非员工问题（模型/网络/限流/超时）→ **不收回**，保留负责人，退避后重新投喂。
+      const delayMs = TASK_RETRY_BACKOFF_MS * execCount
       try {
         await board.startAttempt({ taskId: task.id, employeeId: ev.employeeId, source: 'retry' })
       } catch (err) {
@@ -1392,12 +1414,14 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           fields: { taskId: ev.taskId, error: String(err) },
         })
       }
+      // 守卫接管窗口：退避时长 + 2 分钟容差（投喂后员工还要跑一轮，期间 S35 不该插手）。
+      retryGuard.set(task.id, Date.now() + delayMs + 120_000)
       await chatStore!.send({
         teamId: task.teamId,
         senderKind: 'human',
         senderId: SYSTEM_SENDER_ID,
         senderName: '任务看板',
-        content: `任务「${task.title}」本轮执行失败（${reason ?? '未知原因'}），已安排第 ${used} 次自动重试（${Math.round(delayMs / 1000)}s 后重新投喂）。`,
+        content: `任务「${task.title}」本轮执行失败（${reason ?? '未知原因'}），属于模型/网络等临时问题，**已保留负责人不收回**，安排第 ${execCount} 次延迟重试（${Math.round(delayMs / 1000)}s 后重新投喂，累计上限 ${MAX_TASK_RETRY} 次）。`,
       })
       setTimeout(() => {
         void (async () => {
@@ -1405,14 +1429,15 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             const cur = await board.get(task.id)
             if (cur === undefined || cur.status !== 'in_progress' || cur.ownerId !== ev.employeeId) return
             await mailboxService.dispatchTask(ev.employeeId, leadId, { id: cur.id, title: cur.title, teamId: cur.teamId })
-            log().info('任务失败后自动重试已投喂', {
+            log().info('任务失败后自动重试已投喂（保留负责人）', {
               where: `${WHERE.file}#apply().taskAttempt.retryFeed`,
-              fields: { taskId: cur.id, employeeId: ev.employeeId, attempt: used },
+              fields: { taskId: cur.id, employeeId: ev.employeeId, attempt: execCount },
             })
           } catch (err) {
-            // 投喂失败 = 这条 retry 历史会悬着（ended_at 为空）→ 收口成 error，交 SLA 兜底。
+            // 投喂失败 = 这条 retry 历史会悬着（ended_at 为空）→ 收口成 error 并撤销守卫标记，交 S35 兜底。
             await board.finishAttempt({ taskId: task.id, outcome: 'error', error: `自动重试投喂失败：${String(err)}` }).catch(() => undefined)
-            log().warn('任务失败后自动重试投喂失败（交 SLA 兜底）', {
+            retryGuard.delete(task.id)
+            log().warn('任务失败后自动重试投喂失败（交 S35 兜底）', {
               where: `${WHERE.file}#apply().taskAttempt.retryFeed`,
               fields: { taskId: task.id, error: String(err) },
             })
@@ -1421,28 +1446,41 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       }, delayMs)
       return
     }
-    // ④ 重试耗尽：退回「待认领」（清 owner/claim 时间/验收与求助状态），并广播给群。
+    // ⑤ 累计执行已达上限 → **终止（死信）**，不再退回待认领（用户口径：重试失败任务就终止）。
+    let terminated = false
     try {
-      await board.release(failed.id, failed.revision)
+      terminated = await board.markDeadLetter(task.id, reason ?? `累计执行 ${execCount} 次均失败`)
     } catch (err) {
-      log().warn('任务重试耗尽后 release 失败（仍在负责人名下）', {
-        where: `${WHERE.file}#apply().taskAttempt.release`,
+      log().warn('任务达执行上限后转死信失败（下一轮 S35 兜底）', {
+        where: `${WHERE.file}#apply().taskAttempt.deadLetter`,
         fields: { taskId: task.id, error: String(err) },
       })
       return
     }
-    await board.finishAttempt({ taskId: task.id, outcome: 'error', error: `自动重试 ${TASK_FAIL_AUTO_RETRIES} 次均失败，已退回待认领` }).catch(() => undefined)
+    retryGuard.delete(task.id)
+    if (!terminated) return // 任务刚被真人结算/改派 → 不再播报
     await chatStore!.send({
       teamId: task.teamId,
       senderKind: 'human',
       senderId: SYSTEM_SENDER_ID,
       senderName: '任务看板',
-      content: `任务「${task.title}」已连续失败 ${used} 次（最后原因：${reason ?? '未知原因'}），已退回「待认领」。请 Lead 重派/换人，或人工处理。`,
+      content: `任务「${task.title}」累计执行 ${execCount} 次仍失败（最后原因：${reason ?? '未知原因'}），已达上限 ${MAX_TASK_RETRY} 次，**任务已终止**（不再自动重试）。请人工介入处理或重新派发。`,
     })
-    log().info('任务重试耗尽已退回待认领', {
-      where: `${WHERE.file}#apply().taskAttempt.release`,
-      fields: { taskId: task.id, employeeId: ev.employeeId, retryCount: used },
+    log().info('任务达执行上限已终止（死信）', {
+      where: `${WHERE.file}#apply().taskAttempt.deadLetter`,
+      fields: { taskId: task.id, employeeId: ev.employeeId, execCount },
     })
+    // 死信是终态：后继永远解不开（unblockDependents 只认 completed）→ 连带叫停并叫醒管家收口，
+    // 与 S35 死信分支同口径（否则这批活会剩一串永远 pending 的尾巴）。
+    const settleOnDead = settleDepsOf()
+    if (settleOnDead !== null) {
+      await cancelDependentsOf(settleOnDead, task, '任务失败已转死信').catch((err: unknown) => {
+        log().warn(`守卫终止：死信后继连带叫停失败（不阻断）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
+      })
+      await notifyLeadCollect(settleOnDead, task, 'dead-letter').catch((err: unknown) => {
+        log().warn(`守卫终止：死信管家收口失败（不阻断）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
+      })
+    }
   })
   // 2026-12-01：员工在任务会话里明确「接不了 / 需要重新指派」→ **立即**回收 + 弹真人选人框，
   // 不再干等 SLA 阈值（此前只做到「不刷心跳」，任务是等几十分钟才被兜底回收的）。
@@ -1552,6 +1590,36 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     },
     claimTask: (taskId, revision, ownerId) => taskBoardStore!.claim(taskId, revision, ownerId),
     dispatchTask: (ownerId, fromId, task) => mailboxService.dispatchTask(ownerId, fromId, task),
+    // 2026-12-08（用户口径）：收回后重试 → 复用原任务（不新建）。只在 pending 待认领时生效；
+    // 并发被他人认领/结算 → 返回 null，chooser 如实播报收口，绝不重复建单。
+    reuseTask: async (taskId, ownerId) => {
+      const cur = await taskBoardStore!.get(taskId).catch(() => undefined)
+      if (cur === undefined || cur.status !== 'pending' || cur.cancelledAt !== null) return null
+      const team = await teamStore!.get(cur.teamId)
+      if (isLeadAssignedOwner(team?.leadEmployeeId, ownerId)) {
+        throw new Error('[dasep-employee] 任务不能指派给团队管家（Lead）：Lead 只负责拆解与派发')
+      }
+      const claimed = await taskBoardStore!.claim(cur.id, cur.revision, ownerId)
+      return { id: claimed.id, title: claimed.title, revision: claimed.revision, status: claimed.status, ownerId: claimed.ownerId }
+    },
+    // 2026-12-08（用户口径）：选择框超时未作答 → 原任务自动退回原负责人（lastReclaimOwnerId 留痕），
+    // 豁免「刚被超时回收」冷却；原负责人不在职则返回 null（任务保持待认领）。
+    fallbackToPreviousOwner: async (taskId) => {
+      const rt = await taskBoardStore!.get(taskId).catch(() => undefined)
+      if (rt === undefined || rt.status !== 'pending' || rt.cancelledAt !== null) return null
+      const prevOwnerId = rt.lastReclaimOwnerId
+      if (prevOwnerId === null) return null
+      const prevOwner = await employeeStore!.get(prevOwnerId).catch(() => undefined)
+      if (prevOwner === undefined || prevOwner.status !== 'active') return null
+      const claimed = await taskBoardStore!.claim(rt.id, rt.revision, prevOwnerId, { bypassReclaimCooldown: true })
+      const fromId = (await teamStore!.get(rt.teamId))?.leadEmployeeId ?? prevOwnerId
+      await mailboxService.dispatchTask(prevOwnerId, fromId, { id: claimed.id, title: claimed.title, teamId: claimed.teamId })
+      log().info('选择框超时 → 任务已自动退回原负责人', {
+        where: `${WHERE.file}#apply().retryChooserFallback`,
+        fields: { taskId: claimed.id, ownerId: prevOwnerId },
+      })
+      return prevOwner.name
+    },
     provision: (teamId, draft) => provisionEmployeesIntoTeam(db, [draft], teamId, skillOwnedTools).then(
       (rows) => (rows[0] === undefined ? undefined : { id: rows[0].id, name: rows[0].name }),
     ),
@@ -1564,6 +1632,50 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     // 误报「花册里没有前端工程师」。2026-12-04：绝不进个人私聊，失败只记日志。
     notifyLead: (leadId, _teamId, taskId, message) => sessionService.sendTaskChat(leadId, taskId, message),
     log: (event, fields) => log().info(event, { where: `${WHERE.file}#apply().assigneeChooser`, ...fields }),
+  })
+  // 2026-12-08（用户口径）：引用「已收回任务」+「重试/继续」空指令 → 弹负责人选择框，
+  // 选中谁就**复用原任务**派给谁（不新建重复任务）；超时未作答自动退回原负责人。
+  // 信号由 employee-rpc 在群聊消息落库后转发（那边只有任务板 store，装配不到问询通道）。
+  // fire-and-forget：问询最长 60s，绝不能拖住群聊消息落库。
+  setTaskRetryChooserHook((ev) => {
+    void offerAssigneeChoice({
+      teamId: ev.teamId,
+      leadEmployeeId: ev.leadEmployeeId,
+      goal: ev.taskTitle,
+      intentId: `retry:${ev.taskId}:${Date.now()}`,
+      senderName: ev.senderName,
+      trigger: 'retry',
+      reuseTaskId: ev.taskId,
+      fallbackOwnerId: ev.previousOwnerId,
+    }).catch((err) => {
+      log().warn('收回任务重试弹选择框异常（已吞）', {
+        where: `${WHERE.file}#apply().retryChooser`,
+        fields: { teamId: ev.teamId, taskId: ev.taskId, error: String(err) },
+      })
+    })
+  })
+  // 2026-12-08（用户口径）：模型在群里弹「补 Shell 权限」确认框，真人点「添加权限（Shell）」
+  // 或超时未答 → 自动把 shell 工具并入该员工白名单写库（此前只有模型脑补的播报，没落库）。
+  // 挂在 common 的问询 settle hook 上（回答/超时/abort 三条路径统一触发）。
+  installCapabilityAskHook({
+    employees: employeeStore!,
+    chat: chatStore!,
+    audit: (entry) => auditStore!.record(entry),
+    teamIdOf: async (sessionId) => {
+      try {
+        const sess = await sessionStore!.getBySession(sessionId)
+        if (sess === undefined) return null
+        const teams = await teamStore!.list()
+        const mine = teams.find(
+          (t) => t.leadEmployeeId === sess.employeeId ||
+            t.members.some((m) => m.memberType === 'employee' && m.employeeId === sess.employeeId),
+        )
+        return mine?.id ?? null
+      } catch {
+        return null
+      }
+    },
+    log: (event, fields) => log().info(event, { where: `${WHERE.file}#apply().capabilityAsk`, ...fields }),
   })
   // S26b Lead 意图消费者（2s 轮询，与 outbox 同款模式）：host 捕获器收到 Lead 会话回复
   // （markReplied → pending）后，解析回复 @：命中 → 任务（taskPlan 拆真人原消息 → 子任务指派
@@ -1719,7 +1831,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               })
             })
           }
-          const claimed = await taskBoardStore!.claim(task.id, task.revision, target.employeeId)
+          // 2026-12-07：Lead 主动改派是明确决策，豁免回收冷却 —— 否则管家把任务改派回
+          // 原负责人（团队里唯一能干这活的人）会被冷却闸门拦死，任务永远挂待认领。
+          const claimed = await taskBoardStore!.claim(task.id, task.revision, target.employeeId, { bypassReclaimCooldown: true })
           await mailboxService!.dispatchTask(target.employeeId, intent.leadEmployeeId, {
             id: claimed.id,
             title: claimed.title,
@@ -2155,6 +2269,103 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                 })
                 continue
               }
+            }
+            // 2026-12-07 改派意图超时兜底（用户拍板）：这是 SLA 回收唤醒的**改派**意图（reassignTaskId
+            // 非空），任务已存在且待认领 —— 走通用回执会说「未创建任何任务，请重新发起」（事实错误），
+            // 补挂选择框也是「新建任务」语义的错位。确定性兜底：Lead 4 分钟没判定（如连续 429）时，
+            // ① 任务仍待认领且原负责人（lastReclaimOwnerId）仍在职 → 直接 claim（豁免冷却）+ 投喂 +
+            //    播报「已退回原负责人」；② 否则如实播报「待认领，请到任务板指派」。绝不弹建任务选择框。
+            if (intent.intentKind === 'task' && intent.reassignTaskId !== null && intent.reassignTaskId !== '') {
+              const rt = await taskBoardStore!.get(intent.reassignTaskId).catch(() => undefined)
+              if (rt !== undefined && rt.status === 'pending' && rt.cancelledAt === null) {
+                const prevOwnerId = rt.lastReclaimOwnerId
+                const prevOwner = prevOwnerId === null ? undefined : await employeeStore!.get(prevOwnerId).catch(() => undefined)
+                if (prevOwnerId !== null && prevOwner !== undefined && prevOwner.status === 'active') {
+                  try {
+                    const claimed = await taskBoardStore!.claim(rt.id, rt.revision, prevOwnerId, { bypassReclaimCooldown: true })
+                    await mailboxService!.dispatchTask(prevOwnerId, intent.leadEmployeeId, {
+                      id: claimed.id,
+                      title: claimed.title,
+                      teamId: intent.teamId,
+                    })
+                    await chatStore!.send({
+                      teamId: intent.teamId,
+                      senderKind: 'human',
+                      senderId: SYSTEM_SENDER_ID,
+                      senderName: '助理',
+                      content: `↩️ 管家未在时限内改派，任务「${claimed.title}」已自动退回原负责人 @${prevOwner.name} 继续；如需换人，请到任务板改派。`,
+                      taskIds: [claimed.id],
+                    })
+                    await leadIntentStore!.markSettledByChooser(intent.id, claimed.id)
+                    await auditStore!.record({
+                      actorKind: 'human',
+                      employeeId: null,
+                      userId: 'user:local',
+                      teamId: intent.teamId,
+                      action: 'lead-intent/reassign-timeout-fallback',
+                      target: claimed.title,
+                      detailJson: JSON.stringify({ intentId: intent.id, taskId: claimed.id, ownerId: prevOwnerId }),
+                    })
+                    log().info('改派意图超时 → 已自动退回原负责人', {
+                      where: `${WHERE.file}#apply()`,
+                      intentId: intent.id,
+                      taskId: claimed.id,
+                      ownerId: prevOwnerId,
+                    })
+                  } catch (err) {
+                    // 兜底失败（并发被认领 / 版本变更 / 投喂失败）：如实回执收口，不重试不弹框。
+                    await chatStore!.send({
+                      teamId: intent.teamId,
+                      senderKind: 'human',
+                      senderId: SYSTEM_SENDER_ID,
+                      senderName: '助理',
+                      content: `任务「${rt.title}」已超时回收、待认领；管家未按时改派，自动退回原负责人也失败了（${err instanceof Error ? err.message : String(err)}）。请到任务板手动指派。`,
+                      taskIds: [rt.id],
+                    }).catch(() => undefined)
+                    await leadIntentStore!.incAttempt(intent.id)
+                    await leadIntentStore!.markFailed(intent.id)
+                    log().warn('改派意图超时兜底失败 → 已如实回执并置终态', {
+                      where: `${WHERE.file}#apply()`,
+                      intentId: intent.id,
+                      taskId: rt.id,
+                      error: String(err),
+                    })
+                  }
+                } else {
+                  await chatStore!.send({
+                    teamId: intent.teamId,
+                    senderKind: 'human',
+                    senderId: SYSTEM_SENDER_ID,
+                    senderName: '助理',
+                    content: `任务「${rt.title}」已超时回收、待认领，管家未按时改派。请到任务板手动指派，或稍后再 @ 管家。`,
+                    taskIds: [rt.id],
+                  }).catch(() => undefined)
+                  await leadIntentStore!.incAttempt(intent.id)
+                  await leadIntentStore!.markFailed(intent.id)
+                  log().info('改派意图超时且无原负责人可退 → 已如实回执并置终态', {
+                    where: `${WHERE.file}#apply()`,
+                    intentId: intent.id,
+                    taskId: rt.id,
+                  })
+                }
+              } else {
+                // 任务已不在待认领（中途被认领/取消/不存在）：改派已无意义，如实回执闭环。
+                await chatStore!.send({
+                  teamId: intent.teamId,
+                  senderKind: 'human',
+                  senderId: SYSTEM_SENDER_ID,
+                  senderName: '助理',
+                  content: `任务「${rt === undefined ? intent.reassignTaskId : rt.title}」当前已不在待认领状态（${rt === undefined ? '已不存在' : rt.status}），无需改派。`,
+                  taskIds: rt === undefined ? undefined : [rt.id],
+                }).catch(() => undefined)
+                await leadIntentStore!.markDone(intent.id)
+                log().info('改派意图超时时任务已不在待认领 → 如实回执闭环', {
+                  where: `${WHERE.file}#apply()`,
+                  intentId: intent.id,
+                  taskId: intent.reassignTaskId,
+                })
+              }
+              continue
             }
             // L1/L6：收口/授权意图超时的回执不能说「请 @ 指定员工」—— 那会把「汇总失败」
             // 引导成再派一份活；按意图种类给各自的下一步。
@@ -2687,6 +2898,63 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             // 声明为 `typeof cur` 而不初始化会触发 TS「used before assigned」。
             let reclaimed: typeof cur = undefined
             if (recycle && cur && cur.status === 'in_progress') {
+              // 2026-12-07 用户拍板「收回去没人接就是白折腾」：收回前先判断团队里除负责人外
+              // 有没有其他在职可承接成员（任务需可写输出时还须非只读；Lead 不算 —— 他不接执行活）。
+              // 一个都没有时，收回 = 待认领池空转（没别人可改派，兜底只会退回原负责人）。
+              // 此时**不收回**：保持 in_progress，群播报 + 定向唤醒原负责人重试。
+              // 评级翻转制（slaState 已置 overdue）保证这段只动作一次，不会每 60s 刷屏。
+              const others = (team?.members ?? []).filter(
+                (m) => m.memberType === 'employee' && m.employeeId !== null && m.employeeId !== task.ownerId && m.employeeId !== leadId,
+              )
+              let reassignable = false
+              for (const m of others) {
+                const empId = m.employeeId
+                if (empId === null) continue
+                const emp = await employeeStore!.get(empId).catch(() => undefined)
+                if (emp === undefined || emp.status !== 'active') continue
+                if (isReadonlySandbox(emp) && taskNeedsWritableOutput(cur.title, cur.description)) continue
+                reassignable = true
+                break
+              }
+              if (!reassignable) {
+                const owner = cur.ownerId === null ? undefined : await employeeStore!.get(cur.ownerId)
+                const ownerName = owner?.name ?? '负责人'
+                await chatStore!.send({
+                  teamId: task.teamId,
+                  senderKind: 'human',
+                  senderId: SYSTEM_SENDER_ID,
+                  senderName: '助理',
+                  content: `⏰ 任务「${cur.title}」停滞 ${res.reason}，但团队内暂无其他可改派成员，暂不收回。已请 @${ownerName} 重试推进；如确实无法完成，请到任务板转人工处理。`,
+                  taskIds: [cur.id],
+                })
+                if (cur.ownerId !== null) {
+                  try {
+                    await sessionService.sendTeamChat(
+                      cur.ownerId,
+                      task.teamId,
+                      `[任务超时·助理] 你负责的任务「${cur.title}」停滞 ${res.reason}。团队内暂无其他可改派成员，任务暂不收回 —— 请重试推进并回报进展；如确实无法完成，请明确说明原因。`,
+                    )
+                  } catch (err) {
+                    logCatch(log(), { ...WHERE, fn: 'apply().slaOverdueKeep' }, err, { taskId: cur.id, ownerId: cur.ownerId })
+                  }
+                }
+                await auditStore!.record({
+                  actorKind: 'human',
+                  employeeId: null,
+                  userId: 'user:local',
+                  teamId: task.teamId,
+                  action: 'task/sla-overdue-keep',
+                  target: cur.title,
+                  detailJson: JSON.stringify({ taskId: cur.id, ownerId: cur.ownerId, reason: res.reason }),
+                })
+                log().info('助理：任务超时但无可改派成员 → 不收回，唤醒原负责人重试', {
+                  where: `${WHERE.file}#apply()`,
+                  taskId: cur.id,
+                  ownerId: cur.ownerId,
+                  reason: res.reason,
+                })
+                continue
+              }
               // F5（2026-10-31）：回收走记账版（reclaim_count+1 + 记录原负责人与时刻），
               // 供「原负责人冷却」与「连续回收升级人工」判定 —— 纯 release 不计账，冷却就无从判断。
               reclaimed = await taskBoardStore!.recordReclaim(task.id, cur.revision)
@@ -2830,14 +3098,28 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           })
           log().info('S35 容错：owner 失效 → 自动回收任务', { where: `${WHERE.file}#apply()`, taskId: task.id, ownerId: task.ownerId })
         }
-        // S35-c：失败死信闭环 —— 在飞且已记录失败的任务，按「瞬态/业务 + 重试上限」决定自动退回重试或转死信上报。
+        // S35-c：失败闭环（2026-12-08 按用户口径重写「失败归属」）
+        //
+        //   · transient / unknown（模型 / 网络 / 限流 / 超时 / 无信息 = **非员工问题**）
+        //     → **绝不收回任务**。守卫已接管（retryGuard 未到期 / 有未结束 retry attempt）就跳过；
+        //       否则（守卫失联 / 进程重启 / 员工 task_report 回报的瞬态失败）保留负责人补一次重试投喂。
+        //   · business（**员工做不了**）→ 收回（recordReclaim 留原负责人），**不转死信**：
+        //       真人重试时可弹负责人选择框，超时自动退回原负责人。
+        //   · overCap（累计执行达 MAX_TASK_RETRY）→ **终止（死信）** + 连带走后继。
         const faultTasks = await taskBoardStore!.listForFaultLoop(SUPERVISOR_SCAN_LIMIT)
         checkScanSaturation('失败回收', faultTasks.length)
         for (const task of faultTasks) {
           const fault = classifyTaskFault(task.lastError)
-          // 重试上限可配（employeeModule.fault.maxRetries；缺省 3 = 原 MAX_TASK_RETRY）。
-          const maxRetries = getEmployeeModuleSettings().fault.maxRetries
-          const overCap = task.retryCount >= maxRetries
+          // 累计执行次数（含初次、跨收回累计）—— 与守卫同一口径（dasep_task_attempt 行数）。
+          let execCount = task.retryCount
+          try {
+            const counted = await taskBoardStore!.countAttempts([task.id])
+            const n = counted[task.id]
+            if (typeof n === 'number' && n > 0) execCount = n
+          } catch {
+            /* 统计失败退回 retry_count 口径，不阻断 */
+          }
+          const overCap = execCount >= MAX_TASK_RETRY
           const team = await teamStore!.get(task.teamId)
           const leadId = team?.leadEmployeeId ?? null
           // 被前置依赖卡住：上游产物 / 前置任务还没交付，当前任务不是做错、也不是瞬态抖动 ——
@@ -2849,15 +3131,15 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
             })
             continue
           }
-          if (overCap || fault === 'business' || fault === 'unknown') {
-            // 超限 / 业务失败 / 无错误信息 → 转死信，需人工介入。
+          if (overCap) {
+            // 累计执行达上限 → 终止（死信），需人工介入。
             await taskBoardStore!.markDeadLetter(task.id, task.lastError ?? 'failed')
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
               senderId: SYSTEM_SENDER_ID,
               senderName: '容错闭环',
-              content: `🔴 任务「${task.title}」失败${overCap ? `已重试 ${task.retryCount} 次` : `（${fault === 'business' ? '业务错误' : '原因不明'}）`}，已转死信，需人工介入处理。`,
+              content: `🔴 任务「${task.title}」累计执行 ${execCount} 次仍失败，已达上限 ${MAX_TASK_RETRY} 次，**任务已终止**（不再自动重试），需人工介入处理。`,
               taskIds: [task.id],
             })
             await auditStore!.record({
@@ -2867,9 +3149,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               teamId: task.teamId,
               action: 'task/dead-letter',
               target: task.title,
-              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, retryCount: task.retryCount, fault, leadId, reason: task.lastError }),
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, execCount, fault, leadId, reason: task.lastError }),
             })
-            log().info('S35 容错：任务转死信', { where: `${WHERE.file}#apply()`, taskId: task.id, retryCount: task.retryCount, fault })
+            log().info('S35 容错：任务达执行上限转死信', { where: `${WHERE.file}#apply()`, taskId: task.id, execCount, fault })
             // L4（2026-11-09）：死信是终态 —— 它的后继永远解不开（unblockDependents 只认 completed），
             // 必须连带叫停并叫醒管家收口，否则这批活会剩一串永远 pending 的尾巴。
             const settle = settleDepsOf()
@@ -2881,18 +3163,32 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
                 log().warn(`死信管家收口失败（不阻断）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
               })
             }
-          } else {
-            // 瞬态失败且未超限 → 自动退回待认领（可被重新认领重试），并通知 Lead。
+            continue
+          }
+          if (shouldReclaimTask(task.lastError)) {
+            // 「员工做不了」→ 收回（留原负责人），**不转死信**：
+            // 真人重试时可弹负责人选择框（复用原任务），超时自动退回原负责人。
             const cur = await taskBoardStore!.get(task.id)
+            let reclaimedOk = false
             if (cur && cur.status === 'in_progress') {
-              await taskBoardStore!.release(task.id, cur.revision)
+              try {
+                await taskBoardStore!.recordReclaim(task.id, cur.revision)
+                reclaimedOk = true
+              } catch (err) {
+                // 待验收 / 已打回（review_state 非空）时 recordReclaim 不收 → 退回普通 release，
+                // 至少不把任务卡死在进行中；代价是留不下原负责人（超时回落退化为「保持待认领」）。
+                log().warn(`业务失败 recordReclaim 失败，退回落 release：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
+                await taskBoardStore!.release(task.id, cur.revision).catch(() => undefined)
+              }
             }
             await chatStore!.send({
               teamId: task.teamId,
               senderKind: 'human',
               senderId: SYSTEM_SENDER_ID,
               senderName: '容错闭环',
-              content: `🔄 任务「${task.title}」瞬态失败（第 ${task.retryCount} 次），已自动退回待认领重试，请相关员工重新认领或 Lead 重新指派。`,
+              content: task.ownerId === null
+                ? `↩️ 任务「${task.title}」员工反馈做不了（${task.lastError ?? '未说明原因'}），已收回「待认领」。请选择负责人重试。`
+                : `↩️ 任务「${task.title}」员工反馈做不了（${task.lastError ?? '未说明原因'}），已收回「待认领」。请选择负责人重试；60s 内未选，系统会自动退回原负责人继续。`,
               taskIds: [task.id],
             })
             await auditStore!.record({
@@ -2900,11 +3196,58 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
               employeeId: null,
               userId: 'user:local',
               teamId: task.teamId,
-              action: 'task/retry-reopen',
+              action: 'task/reclaim-incapable',
               target: task.title,
-              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, retryCount: task.retryCount, leadId }),
+              detailJson: JSON.stringify({ taskId: task.id, ownerId: task.ownerId, execCount, leadId, reason: task.lastError }),
             })
-            log().info('S35 容错：瞬态失败 → 退回待认领自动重试', { where: `${WHERE.file}#apply()`, taskId: task.id, retryCount: task.retryCount })
+            log().info('S35 容错：员工做不了 → 收回待认领（不转死信）', { where: `${WHERE.file}#apply()`, taskId: task.id, execCount })
+            // 收回成功 → 立刻挂一张「选择负责人重试」的框（复用原任务，不新建）；
+            // 60s 未作答自动退回原负责人（用户口径）。fire-and-forget，绝不拖住巡检。
+            if (reclaimedOk) {
+              void offerAssigneeChoice({
+                teamId: task.teamId,
+                leadEmployeeId: leadId ?? '',
+                goal: task.title,
+                intentId: `reclaim:${task.id}:${Date.now()}`,
+                senderName: '容错闭环',
+                trigger: 'retry',
+                reuseTaskId: task.id,
+                fallbackOwnerId: task.ownerId,
+              }).catch((err) => {
+                log().warn('业务失败收回后弹选择框异常（已吞）', {
+                  where: `${WHERE.file}#apply().reclaimChooser`,
+                  fields: { taskId: task.id, error: String(err) },
+                })
+              })
+            }
+            continue
+          }
+          // transient / unknown：非员工问题 → **不收回**。
+          // 守卫在管（退避窗口内 / 有未结束 retry attempt）→ 跳过，别重复投喂。
+          if ((retryGuard.get(task.id) ?? 0) > Date.now()) continue
+          let openRetry = false
+          try {
+            const attempts = await taskBoardStore!.listAttempts(task.id)
+            openRetry = attempts.some((a) => a.endedAt === null && a.source === 'retry')
+          } catch {
+            /* 查不到就当没有 → 走兜底重投喂 */
+          }
+          if (openRetry) continue
+          // 守卫失联 / 进程重启 / 员工回报的瞬态失败 → 保留负责人补一次重试投喂（不收回）。
+          try {
+            const cur = await taskBoardStore!.get(task.id)
+            if (cur === undefined || cur.status !== 'in_progress' || cur.ownerId === null) continue
+            await taskBoardStore!.startAttempt({ taskId: cur.id, employeeId: cur.ownerId, source: 'retry' })
+            await mailboxService.dispatchTask(cur.ownerId, leadId ?? cur.ownerId, { id: cur.id, title: cur.title, teamId: cur.teamId })
+            retryGuard.set(cur.id, Date.now() + 180_000)
+            log().info('S35 容错：瞬态失败 → 保留负责人补投喂（不收回）', {
+              where: `${WHERE.file}#apply()`,
+              taskId: cur.id,
+              execCount,
+              ownerId: cur.ownerId,
+            })
+          } catch (err) {
+            log().warn(`瞬态失败补投喂失败（下轮再试）：${String(err)}`, { where: `${WHERE.file}#apply()`, taskId: task.id })
           }
         }
         // U8：mailbox 运行期周期重试（弥补 recoverPending 仅 apply 跑一次的缺口；幂等：已 delivered 不再投）。

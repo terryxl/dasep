@@ -26,7 +26,7 @@ import { loadPermissionMatrix } from '@dasep-ai/common'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
 // 2026-11-09：无 @ 消息的分流决策与即时回执文案也是纯函数（口径可单测）。
-import { resolveL0, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, isAcknowledgement, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent } from './domain/index.ts'
+import { resolveL0, unresolvedMentionLabels, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, isAcknowledgement, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent, MAX_TASK_RETRY, isBareOptionAnswer, shouldContinueReplyToPreviousSpeaker } from './domain/index.ts'
 import type { TeamChatRouterService } from './team-chat-router-service.ts'
 import type { IInboxQueueStore } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type MemoryCostRow, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
@@ -47,7 +47,9 @@ import type { MatchScore } from './matching.js'
 import { capabilityFit } from './domain/capability-domain.ts'
 import { taskRefsOf } from './domain/task-ref-routing.ts'
 // 2026-12-07：引用任务 +「重试/继续」空指令 → 复活原任务，不新建（goalFromIntentText 同源词表）。
-import { isRetryDirective } from './lead-intent-assignee-chooser.ts'
+import { isRetryDirective, isRetryDirectiveWithMention, pickRetryOriginTask } from './lead-intent-assignee-chooser.ts'
+// 2026-12-08：引用「已收回任务」+「重试」→ 弹复用原任务的负责人选择框（处置器装配在 index.ts）。
+import { getTaskRetryChooserHook } from './employee-task-retry-chooser-hook.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { createDmChatService } from './dm-chat-service.ts'
 import { afterAccept, afterComplete, announceReviewed, approveAndStart, cancelDependentsOf, rejectDispatchWithNote, type TaskSettleDeps } from './employee-task-settle.ts'
@@ -2657,6 +2659,60 @@ export function employeeChannelMethods(
             }
           }
 
+          // 2026-12-08（用户口径）：引用历史任务 +「重试/继续」空指令，且原任务已被**收回**
+          // （pending 待认领）→ 弹「负责人选择框」：选中谁就把这条原任务直接派给谁（复用、不新建）；
+          // 超时未选自动退回原负责人（lastReclaimOwnerId）。
+          // 只接管「已收回」这一种；终态复活 / 在飞追加仍走原链路（下方 routeToEmployee）。
+          // 2026-12-08 补：真人已显式 @ 具体员工时，**不许被重试选择框抢走** ——
+          // 用户口径「已经 @ 了就不该管家来接收」；带 @ 的重试一律走下方 mention 直投链。
+          if (refTaskIds.length > 0 && isRetryDirective(content) && bodyMentions.length === 0 && unresolvedMentionLabels(mentionBody, roster).length === 0) {
+            const retryChooser = getTaskRetryChooserHook()
+            if (retryChooser !== undefined) {
+              for (const taskId of refTaskIds) {
+                const origin = await taskBoardStore.get(taskId).catch(() => undefined)
+                if (origin === undefined || origin.teamId !== teamId) continue
+                if (origin.status !== 'pending' || origin.cancelledAt !== null) continue
+                // 累计执行次数（含初次、跨收回累计）：达上限 → 终止，不再弹框（用户口径：重试失败即终止）。
+                let execCount = origin.retryCount
+                try {
+                  const n = (await taskBoardStore.countAttempts([origin.id]))[origin.id]
+                  if (typeof n === 'number' && n > 0) execCount = n
+                } catch {
+                  /* 统计失败退回 retry_count 口径，不阻断 */
+                }
+                if (execCount >= MAX_TASK_RETRY) {
+                  await taskBoardStore.markDeadLetter(origin.id, origin.lastError ?? `累计执行 ${execCount} 次均失败`).catch(() => undefined)
+                  await say(`任务「${origin.title}」累计执行 ${execCount} 次仍失败，已达上限 ${MAX_TASK_RETRY} 次，任务已终止、不再重试。请人工处理或重新派发。`)
+                  auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/retry-exhausted', target: origin.title, detailJson: JSON.stringify({ taskId: origin.id, execCount }) })
+                  log().info('引用已收回任务重试 → 已达执行上限，终止不再弹框', {
+                    where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.retryExhausted',
+                    fields: { teamId, taskId: origin.id, execCount },
+                  })
+                  return msg
+                }
+                await say(`任务「${origin.title}」已收回、待认领，正在等你选择负责人重试（超时未选会自动退回原负责人）。`)
+                void Promise.resolve(
+                  retryChooser({
+                    teamId,
+                    taskId: origin.id,
+                    taskTitle: origin.title,
+                    previousOwnerId: origin.lastReclaimOwnerId,
+                    senderName,
+                    leadEmployeeId: lead.leadEmployeeId ?? '',
+                  }),
+                ).catch((err) => {
+                  logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.retryChooser' }, err, { teamId, taskId: origin.id })
+                })
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/retry-chooser', target: origin.title, detailJson: JSON.stringify({ taskId: origin.id, execCount, previousOwnerId: origin.lastReclaimOwnerId }) })
+                log().info('引用已收回任务重试 → 弹负责人选择框（复用原任务，不新建）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.retryChooser',
+                  fields: { teamId, taskId: origin.id, execCount, previousOwnerId: origin.lastReclaimOwnerId },
+                })
+                return msg
+              }
+            }
+          }
+
           /**
            * 执行错误回执（员工本人发声，2026-11-27 用户口径）：
            * 「助理」只接管**员工忙 / 通用信息回复**（排队第 N 位、状态查询、无 Lead 等）；
@@ -2797,7 +2853,7 @@ export function employeeChannelMethods(
            */
           const routeToEmployee = async (
             target: { employeeId: string; name: string },
-            opts: { viaQuote: boolean },
+            opts: { viaQuote: boolean; asReplyToPrevious?: boolean },
           ): Promise<void> => {
             const emp = await employeeStore.get(target.employeeId)
             if (emp === undefined) {
@@ -2855,7 +2911,12 @@ export function employeeChannelMethods(
                 // 2026-11-25：不再断言「这不是任务」。那句硬话会把一次误判直接变成任务的死因
                 // （模型严格照做：不建任务、不调工具、只回一句「收到」）。改成软约束：模型若看出
                 // 这其实是活，可以在同一轮里按任务处理（派活工具本来就在它的 wire 里）。
-                const chatBody = `[群聊·${senderName}] ${content}${taskRefMaterial === '' ? '' : `\n${taskRefMaterial}`}\n（若这句其实是要派的活，按任务处理：先建任务/派任务再回话；若只是寒暄或闲聊，用一两句话自然回应即可。不要输出分析过程或 Markdown 代码块围栏。）`
+                // 2026-12-08：续轮（真人在回答上面那条追问）必须显式说明。否则模型只看到一句
+                // 「1」或「确认」，容易又回一句「收到」——真人明明已经选了，却还是没人推进。
+                const chatHint = opts.asReplyToPrevious === true
+                    ? '（这是真人对你上一条追问的回答，按这个回答继续推进刚才那件事；不要当新任务，也不要再把问题问一遍。）'
+                    : '（若这句其实是要派的活，按任务处理：先建任务/派任务再回话；若只是寒暄或闲聊，用一两句话自然回应即可。不要输出分析过程或 Markdown 代码块围栏。）'
+                const chatBody = `[群聊·${senderName}] ${content}${taskRefMaterial === '' ? '' : `\n${taskRefMaterial}`}\n${chatHint}`
                 try {
                     await sessionService.sendTeamChat(emp.id, teamId, chatBody)
                     auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/direct-reply', target: emp.name, detailJson: JSON.stringify({ employeeId: emp.id, chars: content.length, intent, source: intentSource }) })
@@ -2879,7 +2940,10 @@ export function employeeChannelMethods(
               // 续轮（引用了它的消息）与纯 @（新需求）共用同一 mode，措辞随 mode 区分。
               const followupMode = getEmployeeModuleSettings().chat.followupMode
               const steering = followupMode === 'steer'
-              const body = opts.viaQuote
+              // 续轮（引用这条 / 回答它上面的追问）走「补充说明」措辞：都是同一件事的延续，
+              // 不该让员工以为来了个新需求。
+              const continuation = opts.viaQuote || opts.asReplyToPrevious === true
+              const body = continuation
                 ? steering
                   ? `[真人打断·${senderName}] ${content}\n（这是真人对你正在执行的事的补充说明，会打断当前工作先处理这条，请结合当前任务继续，不要当作新任务。）`
                   : `[真人补充·${senderName}] ${content}\n（这是真人对你正在执行的事的补充说明，请结合当前任务继续，不要当作新任务。）`
@@ -2992,6 +3056,64 @@ export function employeeChannelMethods(
               }
               if (revived) return
             }
+            // 2026-12-08（用户口径收紧）：**重试不允许再创建新任务，必须在原始任务打开（执行中）**。
+            // 上一段只覆盖「引用了任务」的重试；真人手打「重试 @前端开发工程师」（无引用块）
+            // 之前会掉到这里新建一条标题就叫「重试 @xx」的空壳任务 —— 任务板上堆出重复活。
+            // 这里补上第二类：@ 直投 + 重试空指令（带不带引用块都认）→ 在该员工名下挑最近一条
+            // 可重试原任务（pending 待认领 / 死信 / 已叫停 / 已完成）直接复活并投喂；找不到就
+            // 如实回执、绝不新建。"
+            if (isRetryDirectiveWithMention(content) && mentions.some((m) => m.employeeId === emp.id)) {
+              const all = await taskBoardStore.listByTeam(teamId).catch((): TeamTask[] => [])
+              const origin = pickRetryOriginTask(all, emp.id)
+              if (origin === undefined) {
+                await say(`没找到「${emp.name}」名下可重试的原任务，本次没有新建任务。请到任务板把要重试的任务指派给 ${emp.name}，或引用那条任务后再发「重试」。`) 
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/retry-no-origin', target: emp.name, detailJson: JSON.stringify({ chars: content.length }) })
+                log().warn('@ 重试未找到可复用原任务（不新建）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.mentionRetryNoOrigin',
+                  fields: { teamId, employeeId: emp.id, employeeName: emp.name },
+                })
+                return
+              }
+              // 累计执行次数（含初次、跨收回累计）：达上限 → 终止，不复活。
+              let execCount = origin.retryCount
+              try {
+                const n = (await taskBoardStore.countAttempts([origin.id]))[origin.id]
+                if (typeof n === 'number' && n > 0) execCount = n
+              } catch {
+                /* 统计失败退回 retry_count 口径，不阻断 */
+              }
+              if (execCount >= MAX_TASK_RETRY) {
+                await taskBoardStore.markDeadLetter(origin.id, origin.lastError ?? `累计执行 ${execCount} 次均失败`).catch(() => undefined)
+                await say(`任务「${origin.title}」累计执行 ${execCount} 次仍失败，已达上限 ${MAX_TASK_RETRY} 次，任务已终止、不再重试（本次没有新建任务）。`)
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/retry-exhausted', target: origin.title, detailJson: JSON.stringify({ taskId: origin.id, execCount }) })
+                log().info('@ 重试命中执行上限，终止不再复活', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.mentionRetryExhausted',
+                  fields: { teamId, taskId: origin.id, execCount },
+                })
+                return
+              }
+              try {
+                const task = origin.status === 'pending'
+                  // 待认领（被收回）：直接认领；真人显式重试豁免回收冷却。
+                  ? await taskBoardStore.claim(origin.id, origin.revision, emp.id, { bypassReclaimCooldown: true })
+                  // 终态（死信 / 已叫停 / 已完成）：走复活（清交付/等待态、留 retry_count、记 retry attempt）。
+                  : await taskBoardStore.reviveForRetry(origin.id, origin.revision, emp.id)
+                const fromId = lead.leadEmployeeId ?? emp.id
+                await mailboxService.dispatchTask(emp.id, fromId, { id: task.id, title: task.title, teamId })
+                await say(`任务「${task.title}」已在原任务上恢复为进行中，由 ${emp.name} 继续执行；执行次数与历史在原任务上累计（本次没有新建任务）。`)
+                auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/mention-retry-reuse', target: task.title, detailJson: JSON.stringify({ taskId: task.id, ownerId: emp.id, fromStatus: origin.status, execCount }) })
+                log().info('@ 重试 → 原任务复活并投喂（未新建任务）', {
+                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.mentionRetryReuse',
+                  fields: { teamId, taskId: task.id, ownerId: emp.id, fromStatus: origin.status, execCount },
+                })
+                return
+              } catch (err) {
+                // 复活失败（并发已改状态 / 投喂失败）→ **不回落新建**，如实回执让真人去任务板处理。
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.mentionRetryReuse' }, err, { teamId, taskId: origin.id })
+                await say(`任务「${origin.title}」重开失败（${err instanceof Error ? err.message : String(err)}），本次没有新建任务，请到任务板手动处理。`)
+                return
+              }
+            }
             try {
               // P0-3 精确去重（2026-10-31）：同一条群聊消息派给同一员工，无论因重试/重启恢复/并发被处理几次，
               // 都只落板一次、只投喂一次。sourceKey = 消息 id × 员工 id，复用任务唯一索引 (team_id, source_key)；
@@ -3103,19 +3225,10 @@ export function employeeChannelMethods(
               const claimed = await taskBoardStore.claim(task.id, task.revision, emp.id)
               const fromId = lead.leadEmployeeId ?? emp.id
               await mailboxService.dispatchTask(emp.id, fromId, { id: claimed.id, title: claimed.title, teamId })
-              // L3（2026-11-09）：真人点名 @ 是**明确授权**，不走「派发确认」闸（否则人自己说的话
-              // 还要自己再点一次头）；但必须播报清楚这个例外，否则事后看任务板会以为闸失效了。
-              await say(
-                getEmployeeModuleSettings().assign.assignReviewEnabled
-                  ? `已直接派给「${emp.name}」（真人在群里点名指派，不经过派发确认闸），完成后请在群里回报。`
-                  : `已派给「${emp.name}」，完成后请在群里回报。`,
-              ).catch((err) => {
-                // 任务已落板并投喂，只是群里没看到这句回执 → 不影响执行，但「说了派了却没播报」要能查。
-                log().warn('群聊定向派发回执播报失败（任务已投喂，不阻断）', {
-                  where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assign',
-                  fields: { teamId, taskId: claimed.id, ownerId: emp.id, error: String(err) },
-                })
-              })
+              // 2026-12-08：真人 @ 指派成功后不再由助理补「已派给 XX，完成后回报」这类回执——
+              // 被 @ 的员工已经 claim 且收到投喂（群里能看到他开始执行），助理再说一句等于替
+              // 员工回话，属冗余。派发事实仍由下面的 auditLog + 日志留痕；失败路径由 catch 里的
+              // sayAsEmployee 告知，那条必须保留。
               auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'task/assign-chat', target: emp.name, detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, mention: emp.name }) })
               log().info('群聊定向派发已落板投喂', {
                 where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.assign',
@@ -3137,7 +3250,7 @@ export function employeeChannelMethods(
            * 返回 false = 管家不可用 / 投喂失败 → 调用方降级 Router 兜底判归属。
            * `quiet=true` 时失败不自发回执（由兜底分支统一回执，避免两条互相矛盾的提示）。
            */
-          const fallbackToLead = async (opts: { quiet?: boolean } = {}): Promise<boolean> => {
+          const fallbackToLead = async (opts: { quiet?: boolean; note?: string } = {}): Promise<boolean> => {
             const quiet = opts.quiet === true
             const leadId = lead.leadEmployeeId
             if (leadId === null) {
@@ -3172,7 +3285,10 @@ export function employeeChannelMethods(
             // 这是一条零模型确定性回执，只表示「已受理」，不承诺结果。
             if (!quiet) await say(`已收到，正在交给「${lead.leadName ?? '管家'}」处理…`)
             try {
-              await mailboxService.notifyTaskIntent({ toLeadId: leadId, fromId: leadId, teamId, originalText: feedText, senderName })
+              // note = 系统说明（不是真人原话）：续轮时告诉管家「这句是在回答你列的选项」，
+              // 否则它会把「1」当成任务标题、再派给一个选项之外的员工（2026-12-08 实录）。
+              const fedText = opts.note === undefined ? feedText : `${opts.note}\n\n${feedText}`
+              await mailboxService.notifyTaskIntent({ toLeadId: leadId, fromId: leadId, teamId, originalText: fedText, senderName })
               log().info('群聊无 @ → 投喂团队管家（主路径）', {
                 where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.toLead',
                 fields: { teamId, leadEmployeeId: leadId, chars: feedText.length, truncated },
@@ -3203,6 +3319,24 @@ export function employeeChannelMethods(
           //    · 引用再次之：无任何点名时，引用谁就回谁（对那条回答的追问）；
           //    · 句中提及不算点名（不再误触多目标拦截）；多目标（多个显式 @）= 拦截提示，不拆分（漏洞4）。
           const l0 = resolveL0({ text: mentionBody, mentions, quotes: quoted.quotes, roster, strict: strictMode, taskAssigneeTargets })
+          // 2026-12-08 用户口径「已经 @ 了，就不该管家来接收」：
+          // 正文里确实有 @、但花名册解析不出人（漏字截断 / 岗位尚未入职）时，**绝不静默
+          // 投喂管家** —— 管家会自己建任务、再自己播「派工给 @某人」，正是用户反对的行为。
+          // 改由助理即时回执提示补全名字 / 到任务板手动指派；消息不进 Lead 意图队列。
+          // 注意只拦 L0 全未命中：若同时引用了某人的发言（quote）仍按引用对象走，不误伤。
+          if (l0.kind === 'router') {
+            const unresolved = unresolvedMentionLabels(mentionBody, roster)
+            if (unresolved.length > 0) {
+              const wanted = unresolved[0] as string
+              await say(`群里 @ 的「${wanted}」没在花名册里找到，这条没有投给管家。请补全名字后重新 @，或到任务板手动指派负责人。`)
+              auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/unresolved-mention-blocked', target: wanted, detailJson: JSON.stringify({ text: mentionBody.slice(0, 200), rosterSize: roster.length }) })
+              log().warn('群聊未解析 @ 拦截（不投喂管家）', {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.unresolvedMention',
+                fields: { teamId, wanted, rosterSize: roster.length },
+              })
+              return msg
+            }
+          }
           if ((l0.kind === 'mention' || l0.kind === 'task-assignee') && l0.targets.length > 1) {
             // 多目标拦截：一次只能指派一个人（猜错的代价是两个人各做一半）。
             // 2026-12-07：引用了多条**不同执行者**的任务也按多目标拦，不擅自挑一个。
@@ -3241,6 +3375,33 @@ export function employeeChannelMethods(
             //    严格模式（2026-11-25 定版）**没有闲聊过滤** —— 含纯问候在内一律投喂管家走模型。
             // ③ 兜底：管家不可用 / 投喂失败才跑 Router L1（fail-fast），判不出提示显式 @。
             // ⚠️ 一次消息只走一条派发链：主路径成功绝不重复跑 Router。
+            // ── 续轮判据（2026-12-08 用户口径）──
+            // 真人回「1」「确认创建…」这类**选项答复**时，上面那位发言者（员工 / 管家）必须
+            // 收到；否则助理一句「已收到，有事直接说」就把上面那轮追问吞掉了（本轮实录事故：
+            // 管家里列了 1/2/3，真人回「1」被判寒暄，任务一直停在「待派发」）。
+            // 只在上一条是团队发言、且这条很短时才多查一次历史（派活长句零额外开销）。
+            let replyContinuation: { employeeId: string; name: string; isLead: boolean } | null = null
+            const replyBody = mentionBody.trim()
+            if (replyBody !== '' && replyBody.length <= 40) {
+              try {
+                const recent = await chatStore.listByTeam(teamId, { limit: 8 })
+                const prev = [...recent].reverse().find((m) => m.id !== msg.id && m.senderKind !== 'human')
+                if (prev !== undefined && shouldContinueReplyToPreviousSpeaker({
+                  pendingText: splitQuotes(prev.content).body,
+                  pendingAgeMs: Date.now() - prev.createdAt,
+                  reply: mentionBody,
+                })) {
+                  replyContinuation = {
+                    employeeId: prev.senderId,
+                    name: prev.senderName,
+                    isLead: prev.senderId === lead.leadEmployeeId,
+                  }
+                }
+              } catch (err) {
+                // 读历史失败不该挡住这条消息：回落原链路（管家）即可。
+                logCatch(log(), { file: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts', fn: 'teamChatSend.replyContinuation' }, err, { teamId })
+              }
+            }
             // 共享意图分类（greeting / task / unknown）：与单聊同一处口径，单一真源。
             const intent = classifyIntent(mentionBody).intent
             // 严格模式下不看规则层的闲聊判定：一切消息都按「要处理」对待，不再静默。
@@ -3248,7 +3409,9 @@ export function employeeChannelMethods(
             // ⚠️ isCasual 只能是「纯问候」：unknown 不是寒暄，不能让助理用
             //    「没检测到要派的活儿」把它挡在管家之外（旧口径会把群聊模型链整个掐掉，
             //    也就永远跑不到 ask_user_question 这类交互工具）。
-            const isCasual = intent === 'greeting'
+            // 单个数字（「1」「2」）在寒暄词表里是为了口语附和（「1」「666」这类），
+            // 但真人回答选项时它就是**回答**：没有追问上下文也不能零唤醒，交管家问清楚。
+            const isCasual = intent === 'greeting' && !isBareOptionAnswer(mentionBody)
             const dispatch = resolveNoMentionDispatch({ isTask, isCasual, strictMode })
 
             /** Router L1 兜底：只在管家不可用 / 投喂失败时调用。 */
@@ -3292,9 +3455,9 @@ export function employeeChannelMethods(
             }
 
             /** 主路径：投喂管家（忙时 mailbox steer/queue 追加，任务不丢）；失败才降级 Router。 */
-            const dispatchToLeadMain = async (): Promise<void> => {
+            const dispatchToLeadMain = async (note?: string): Promise<void> => {
               // quiet=true：失败回执交给兜底分支统一发，避免两条互相矛盾的提示。
-              const fed = await fallbackToLead({ quiet: true })
+              const fed = await fallbackToLead({ quiet: true, ...(note === undefined ? {} : { note }) })
               if (fed) {
                 auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/lead-dispatch', target: senderName, detailJson: JSON.stringify({ chars: content.length, casual: isCasual, strictMode }) })
                 log().info('群聊无 @ → 管家主路径完成（不跑 Router）', {
@@ -3306,7 +3469,31 @@ export function employeeChannelMethods(
               }
             }
 
-            if (dispatch.kind === 'casual' && !dispatch.wakeLead) {
+            if (replyContinuation !== null && replyContinuation.isLead) {
+              // 上一条是管家在问 → 续给管家：同一会话接着这轮，不再发助理回执（用户嫌噪音）。
+              // 必须附一句系统说明，否则管家只看到孤零零一个「1」，会把它当任务标题建任务、
+              // 再派给选项之外的员工（2026-12-08 16:44 实录：建出任务「1」派给「任务执行专员」）。
+              const optionHint = isBareOptionAnswer(mentionBody)
+                ? `【系统说明（非真人原话）】真人这句「${replyBody}」是在回答你上一条列出的选项。` +
+                  '请按对应的那一项**直接执行**（要补建岗位就调 employee_create 并等真人确认；' +
+                  '要指派现有成员就直接派给那个人），不要把选项号当成任务标题，也不要派给选项之外的人。'
+                : `【系统说明（非真人原话）】真人这句「${replyBody}」是对你上一条追问的回答，` +
+                  '请结合你上一条问的问题理解并直接执行，不要当成新任务。'
+              await dispatchToLeadMain(optionHint)
+              auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/reply-continuation', target: replyContinuation.name, detailJson: JSON.stringify({ employeeId: replyContinuation.employeeId, viaLead: true, chars: content.length }) })
+              log().info('群聊选项答复 → 续给管家（不新建任务）', {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.replyContinuation',
+                fields: { teamId, leadEmployeeId: replyContinuation.employeeId, chars: content.length },
+              })
+            } else if (replyContinuation !== null) {
+              // 上一条是员工在问 → 续给这位员工（它在跑就按「补充说明」追加，没在跑就直接回话，都不建任务）。
+              await routeToEmployee({ employeeId: replyContinuation.employeeId, name: replyContinuation.name }, { viaQuote: false, asReplyToPrevious: true })
+              auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/reply-continuation', target: replyContinuation.name, detailJson: JSON.stringify({ employeeId: replyContinuation.employeeId, viaLead: false, chars: content.length }) })
+              log().info('群聊选项答复 → 续给上一位发言员工（不新建任务）', {
+                where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#teamChatSend.replyContinuation',
+                fields: { teamId, employeeId: replyContinuation.employeeId, employeeName: replyContinuation.name, chars: content.length },
+              })
+            } else if (dispatch.kind === 'casual' && !dispatch.wakeLead) {
               // ②a 非任务类 + 非严格模式：助理回执即终点 —— 零唤醒、零 Router、零建任务。
               await say(formatNoMentionReceipt(dispatch))
               auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId, action: 'chat/casual-no-dispatch', target: senderName, detailJson: JSON.stringify({ chars: content.length, isTask, strictMode }) })

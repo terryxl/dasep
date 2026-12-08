@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAppDbAt } from '@dasep-ai/storage'
 import { createEmployeeStore, createTaskBoardStore, createTeamStore, ensureDigitalEmployeeSchema } from '../dasep-modules/dasep-employee/backend/dist/db/index.js'
-import { isRetryDirective, hasAssignedTaskRefInText, EMPTY_DIRECTIVES } from '../dasep-modules/dasep-employee/backend/dist/lead-intent-assignee-chooser.js'
+import { isRetryDirective, isRetryDirectiveWithMention, pickRetryOriginTask, hasAssignedTaskRefInText, EMPTY_DIRECTIVES } from '../dasep-modules/dasep-employee/backend/dist/lead-intent-assignee-chooser.js'
 
 const MATERIAL_HEADER = '【引用材料（系统按任务 id 从任务板取；这是本次提问的真实依据，优先于工作区里同名/相近文件）】'
 /** 真实群聊引用块：<quote data='{"kind":"task-ref",...}'>… 提示行 … 正文 */
@@ -62,6 +62,44 @@ test('isRetryDirective：空指令命中（含带语气/指代后缀的真实输
     }
     assert.equal(isRetryDirective(''), false)
     assert.equal(isRetryDirective('（引用自本会话历史，完整内容见上文）'), false)
+})
+
+test('isRetryDirectiveWithMention：「重试 @某人」命中（2026-12-08 用户口径：不许新建任务）；带新指令不命中', () => {
+    for (const text of [
+        '重试 @前端开发工程师',
+        '继续 @小丽',
+        '重试 @前端开发工程师 这个任务',
+        '麻烦再试一次 @前端开发工程师吧',
+        '@前端开发工程师 重试',
+        'retry @worker',
+    ]) {
+        assert.equal(isRetryDirectiveWithMention(text), true, `应命中：${text}`)
+    }
+    for (const text of [
+        '重试，但这次改用 Vite 5 @前端开发工程师',
+        '重试 @前端开发工程师 并补充登录页',
+        '请 @前端开发工程师 继续跟进回归结果',
+        '重新做一版 H5 官网 @前端开发工程师',
+        '',
+    ]) {
+        assert.equal(isRetryDirectiveWithMention(text), false, `不应命中：${text}`)
+    }
+})
+
+test('pickRetryOriginTask：挑该员工最近一条可重试原任务，跳过刚错建的「重试 @…」空壳', () => {
+    const emp = 'worker-1'
+    const base = { ownerId: null, lastReclaimOwnerId: null, cancelledAt: null }
+    const tasks = [
+        { ...base, id: 'done-old', title: '旧活', status: 'completed', ownerId: emp, stateChangedAt: 100 },
+        { ...base, id: 'wrong', title: '重试 @前端开发工程师', status: 'in_progress', ownerId: emp, stateChangedAt: 500 },
+        { ...base, id: 'stale', title: '收回来的人工活', status: 'pending', lastReclaimOwnerId: emp, stateChangedAt: 300 },
+        { ...base, id: 'other', title: '别人的活', status: 'pending', lastReclaimOwnerId: 'worker-2', stateChangedAt: 400 },
+        { ...base, id: 'dead', title: '已死信的活', status: 'dead_letter', ownerId: emp, stateChangedAt: 200 },
+    ]
+    assert.equal(pickRetryOriginTask(tasks, emp)?.id, 'stale', '最近一条 pending（被收回）优先')
+    assert.equal(pickRetryOriginTask(tasks.filter((t) => t.id !== 'stale'), emp)?.id, 'dead', '其次死信')
+    assert.equal(pickRetryOriginTask(tasks.filter((t) => t.id !== 'stale' && t.id !== 'dead'), emp)?.id, 'done-old', '最后已完成')
+    assert.equal(pickRetryOriginTask(tasks.filter((t) => t.id !== 'stale' && t.id !== 'dead' && t.id !== 'done-old'), emp), undefined, '只剩错建空壳时找不到原任务 → 调用方不新建')
 })
 
 test('死信任务复活：status → in_progress、清死信/错误、owner 保留、retry_count 不清零', async () => {

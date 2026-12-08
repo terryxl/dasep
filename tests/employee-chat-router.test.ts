@@ -11,7 +11,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseMentions } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
+import { parseMentions, unresolvedMentionLabels } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 
 // 市场团队「仅成员」roster（修复前 teamChatSend 的口径）：只有推广专员1，没有小丽。
 const teamOnlyRoster = [{ name: '推广专员1', id: 'promoter-1' }] as const
@@ -97,4 +97,49 @@ test('句首同时命中长短别名时取更长的那个', () => {
   const r = parseMentions('小丽助理，看下排期', roster)
   assert.equal(r.length, 1)
   assert.equal(r[0]!.employeeId, 'long-id')
+})
+
+// ── 2026-12-08 用户口径「已经 @ 了就不该管家来接收」────────────────────────
+// 实机：真人发「@前端开发工程 权限已加，重试」（少打一个「师」），旧的单向前缀匹配
+// frag.startsWith(name) 匹配不上 → mentions 空 → L0 落 router → 管家接手建新任务。
+const h5Roster = [
+  { name: '前端开发工程师', id: 'fe-id' },
+  { name: '管家', nickname: 'Lead', id: 'lead-id' },
+] as const
+
+test('@ 截断名唯一命中：@前端开发工程 → 前端开发工程师', () => {
+  const text = '@前端开发工程 权限已加，重试'
+  const r = parseMentions(text, h5Roster as unknown as { name: string; nickname?: string | null; id: string }[])
+  assert.equal(r.length, 1)
+  assert.equal(r[0]!.employeeId, 'fe-id')
+  assert.equal(r[0]!.explicit, true)
+  // 两个函数判据共用：命中了就不能再被当成「未解析 @」拦一次。
+  assert.equal(unresolvedMentionLabels(text, h5Roster as unknown as { name: string; nickname?: string | null; id: string }[]).length, 0)
+})
+
+test('@ 截断名多义不猜：两个同事共用前缀时不误配', () => {
+  const roster = [
+    { name: '前端开发工程师', id: 'fe-id' },
+    { name: '前端开发工程师助理', id: 'fe-assist-id' },
+  ]
+  const r = parseMentions('@前端开发工程 继续', roster)
+  assert.equal(r.length, 0, '多候选不可猜，交 unresolvedMentionLabels 提示补全')
+  assert.deepEqual(unresolvedMentionLabels('@前端开发工程 继续', roster), ['前端开发工程'])
+})
+
+test('旧行为保留：@Lead确认预算 仍按正向前缀命中 Lead', () => {
+  const r = parseMentions('@Lead确认预算', h5Roster as unknown as { name: string; nickname?: string | null; id: string }[])
+  assert.equal(r.length, 1)
+  assert.equal(r[0]!.employeeId, 'lead-id')
+})
+
+test('邮箱 @b.com 不被反向补全误配', () => {
+  const roster = [{ name: 'b工程师', id: 'b-id' }]
+  assert.equal(parseMentions('发到 a@b.com 看下', roster).length, 0)
+  assert.equal(unresolvedMentionLabels('发到 a@b.com 看下', roster).length, 0, '邮箱不算未解析 @')
+})
+
+test('过短 @ 片段（1 字）不补全', () => {
+  const roster = [{ name: '前端开发工程师', id: 'fe-id' }]
+  assert.equal(parseMentions('@前 继续', roster).length, 0)
 })

@@ -120,6 +120,10 @@ export interface ArtifactDirEntry {
   path: string
   isDir: boolean
   hidden: boolean
+  /** 直接子文件数（不含隐藏项；-1 = 目录不可读/未知）。只给 isDir 行填。 */
+  childFileCount?: number
+  /** 直接子文件夹数（不含隐藏项；-1 = 目录不可读/未知）。只给 isDir 行填。 */
+  childDirCount?: number
 }
 
 export interface ArtifactDirListing {

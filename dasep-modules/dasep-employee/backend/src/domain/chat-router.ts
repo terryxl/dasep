@@ -61,11 +61,37 @@ export interface ChatMentionRosterEntry {
  */
 const COLLECTIVE_MENTIONS: readonly string[] = ['所有人', '全员', '全体', '大家', '团队', '群', 'all', 'everyone']
 
+/**
+ * 单个 `@` 片段 ↔ 花名册别名匹配 —— `parseMentions` 与 `unresolvedMentionLabels` 共用，
+ * 判据单一真源（两边判定不一致会出现「解析成功但仍被当成未解析」的鬼畜回执）。
+ *
+ * ① 正向最长前缀 `frag.startsWith(alias)`：保留旧行为，`@Lead确认预算` → `Lead`；
+ * ② 反向**截断补全** `alias.startsWith(frag)`：2026-12-08 新增。真人打字常漏字
+ *    （实机 `@前端开发工程` 少一个「师」），旧实现单向前缀匹配不上 → mentions 空 →
+ *    L0 落 router → 消息被管家接手建新任务，与「@ 了就不该管家接」的口径冲突。
+ *    两道防误配闸门：
+ *      - frag 至少 2 字：挡邮箱 `a@b.com` 的单字母 `@b`，也挡 `@小` 这类过短写法；
+ *      - **仅唯一命中**才补全：花名册同时有「前端开发工程师 / 前端开发工程师助理」时
+ *        `@前端开发工程` 不猜，交给 unresolvedMentionLabels 提示真人补全。
+ *
+ * @param aliases 已去重、按长度降序的别名数组（两个调用方都保证此序）
+ */
+function matchRosterAlias(frag: string, aliases: readonly string[]): string | null {
+    // ① 正向：aliases 已按长度降序 → find 即最长前缀（含全等）。
+    const forward = aliases.find((a) => frag.startsWith(a))
+    if (forward !== undefined) return forward
+    // ② 反向补全：短片段不猜；多候选不猜。
+    if (frag.length < 2) return null
+    const candidates = aliases.filter((a) => a.startsWith(frag))
+    return candidates.length === 1 ? candidates[0]! : null
+}
+
 export function unresolvedMentionLabels(text: string, roster: readonly ChatMentionRosterEntry[]): string[] {
-    const aliases = roster
+    const aliases = [...new Set(roster
         .flatMap((r) => [r.name, r.nickname ?? ''])
         .map((s) => s.trim())
-        .filter((s) => s !== '')
+        .filter((s) => s !== ''))]
+        .sort((a, b) => b.length - a.length)
     if (aliases.length === 0) return []
     const out: string[] = []
     for (const m of text.matchAll(MENTION_RE)) {
@@ -74,7 +100,7 @@ export function unresolvedMentionLabels(text: string, roster: readonly ChatMenti
         if (idx > 0 && /[\p{L}\p{N}]/u.test(text[idx - 1] as string)) continue
         const frag = m[1] as string
         if (COLLECTIVE_MENTIONS.includes(frag)) continue
-        if (aliases.some((a) => frag.startsWith(a))) continue
+        if (matchRosterAlias(frag, aliases) !== null) continue
         if (!out.includes(frag)) out.push(frag)
     }
     return out
@@ -100,16 +126,14 @@ export function parseMentions(text: string, roster: readonly ChatMentionRosterEn
         out.push({ name: label, employeeId, explicit })
     }
 
-    // ① 显式 @
+    // ① 显式 @（含 2026-12-08 截断补全：@前端开发工程 → 前端开发工程师）
     const seenNames = new Set<string>()
     for (const m of text.matchAll(MENTION_RE)) {
         const frag = m[1] as string
-        for (const name of names) {
-            if (!frag.startsWith(name) || seenNames.has(name)) continue
-            seenNames.add(name)
-            push(name, aliasToId.get(name)!, true)
-            break // 一个 @ 片段只认一个名字（避免前缀级联）
-        }
+        const name = matchRosterAlias(frag, names)
+        if (name === null || seenNames.has(name)) continue
+        seenNames.add(name)
+        push(name, aliasToId.get(name)!, true)
     }
 
     // ② 裸称呼（无 @）：只认**句首**的名字 / 昵称（2026-11-08 用户口径）。

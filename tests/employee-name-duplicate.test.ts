@@ -92,3 +92,31 @@ test('英文名称大小写不敏感；清空昵称后旧昵称可复用', async
     assert.equal(b.nickname, 'Bob')
   })
 })
+
+// 2026-12-08 残留占用回归：历史库存在「旧主体删除→名字进占用表→又用同名建了在职主体」，
+// 编辑这个在职主体时不能被那条残留占用硬拒（用户实测「编辑前端开发工程师保存报错」）。
+test('残留占用（名字已有在职主体）→ 编辑该主体放行；真正无人用的占用仍拒绝', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dasep-emp-stale-claim-'))
+  const db = createAppDbAt(join(dir, 'dasep.db'))
+  try {
+    await db.open()
+    await ensureDigitalEmployeeSchema(db)
+    const employees = createEmployeeStore(db)
+    const live = await employees.upsert({ name: '前端开发工程师', persona: '原' })
+    // 人为制造残留占用：旧 id（已不存在）占着同一个名字 —— 模拟历史脏数据
+    await db.exec('INSERT OR IGNORE INTO dasep_roster_name (kind, name, id, claimed_at) VALUES (?, ?, ?, ?)',
+      ['employee', '前端开发工程师', 'ecdea59a-834a-42ca-b368-88980473dde4', Date.now()])
+    // 编辑这个在职主体（只改 persona）→ 不能抛「占用/重复」
+    const edited = await employees.upsert({ id: live.id, name: '前端开发工程师', persona: '改后' })
+    assert.equal(edited.persona, '改后')
+    // 另一个人想用同名 → 在职查重仍要挡住（不是被占用记录放行成"随便用"）
+    await assert.rejects(() => employees.upsert({ name: '前端开发工程师' }), /重复/)
+
+    // 对照：名字已无人使用、占用表仍登记 → 真占用，继续拒绝
+    const old = await employees.upsert({ name: '临时岗位' })
+    await employees.remove(old.id)
+    await assert.rejects(() => employees.upsert({ name: '临时岗位' }), /永久占用/)
+  } finally {
+    await db.close()
+  }
+})

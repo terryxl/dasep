@@ -428,6 +428,47 @@ export interface TaskAssignArgs {
 /** 单次最多派几个任务（防一次调用把任务板刷满，也防 Lead 幻觉展开成几十条）。 */
 export const TASK_ASSIGN_MAX_ITEMS = 8
 
+/* ── 选人框选项解析（2026-12-08）──────────────────────────────────────────────── */
+
+/** 选人框「创建新员工」选项文案（真源；employee-collab-tools 直接引用，避免两处漂移）。 */
+export const ASSIGNEE_CREATE_LABEL = '＋ 创建新员工（加入本群）'
+
+/** 选人框「拒绝指定」选项文案（真人主动选它才允许管家自动挑人）。 */
+export const ASSIGNEE_SKIP_LABEL = '拒绝指定（由管家自动指派最合适的人）'
+
+export type AssigneeChoiceMatch =
+    | { kind: 'create' }
+    | { kind: 'skip' }
+    | { kind: 'existing'; name: string }
+    /** 认不出选了哪一项 —— 调用方**必须**当作「没答」，不能猜、不能自动改派。 */
+    | { kind: 'unknown' }
+
+/**
+ * 选人框回传 label → 结构化结果（纯函数，唯一解析点）。
+ *
+ * 为什么单独抽出来：这里决定「真人到底选了什么」，旧实现用 `label === 常量` 精确比较，
+ * 前端回传的 label 只要差一个「＋」或一个空格就落空 → 再按员工名 startsWith 也找不到
+ * → 静默当成「拒绝指定」→ 管家自动挑人派活。真人看到的是
+ * 「我明明选了创建，结果派给了别人」（2026-12-08 16:44 实录）。
+ *
+ * 归一化只清掉展示层噪声（空白 / 全角空格 / 加号 / 间隔号），不模糊到会误命中的程度：
+ * 「创建新员工」「拒绝指定」这两个短语在可选 label 里不会出现在员工名中。
+ */
+export function matchAssigneeChoiceLabel(
+    label: string,
+    candidateNames: readonly string[],
+): AssigneeChoiceMatch {
+    const raw = typeof label === 'string' ? label : ''
+    if (raw.trim() === '') return { kind: 'unknown' }
+    const norm = (s: string): string => s.replace(/[\s\u3000＋+·]/gu, '').trim()
+    if (raw.includes('创建新员工') || norm(raw) === norm(ASSIGNEE_CREATE_LABEL)) return { kind: 'create' }
+    if (raw.includes('拒绝指定') || norm(raw) === norm(ASSIGNEE_SKIP_LABEL)) return { kind: 'skip' }
+    const hit = candidateNames.find(
+        (name) => name !== '' && (raw.startsWith(name) || norm(raw).startsWith(norm(name))),
+    )
+    return hit === undefined ? { kind: 'unknown' } : { kind: 'existing', name: hit }
+}
+
 /**
  * task_assign 参数校验。
  *
@@ -466,6 +507,19 @@ export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: num
         if (!assignee.ok) return assignee
         const title = requireNonEmpty(rec.title, `tasks[${index}].title`, '用一句话说清要交付什么。')
         if (!title.ok) return title
+        // 2026-12-08 用户实录：管家把真人在群里回的「1」（对选项的回答）当成了任务标题，
+        // 建出一条叫「1」的任务、再派给毫不相干的员工（群里播「已创建任务「1」」）。
+        // 选项号 / 单个序号绝不可能是可验收的交付物描述 —— 在入参层直接拦掉，
+        // 并把「按选项执行」的正确做法写进错误里让模型自己纠正。
+        if (/^\s*(?:选项|方案|第)?\s*[1-9一二三四五六七八九十]\s*[.、)）项号]?\s*$/u.test(title.value)) {
+            return {
+                ok: false,
+                error:
+                    `tasks[${index}].title「${title.value}」是真人回复的选项号，不是任务标题。` +
+                    '若他刚在回答你上一条列出的选项，请按那个选项直接执行（例如补建岗位用 employee_create、' +
+                    '指定现有成员就直接派给那个人），不要把它当成一条新任务，也不要派给选项之外的人。',
+            }
+        }
         const description = typeof rec.description === 'string' && rec.description.trim() !== '' ? rec.description.trim() : undefined
         const after = typeof rec.after === 'string' && rec.after.trim() !== '' ? rec.after.trim() : undefined
         tasks.push({ assignee: assignee.value, title: title.value, description, after })

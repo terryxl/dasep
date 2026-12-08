@@ -1014,7 +1014,12 @@ export interface ITaskBoardStore {
     /** 更新（CAS）：expectedRevision 不符 → 抛 TEAM_TASK_STALE_REVISION（陈旧副本被拒） */
     update(id: string, expectedRevision: number, patch: TeamTaskPatch): Promise<TeamTask>
     /** 认领（CAS）：pending → in_progress + ownerId（已被他人持有/completed → 抛状态机错误） */
-    claim(id: string, expectedRevision: number, employeeId: string): Promise<TeamTask>
+    /**
+     * 2026-12-07：per-call 冷却豁免。F5 回收冷却默认拦「原负责人在冷却窗口内再认领」，
+     * 但 **主动改派**（Lead @ 原负责人 / 改派意图超时兜底退回原负责人）是明确决策，
+     * 不该被防自动死循环的闸门拦死 —— 调用方传 bypassReclaimCooldown=true 豁免。
+     */
+    claim(id: string, expectedRevision: number, employeeId: string, callOpts?: { bypassReclaimCooldown?: boolean }): Promise<TeamTask>
     /** 释放（CAS）：in_progress → pending + ownerId=null（owner 不自动释放，显式 release；检查点/失败归因保留作重试上下文） */
     release(id: string, expectedRevision: number): Promise<TeamTask>
     /**

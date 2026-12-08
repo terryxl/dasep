@@ -233,12 +233,20 @@ function assertValidEmployeeId(id: string): void {
 
 /** S9 名字永久不复用：占用表登记存在即拒（删除即占用，任何重建都不允许，含同 id）；
  *  未删除的主体 upsert 不触占用（占用表只由 remove 写入），同名自身更新自然允许。
- *  并发下由 PK(kind,name) 唯一约束兜底。 */
+ *  并发下由 PK(kind,name) 唯一约束兜底。
+ *
+ *  2026-12-08 残留占用容错：历史库里存在「旧主体删除 → 名字进占用表 → 又用同名建了在职主体」
+ *  的脏数据（实测：占用记录 ecdea59a 已删，在职员工 cb039eb3 仍叫「前端开发工程师」，
+ *  编辑保存被这条残留占用硬拒）。S9 的语义是「删除后不复用」，名字既已被在职主体复用，
+ *  占用记录就已事实失效——此处放行，在职同名查重交给 assertEmployeeNamesAvailable /
+ *  team 侧在职表保证，避免正常编辑被历史残留卡死。 */
 async function assertNameClaimable(db: IAppDb, kind: 'employee' | 'team', name: string): Promise<void> {
     const claim = (await db.query<{ id: string }>('SELECT id FROM dasep_roster_name WHERE kind = ? AND name = ?', [kind, name]))[0]
-    if (claim !== undefined) {
-        throw new Error(`[dasep-storage] 该名称「${name}」已被 ${kind === 'employee' ? '员工' : '团队'} 永久占用（删除后不复用），请更换名称`)
-    }
+    if (claim === undefined) return
+    const liveTable = kind === 'employee' ? 'dasep_employee' : 'dasep_team'
+    const reused = (await db.query<{ id: string }>(`SELECT id FROM ${liveTable} WHERE name = ? AND id <> ? LIMIT 1`, [name, claim.id]))[0]
+    if (reused !== undefined) return // 名字已被别的在职主体复用 → 占用记录是残留，放行
+    throw new Error(`[dasep-storage] 该名称「${name}」已被 ${kind === 'employee' ? '员工' : '团队'} 永久占用（删除后不复用），请更换名称`)
 }
 
 /** S9 删除后登记占用（INSERT OR IGNORE：首次登记生效，幂等）。 */
@@ -282,21 +290,32 @@ async function assertEmployeeNamesAvailable(
     if (nick !== '' && normEmployeeLabel(nick) !== normEmployeeLabel(name)) {
         candidates.push({ label: nick, key: normEmployeeLabel(nick), field: '昵称' })
     }
-    const [employeeRows, teamRows, claimRows] = await Promise.all([
-        db.query<{ name: string; nickname: string | null }>('SELECT name, nickname FROM dasep_employee WHERE id <> ?', [id]),
+    // 2026-12-08：取全量在职员工（含自己），既做查重（排除自己），又用于识别「残留占用」——
+    // 名字当前被任何在职主体用着，说明占用表那条旧记录（删除→占名→又同名重建的历史脏数据）
+    // 已事实失效，不该再把正常编辑判成冲突；真正的重复由 occupied 里的在职查重挡住。
+    const [allEmployeeRows, teamRows, claimRows] = await Promise.all([
+        db.query<{ id: string; name: string; nickname: string | null }>('SELECT id, name, nickname FROM dasep_employee'),
         db.query<{ name: string }>('SELECT name FROM dasep_team'),
         db.query<{ name: string; kind: string }>('SELECT name, kind FROM dasep_roster_name'),
     ])
+    const liveNames = new Set<string>()
+    for (const r of teamRows) liveNames.add(normEmployeeLabel(r.name))
     const occupied = new Map<string, string>()
-    for (const r of employeeRows) {
-        occupied.set(normEmployeeLabel(r.name), `员工「${r.name}」的名称`)
-        const k = normEmployeeLabel(r.nickname ?? '')
-        if (k !== '') occupied.set(k, `员工「${r.name}」的昵称`)
+    for (const r of allEmployeeRows) {
+        const nk = normEmployeeLabel(r.name)
+        const nickKey = normEmployeeLabel(r.nickname ?? '')
+        liveNames.add(nk)
+        if (nickKey !== '') liveNames.add(nickKey)
+        if (r.id === id) continue // 自己不参与查重
+        occupied.set(nk, `员工「${r.name}」的名称`)
+        if (nickKey !== '') occupied.set(nickKey, `员工「${r.name}」的昵称`)
     }
     for (const r of teamRows) occupied.set(normEmployeeLabel(r.name), `团队「${r.name}」的名称`)
     for (const r of claimRows) {
+        const key = normEmployeeLabel(r.name)
+        if (liveNames.has(key)) continue // 名字有在职主体在用 → 这条占用是历史残留，跳过
         const label = r.kind === 'employee' ? '已删除员工的名称' : '已删除团队的名称'
-        occupied.set(normEmployeeLabel(r.name), `${label}（永久占用）`)
+        occupied.set(key, `${label}（永久占用）`)
     }
     for (const c of candidates) {
         const hit = occupied.get(c.key)

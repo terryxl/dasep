@@ -157,7 +157,7 @@ export interface AssigneeCandidate {
     readonly: boolean
 }
 
-/** 一次「该让人选人」的事件（由 index.ts 两条确定性分支构造）。 */
+/** 一次「该让人选人」的事件（由 index.ts 两条确定性分支 + employee-rpc 重试入口构造）。 */
 export interface AssigneeChoiceEvent {
     teamId: string
     leadEmployeeId: string
@@ -165,8 +165,19 @@ export interface AssigneeChoiceEvent {
     goal: string
     intentId: string
     senderName: string
-    /** 触发来源（日志/播报口径）：discussion=讨论分支，timeout=超时兜底。 */
-    trigger: 'discussion' | 'timeout'
+    /** 触发来源（日志/播报口径）：discussion=讨论分支，timeout=超时兜底，retry=收回后重试。 */
+    trigger: 'discussion' | 'timeout' | 'retry'
+    /**
+     * 2026-12-08：要**复用**的已收回任务（通常是 `pending` 待认领）。
+     * 有值时选择框不再新建任务 —— 选中谁就把这条原任务直接 claim 给谁；
+     * 超时未作答则回落给 `fallbackOwnerId`（原负责人）。
+     */
+    reuseTaskId?: string
+    /**
+     * 2026-12-08：选择框超时/未作答时的回落执行人（被收回任务的原负责人）。
+     * 仅 `reuseTaskId` 存在时生效；为空表示没有原负责人可退（保持待认领）。
+     */
+    fallbackOwnerId?: string | null
 }
 
 /** 现场建的任务最小视图（create 返回后用于 claim / dispatch / 幂等判定）。 */
@@ -201,6 +212,18 @@ export interface LeadIntentAssigneeChooserDeps {
     }): Promise<CreatedAssigneeTask>
     claimTask(taskId: string, revision: number, ownerId: string): Promise<unknown>
     dispatchTask(ownerId: string, fromId: string, task: { id: string; title: string; teamId: string }): Promise<unknown>
+    /**
+     * 2026-12-08（用户口径）：收回后重试「复用原任务」—— 把已收回的待认领任务直接 claim 给
+     * 选中的人，**不新建**重复任务。返回任务最小视图；null = 已不可复用（被别人认领/结算）。
+     * 未装配时退化为原「新建任务」行为。
+     */
+    reuseTask?(taskId: string, ownerId: string): Promise<CreatedAssigneeTask | null>
+    /**
+     * 2026-12-08（用户口径）：选择框超时/未作答 → 把原任务**自动退回原负责人**继续。
+     * 返回实际接手人的名字；null = 无法回落（原负责人已停用 / 任务状态已变）。
+     * 未装配时退化为原「不建任务，等真人重试」行为。
+     */
+    fallbackToPreviousOwner?(taskId: string): Promise<string | null>
     /** 建员工并入群（可选：未装配则只给「现有成员 / 跳过」）。 */
     provision?: (teamId: string, draft: TeamDraftEmployee) => Promise<{ id: string; name: string } | undefined>
     /** 选项式问询（默认 askUserQuestion；测试可注入假实现）。 */
@@ -282,6 +305,61 @@ export function isRetryDirective(text: string): boolean {
     return body !== '' && RETRY_DIRECTIVE_RE.test(body)
 }
 
+/**
+ * 2026-12-08（用户口径）：真人「重试 @某人」也是空指令 —— 同样不许新建任务。
+ *
+ * 事故实证：真人发「重试 @前端开发工程师」（无引用块），`isRetryDirective` 的尾部正则
+ * 不认 `@名字` → false → chooser 闸 / L0 复活闸全落空 → 落到常规建单，任务板上多出一条
+ * 标题就叫「重试 @前端开发工程师」的新任务。用户拍板「重试不允许再创建新任务，必须在
+ * 原始任务打开（执行中）」。
+ *
+ * 判据：剥掉显式 `@token`（与 chat-router 的 MENTION_RE 同形）后按空指令判，因此
+ *   - 「重试 @前端开发工程师」「继续 @小丽」→ true；
+ *   - 「重试，但这次改用 Vite 5 @前端」→ 剥后仍带新指令 → false（真人新需求优先）。
+ */
+const MENTION_TOKEN_RE = /(?<!@)@[\p{L}\p{N}_-]+/gu
+
+export function isRetryDirectiveWithMention(text: string): boolean {
+    const body = splitQuotes(typeof text === 'string' ? text : '').body.trim()
+    return isRetryDirective(body.replace(MENTION_TOKEN_RE, ' '))
+}
+
+/**
+ * 2026-12-08：无引用块的「重试 @某人」该复活哪条任务？
+ *
+ * 口径：在**该员工名下**、同团队里挑最近一条可重试任务（pending 待认领 / dead_letter /
+ * cancelled / completed），按 `stateChangedAt` 倒序；**跳过当前这条刚错建的「重试 @…」任务**
+ * （否则会复活出错建的空壳，任务板继续堆）。找不到就返回 undefined —— 调用方必须如实回执、
+ * 绝不新建（用户口径：重试不允许再创建新任务）。
+ */
+export interface RetryOriginCandidate {
+    id: string
+    title: string
+    status: string
+    ownerId: string | null
+    lastReclaimOwnerId: string | null
+    stateChangedAt: number | null
+    cancelledAt: number | null
+}
+
+export function pickRetryOriginTask<T extends RetryOriginCandidate>(
+    tasks: readonly T[],
+    employeeId: string,
+): T | undefined {
+    const retryable = new Set(['pending', 'dead_letter', 'cancelled', 'completed'])
+    let best: T | undefined
+    for (const t of tasks) {
+        if (!retryable.has(t.status)) continue
+        if (t.ownerId !== employeeId && t.lastReclaimOwnerId !== employeeId) continue
+        // 刚错建的「重试 @…」空壳不能当原任务复活；它 title 本身就是重试空指令。
+        if (isRetryDirectiveWithMention(t.title)) continue
+        const rank = t.stateChangedAt ?? 0
+        const bestRank = best === undefined ? -1 : (best.stateChangedAt ?? 0)
+        if (rank > bestRank) best = t
+    }
+    return best
+}
+
 export function goalFromIntentText(originalText: string): string {
     const { quotes, body } = splitQuotes(originalText ?? '')
     // 编码时插入的「（引用自本会话历史，完整内容见上文）」提示行不是真人指令；
@@ -325,7 +403,7 @@ export function createLeadIntentAssigneeChooser(
     // 同团队同时只挂一个选择框：fire-and-forget 下多条相似消息 / 两处触发点都可能并发进来。
     const inflight = new Set<string>()
 
-    /** 选完人之后的一步闭环：建任务 → claim → 投喂 → 播报归属。 */
+    /** 选完人之后的一步闭环：复用原任务 / 建任务 → claim → 投喂 → 播报归属。 */
     async function handOff(event: AssigneeChoiceEvent, ownerId: string, ownerName: string): Promise<void> {
         // 2026-12-04：确定性建单最后一道闸 —— 任务绝不能落到 Lead 自己。与 index.ts
         // createTask 的落库硬拦互为双保险；这里先给可读提示，不让异常被 .catch 静默吞掉。
@@ -334,6 +412,44 @@ export function createLeadIntentAssigneeChooser(
             await deps
                 .sendMessage(event.teamId, '该任务不能指派给团队管家（Lead），请选择其他成员或创建新员工。')
                 .catch(() => undefined)
+            return
+        }
+        // 2026-12-08（用户口径）：收回后重试 → **复用原任务**，绝不新建重复任务。
+        // 选中谁就直接把这条待认领的原任务 claim 给谁；原任务已不可复用（被别人认领/结算）
+        // 时**不新建**，如实播报收口 —— 「又建了一条重复任务」正是要根治的问题。
+        if (event.reuseTaskId !== undefined && deps.reuseTask !== undefined) {
+            const reused = await deps.reuseTask(event.reuseTaskId, ownerId)
+            if (reused === null) {
+                await deps
+                    .sendMessage(event.teamId, `任务已不在「待认领」（可能刚被他人认领或已结算），本次不再重复建单。`)
+                    .catch(() => undefined)
+                log('选择框闭环：原任务已不可复用，未新建', { intentId: event.intentId, taskId: event.reuseTaskId, ownerId })
+                return
+            }
+            const leadId = (await deps.teamLeadId(event.teamId)) ?? event.leadEmployeeId
+            const go = async (): Promise<void> => {
+                await deps.dispatchTask(ownerId, leadId, { id: reused.id, title: reused.title, teamId: event.teamId })
+                await deps
+                    .sendMessage(event.teamId, `已把收回的任务「${reused.title}」指派给 @${ownerName}（复用原任务，未新建），请用 task_report 回报进展。`)
+                    .catch(() => undefined)
+            }
+            await go()
+            if (deps.settleIntent !== undefined) {
+                void deps.settleIntent(event.intentId, reused.id).catch((err) => {
+                    log('选择框闭环：复用任务意图回写异常（已吞）', { intentId: event.intentId, error: String(err) })
+                })
+            }
+            if (deps.notifyLead !== undefined && leadId !== null) {
+                await deps.notifyLead(
+                    leadId,
+                    event.teamId,
+                    reused.id,
+                    `【真人已拍板·无需再拆派】收回的任务「${reused.title}」已由真人在选择框指派给 @${ownerName}（任务 id ${reused.id}，复用原任务，未新建）。请勿再调 task_assign 重复拆派，直接等 task_report 回报进展。`,
+                ).catch((err) => {
+                    log('选择框闭环：复用任务 Lead 回执异常（已吞）', { intentId: event.intentId, error: String(err) })
+                })
+            }
+            log('选择框闭环：复用原任务并派活（未新建）', { intentId: event.intentId, taskId: reused.id, ownerId, trigger: event.trigger })
             return
         }
         const goal = clip(event.goal, 120)
@@ -389,14 +505,29 @@ export function createLeadIntentAssigneeChooser(
     }
 
     /**
-     * 2026-12-04：超时 / 未作答**不再回退管家承接**。
+     * 2026-12-04：超时 / 未作答**不再回退管家承接**（Lead 只拆解/派发，绝不自己产出交付物）。
      *
-     * 旧实现 handOffToLead 把任务 createTask(ownerId=管家) + dispatchTask 打进管家任务会话，
-     * 回执还写「已指派给 @管家」，管家随即「这个任务现在由我直接承接」自己读文档写码 ——
-     * 违反 Lead 只拆解/派发/跟进、绝不自己产出交付物的铁律（用户多次强调）。
-     * 改为：不建任务、不派活，群里如实说明未落成，让真人重试或到任务板手动指派。
+     * 2026-12-08（用户口径）：如果是「收回后重试」的选择框（带 `reuseTaskId`），超时未作答
+     * **自动把原任务退回原负责人继续**（不是不建任务、也不是派给管家）。
+     * 原负责人已不可用时，如实播报「保持待认领，请到任务板指派」。
      */
     async function abandonUnanswered(event: AssigneeChoiceEvent): Promise<void> {
+        if (event.reuseTaskId !== undefined && deps.fallbackToPreviousOwner !== undefined) {
+            const preview = clip(event.goal, 48) || '这条任务'
+            const name = await deps.fallbackToPreviousOwner(event.reuseTaskId).catch(() => null)
+            if (name !== null) {
+                await deps
+                    .sendMessage(event.teamId, `↩️ 「${preview}」未在时限内选择负责人，已自动退回原负责人 @${name} 继续；如需换人，请到任务板改派。`)
+                    .catch(() => undefined)
+                log('选择框：超时未作答 → 已自动退回原负责人', { intentId: event.intentId, taskId: event.reuseTaskId, ownerName: name })
+                return
+            }
+            await deps
+                .sendMessage(event.teamId, `「${preview}」未在时限内选择负责人，原负责人已不可用，任务保持「待认领」，请到任务板手动指派。`)
+                .catch(() => undefined)
+            log('选择框：超时且无法退回原负责人，任务保持待认领', { intentId: event.intentId, taskId: event.reuseTaskId })
+            return
+        }
         log('选择框：问询超时/未作答 → 不建任务，等真人重试', { intentId: event.intentId })
         const preview = clip(event.goal, 48) || '这条任务意图'
         await deps
@@ -488,12 +619,14 @@ export function createLeadIntentAssigneeChooser(
             const preview = clip(event.goal, 48) || '这条任务意图'
             const question: UserQuestionItem = {
                 id: QUESTION_ID,
-                question: `「${preview}」还没派出去，请选择负责人：`,
+                question: event.trigger === 'retry' ? `收回的任务「${preview}」重试，请选择负责人：` : `「${preview}」还没派出去，请选择负责人：`,
                 header: '选择负责人',
                 // 抬头点明「管家」：这张卡是后端确定性挂出来的，不是模型主动问的，
                 // 但真人在群里看到的应当是「管家在问我」，否则不知道回给谁。
                 detail:
-                    event.trigger === 'timeout'
+                    event.trigger === 'retry'
+                        ? '这条任务已被收回（待认领）。重试时请选择负责人：选现有成员会直接接手**原任务**（不新建）；选创建员工会先确认岗位再指派；拒绝指定则由管家按任务内容挑最合适的人。超时未作答会把原任务自动退回原负责人。'
+                        : event.trigger === 'timeout'
                         ? '管家未能在限定时间内完成判定，这条任务意图没有落成任务。选现有成员会直接指派；选创建员工会先确认岗位、创建完成后再分配；拒绝指定则由管家按任务内容挑最合适的人。三种方式指派后员工都不能拒接。'
                         : '管家没有为这条任务找到/指派合适的执行人。选现有成员会直接指派；选创建员工会先确认岗位、创建完成后再分配；拒绝指定则由管家按任务内容挑最合适的人。三种方式指派后员工都不能拒接。',
                 options,

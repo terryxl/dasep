@@ -272,7 +272,13 @@ function FileView({
   )
 }
 
-/** 目录浏览视图：**就地树形展开**——文件夹点击只在当前树里展开 / 收起下级（不新开 tab、不切目标）；点文件才在分屏内预览。 */
+/**
+ * 目录浏览视图：**就地树形展开**——文件夹点击只在当前树里展开 / 收起下级（不新开 tab、不切目标）；点文件才在分屏内预览。
+ *
+ * 2026-12-07：加载态一律**行内**，不再用 `.loading`（它是 `position:absolute; inset:0`
+ * 的全屏遮罩，子目录懒加载复用它会把整个面板盖成「读取中…」，看起来像整页刷新）。
+ * 顶栏「刷新」也改成保留旧树、只局部替换，不再清空重绘。
+ */
 function DirView({
   path,
   refreshToken,
@@ -284,15 +290,23 @@ function DirView({
 }) {
   const [entries, setEntries] = useState<LocalDirEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  // 记住本次树对应的目录：只有**真的换了目录**才清空列表；刷新（refreshToken 变）保留旧树。
+  const loadedPathRef = useRef<string | null>(null)
 
   useEffect(() => {
     let alive = true
-    setEntries(null)
-    setError(null)
+    if (loadedPathRef.current !== path) {
+      setEntries(null)
+      setError(null)
+      loadedPathRef.current = path
+    }
+    setRefreshing(true)
     rpc
       .listLocalDir(path)
       .then((res) => {
         if (!alive) return
+        setRefreshing(false)
         if (!res.ok) {
           setError(res.error ?? '读取目录失败')
           setEntries([])
@@ -302,6 +316,7 @@ function DirView({
       })
       .catch((err: unknown) => {
         if (!alive) return
+        setRefreshing(false)
         setError(err instanceof Error ? err.message : String(err))
         setEntries([])
       })
@@ -315,14 +330,20 @@ function DirView({
 
   return (
     <div className={css.body}>
-      <div className={css.dirPath} title={path}>{path}</div>
+      <div className={css.dirPath} title={path}>
+        <span className={css.dirPathText}>{path}</span>
+        {/* 有旧树时才在路径行挂圈：首次加载由下面的行内提示统一反馈，不重复显示。 */}
+        {refreshing && entries !== null && <DirSpinner />}
+      </div>
       {error !== null && (
         <div className={css.empty}>
           <p className={css.emptyTitle}>读不到这个目录</p>
           <p className={css.emptyHint}>{error}</p>
         </div>
       )}
-      {entries === null && <div className={css.loading}>读取中…</div>}
+      {entries === null && (
+        <div className={css.dirInlineLoading}><DirSpinner />读取中…</div>
+      )}
       {entries !== null && entries.length === 0 && error === null && (
         <div className={css.empty}><p className={css.emptyHint}>该目录下没有文件或子文件夹</p></div>
       )}
@@ -331,6 +352,22 @@ function DirView({
       ))}
     </div>
   )
+}
+
+/** 行内等待圈：只占名字后面一点位置，绝不铺满面板。 */
+function DirSpinner() {
+  return <span className={css.dirSpin} role="status" aria-label="读取中" title="读取中…" />
+}
+
+/** 文件夹行的直接子文件 / 子文件夹数量（宿主 2026-12-08 起随条目返回；-1=未知不显示）。 */
+function dirCountsLabel(entry: LocalDirEntry): string {
+  const f = entry.childFileCount
+  const d = entry.childDirCount
+  if (f === undefined && d === undefined) return ''
+  const parts: string[] = []
+  if (typeof f === 'number' && f >= 0) parts.push(`${f} 个文件`)
+  if (typeof d === 'number' && d >= 0) parts.push(`${d} 个文件夹`)
+  return parts.join(' · ')
 }
 
 /** 树节点：文件夹就地展开/收起（懒加载下级）；文件点击在分屏打开。 */
@@ -345,15 +382,23 @@ function DirTreeNode({
 }) {
   const [expanded, setExpanded] = useState(false)
   const [children, setChildren] = useState<LocalDirEntry[] | null>(null)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // 节点可能随父级收起 / 换目录而卸载：卸载后 RPC 回来不再 setState（旧实现 alive 恒为 true）。
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
 
   const loadChildren = (): void => {
-    let alive = true
     setError(null)
+    setLoading(true)
     rpc
       .listLocalDir(entry.path)
       .then((res) => {
-        if (!alive) return
+        if (!aliveRef.current) return
+        setLoading(false)
         if (!res.ok) {
           setError(res.error ?? '读取目录失败')
           return
@@ -361,7 +406,8 @@ function DirTreeNode({
         setChildren(res.entries.filter((e) => !e.hidden))
       })
       .catch((err: unknown) => {
-        if (!alive) return
+        if (!aliveRef.current) return
+        setLoading(false)
         setError(err instanceof Error ? err.message : String(err))
       })
   }
@@ -376,7 +422,8 @@ function DirTreeNode({
       return
     }
     // 已拉到子目录就不回源：收起再展开只就地复用缓存；失败（children 仍为 null）允许重试。
-    if (children === null) loadChildren()
+    // 正在加载时别重复发请求。
+    if (children === null && !loading) loadChildren()
     setExpanded(true)
   }
 
@@ -404,12 +451,16 @@ function DirTreeNode({
         )}
         <span className={css.dirRowIcon}>{ICONS[entry.isDir ? 'folder' : 'filetext']}</span>
         <span className={css.dirRowName}>{entry.name}</span>
+        {entry.isDir && dirCountsLabel(entry) !== '' && (
+          <span className={css.dirRowCount}>{dirCountsLabel(entry)}</span>
+        )}
+        {/* 懒加载子目录时，等待圈只挂在**该文件夹名字后面**，其它行原封不动。 */}
+        {entry.isDir && expanded && loading && <DirSpinner />}
       </div>
       {entry.isDir && expanded && (
         <div className={css.dirChildren}>
           {error !== null && <div className={css.dirMuted}>读取子目录失败：{error}</div>}
-          {error === null && children === null && <div className={css.loading}>读取中…</div>}
-          {error === null && children !== null && children.length === 0 && (
+          {error === null && !loading && children !== null && children.length === 0 && (
             <div className={css.dirMuted}>（空文件夹）</div>
           )}
           {children?.map((c) => (

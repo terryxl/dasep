@@ -302,6 +302,13 @@ export default function EmployeeWizard({ editEmp, rpc, onSaved, onBack, employee
         <span className={styles.pubHeadTitle}>
           {editEmp === null ? '新建数字员工' : `编辑 · ${editEmp.name}`}
         </span>
+        {/* 2026-12-08：保存报错原本只在表单最底部（更多配置下方）渲染，长表单要滚到底才看见，
+            用户体感就是「点了保存没反应」。抬到头部按钮旁，失败原因一眼可见。 */}
+        {(wizardError ?? dupError) !== null && (
+          <span className={styles.headError} role="alert" title={wizardError ?? dupError ?? ''}>
+            {wizardError ?? dupError}
+          </span>
+        )}
         <button
           type="button"
           className={styles.headAction}

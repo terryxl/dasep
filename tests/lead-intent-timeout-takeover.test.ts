@@ -251,3 +251,94 @@ test('Lead 身份段：不自己读文档/写代码，且不含旧「替真人�
   )
   assert.match(worker.text, /替真人干活/)
 })
+
+// ── 2026-12-08：收回后重试 → 复用原任务 / 超时回落原负责人 ────────────────
+function retryHarness(opts: {
+  answer?: unknown
+  reuseResult?: { id: string; title: string; revision: number; status: string; ownerId: string } | null
+  fallbackName?: string | null
+} = {}) {
+  const calls = { createTask: 0, reuse: 0, fallback: 0, dispatch: 0, settled: 0, messages: [] as string[] }
+  const deps: LeadIntentAssigneeChooserDeps = {
+    listCandidates: async () => [{ id: 'worker-1', name: '前端开发工程师', role: '前端开发', readonly: false }],
+    teamName: async () => '云栖软件交付团队',
+    teamLeadId: async () => 'lead-1',
+    sendMessage: async (_teamId, content) => {
+      calls.messages.push(content)
+      return {}
+    },
+    createTask: async (input) => {
+      calls.createTask += 1
+      return { id: 'task-new', title: input.title, revision: 1, status: 'pending', ownerId: input.ownerId }
+    },
+    claimTask: async () => undefined,
+    dispatchTask: async () => {
+      calls.dispatch += 1
+    },
+    reuseTask: async () => {
+      calls.reuse += 1
+      return opts.reuseResult === undefined
+        ? { id: 'task-origin', title: 'H5 官网', revision: 5, status: 'in_progress', ownerId: 'worker-1' }
+        : opts.reuseResult
+    },
+    fallbackToPreviousOwner: async () => {
+      calls.fallback += 1
+      return opts.fallbackName === undefined ? '前端开发工程师' : opts.fallbackName
+    },
+    ask: async () => (opts.answer === undefined ? null : opts.answer) as never,
+    settleIntent: async () => {
+      calls.settled += 1
+      return true
+    },
+    log: () => undefined,
+  }
+  const chooser = createLeadIntentAssigneeChooser(deps)
+  return {
+    chooser,
+    event: {
+      teamId: 'team-1',
+      leadEmployeeId: 'lead-1',
+      goal: 'H5 官网',
+      intentId: 'retry:task-origin:1',
+      senderName: '真人',
+      trigger: 'retry' as const,
+      reuseTaskId: 'task-origin',
+      fallbackOwnerId: 'worker-1',
+    },
+    calls,
+  }
+}
+
+test('收回后重试：选中成员 → 复用原任务派活，绝不新建', async () => {
+  const h = retryHarness({ answer: { answers: [{ id: 'lead-intent-assignee', selected: ['前端开发工程师（前端开发）'] }] } })
+  await h.chooser(h.event)
+  assert.equal(h.calls.createTask, 0, '复用原任务，不能再建新任务')
+  assert.equal(h.calls.reuse, 1)
+  assert.equal(h.calls.dispatch, 1)
+  assert.ok(h.calls.messages.some((m) => m.includes('复用原任务')))
+})
+
+test('收回后重试：选择框超时 → 自动退回原负责人', async () => {
+  const h = retryHarness({ answer: null })
+  await h.chooser(h.event)
+  assert.equal(h.calls.fallback, 1)
+  assert.equal(h.calls.createTask, 0)
+  assert.ok(h.calls.messages.some((m) => m.includes('已自动退回原负责人')))
+})
+
+test('收回后重试：超时且原负责人不可用 → 保持待认领、如实播报', async () => {
+  const h = retryHarness({ answer: null, fallbackName: null })
+  await h.chooser(h.event)
+  assert.equal(h.calls.fallback, 1)
+  assert.ok(h.calls.messages.some((m) => m.includes('原负责人已不可用')))
+})
+
+test('收回后重试：原任务已被他人认领 → 不新建、如实播报', async () => {
+  const h = retryHarness({
+    answer: { answers: [{ id: 'lead-intent-assignee', selected: ['前端开发工程师（前端开发）'] }] },
+    reuseResult: null,
+  })
+  await h.chooser(h.event)
+  assert.equal(h.calls.createTask, 0, '原任务不可复用也绝不重复建单')
+  assert.ok(h.calls.messages.some((m) => m.includes('不再重复建单')))
+})

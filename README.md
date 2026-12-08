@@ -247,3 +247,48 @@ pnpm build            # 完整构建：DSH 内核 + 全部插件
 **说明**
 
 - **desktop.zh.md** / **desktop-ui.zh.md** / **dasep-rpc-endpoints.md** / **todo.md** 当前为 0 字节空文件，待补内容。
+
+## 附：DeepSeek Harness（DSH）源码版本与位置
+
+本仓库把上游 agent harness 以**整目录快照**形式 vendored 在 `vendor/deepseek-harness/`，dasep 的宿主装配、插件与桌面壳都基于它二次开发。
+
+### 版本说明
+
+- 上游项目：**DeepSeek Harness**（命令名 `dsh`），由 DeepSeek AI 开源，许可证 **MIT**；官方文档：<https://deepseek-harness.github.io/deepseek-harness/>。
+- 当前 vendored 根包：`@deepseek-ai/dsh-root`，版本 **`0.2.2-rc.1`**（以 `vendor/deepseek-harness/package.json` 的 `version` 字段为准）。
+- 工具链要求：`pnpm@11.28.5`、Node.js `>=24.9.0`（同样见该 `package.json`）。
+- 上游仍处于 **developer preview**，会有破坏性变更（见其 `README.md` / `SAFETY.md`）。
+- 注意：vendored 副本**不含 `.git` 目录，也没有 `CHANGELOG` / `VERSION` 文件**，因此无法从目录本身读出对应的上游 commit/tag。需要精确核对上游提交时，以 `package.json` 版本号（或重新拉取对应 tag）为准；升级时建议整体替换该目录并重新构建，不要只覆盖零散文件。
+
+### 源码存放位置与主要目录
+
+根目录：`vendor/deepseek-harness/`（`vendor/README.md` 明确约定：**严禁修改 vendor 下任何代码**）。
+
+| 路径 | 内容 |
+| --- | --- |
+| `apps/cli/` | `dsh` 命令行入口（`src/bin.ts`） |
+| `apps/web/`、`apps/desktop/`、`apps/desktop-host/` | Web UI、桌面端及其宿主进程 |
+| `packages/<layer>/<name>/` | 按层拆分的能力包，如 `packages/host/frontend-static`（静态前端托管）、`packages/fs`、`packages/session`、`packages/compaction`、`packages/llm`、`packages/mcp`、`packages/workspace` 等 |
+| `native/system/` | 原生 addon（`build:native-system`） |
+| `python/sdk/`、`python/sdk-runtime/` | Python 侧 SDK 与运行时 |
+| `docs/`、`website/`、`scripts/`、`patches/`、`vendor/` | 上游文档、站点、构建脚本、补丁与自带第三方依赖 |
+
+### 构建与运行接线
+
+- 构建 DSH 内核：根 `package.json` 的 `pnpm build:dsh`（等价于 `cd vendor/deepseek-harness && pnpm run build`）；完整构建 `pnpm build` = `build:dsh` + `build:dasep`。
+- 运行时数据目录：`DSH_HOME` 默认 `%USERPROFILE%\.dasep\dsh`（会话、SQLite、profile、patch 等）。
+- 桌面壳装配脚本（`dasep-desktop/package.json`）：
+  - `pnpm dsh:setup`：初始化 `dasep` profile 与版本豁免；
+  - `pnpm dsh:host`：先打 pi-ai 回放/effort 补丁、构建 Web 前端、生成 overlay，再以 `--profile dasep --patch .../dasep-frontend.patch.yml` 启动 DSH。
+- 本地 dev-all 启动的 DSH webserver 首选端口为 **18818**（上游默认 19387）；实际访问地址与 token 记录在 `%USERPROFILE%\.dasep\dsh\last-url.txt`，桌面 Vite（`http://localhost:1420`）通过 `/api` 代理转发到该端口。
+
+### 不改 vendor 的扩展方式
+
+dasep 对 DSH 的定制一律走「宿主插件 + 补丁/overlay + 配置」，而不是直接改 `vendor/deepseek-harness`：
+
+- DSH 进程侧宿主装配与插件：根 `host/`（`bootstrap.ts` / `loader.ts` / `context.ts` 等），经 `DASEP_HOST_PLUGINS` 等环境变量挂载。
+- 桌面壳侧宿主桥：`dasep-desktop/host/`（如 `dasep-frontend.ts`、`dasep-approval.ts`、`dasep-session-delete.ts`），通过 `globalThis` 等公共通道与 DSH 补丁协作。
+- 前端覆盖：`scripts/make-overlay.mjs` 生成 overlay，配合 `dasep-desktop` 的 `dasep-frontend.patch.yml` 注入；DSH 包依赖闭包清单见 `config/dsh-web-pkgs.json`。
+- 只读调研：`docs/dasep/` 下多篇文档（如 `ui-impl.zh.md`、`auto-reasoning-effort.zh.md`、`dsh-capability.zh.md`）记录了对 vendor 源码的逐条核对结论，可作为定位实现的索引。
+
+> 升级 DSH 版本后，需重新执行 `pnpm build:dsh` 与 `dasep-desktop` 的 `dsh:setup` / `dsh:host`，并回归上述 patch、overlay 与 `config/dsh-web-pkgs.json` 依赖闭包是否仍兼容。

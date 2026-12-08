@@ -19,7 +19,7 @@
  */
 import type { EmployeeChatKind, EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask, IEmployeeRoutineStore } from './domain/index.ts'
 import type { IEmployeeSessionStore } from './domain/index.ts'
-import { EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE, checkRoutineManageArgs, type RoutineManageArgs } from './collab-contract.js'
+import { ASSIGNEE_CREATE_LABEL, ASSIGNEE_SKIP_LABEL, EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE, checkRoutineManageArgs, matchAssigneeChoiceLabel, type RoutineManageArgs } from './collab-contract.js'
 import { askUserQuestion, didUserChooseCreateEmployee, validateFrequency, type UserQuestionItem } from '@dasep-ai/common'
 import type { Frequency, Validity } from '@dasep-ai/common'
 // 2026-12-01：派活预填草案 + 只读判据收敛到 domain 公共件（拒接回收链路也用同一份，避免漂移）。
@@ -400,10 +400,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
      * 不新建 UI。问询超时压到 50s，小于工具 timeoutMs 60s，避免问询把整轮拖死。
      * ------------------------------------------------------------------------ */
     const USER_ASK_TIMEOUT_MS = 50_000
-    const CREATE_EMPLOYEE_LABEL = '＋ 创建新员工（加入本群）'
+    // 选项文案与「回传 label → 选择结果」的解析统一在 collab-contract（纯函数、可单测），
+    // 这里只留别名，不再存第二份文案（曾经两处不一致 + 精确比较导致「选了创建却派给别人」）。
+    const CREATE_EMPLOYEE_LABEL = ASSIGNEE_CREATE_LABEL
     // 2026-12-05 用户口径：第三选项不再是「跳过/我自己来」（那会留下未分配任务），
     // 而是「拒绝指定 → 由管家按能力匹配自动指派最合适的人」，且指派后员工不能拒接。
-    const SKIP_ASSIGNEE_LABEL = '拒绝指定（由管家自动指派最合适的人）'
+    const SKIP_ASSIGNEE_LABEL = ASSIGNEE_SKIP_LABEL
     const CONFIRM_CREATE_LABEL = '确认创建并加入本群'
 
     type EmployeeDraftInput = import('./domain/team-provision/contract.ts').TeamDraftEmployee
@@ -411,7 +413,15 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
     type AssigneeChoice =
         | { kind: 'existing'; employee: EmployeeDetail }
         | { kind: 'create'; draft: EmployeeDraftInput; /** 用户已在别处明确拍板建人，不必再问一次 */ trusted?: boolean }
+        /** 真人主动选了「拒绝指定」→ 由管家按能力匹配自动挑人。 */
         | { kind: 'skip' }
+        /**
+         * 问询没答（超时 / 中止 / 卡片没弹出来）—— 2026-12-08 新增。
+         * 以前这种情况也返回 skip，于是管家「自动挑一个最合适的人」直接派活：
+         * 真人看到的是「我明明选了创建，结果派给了别人」「这次连框都没弹，直接分配了」。
+         * 没答 ≠ 授权，必须如实回执、不派发、不改派。
+         */
+        | { kind: 'unanswered' }
         | { kind: 'unavailable' }
 
     const stringArray = (value: unknown): string[] =>
@@ -499,14 +509,23 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
             questions: [q],
         })
         const picked = answer?.answers.find((a) => a.id === q.id)
-        if (answer === null || picked === undefined || picked.selected.length === 0) return { kind: 'skip' }
+        // 2026-12-08：**没答 ≠ 拒绝指定**。以前两者都返回 skip，skip 会让管家自动挑人派活，
+        // 真人看到的是「没弹框，直接分配给别人了」。超时/中止/卡片没弹出来一律如实回执、不派发。
+        if (answer === null || picked === undefined || picked.selected.length === 0) {
+            return { kind: 'unanswered' }
+        }
         const label = picked.selected[0]!
-        if (label === SKIP_ASSIGNEE_LABEL) return { kind: 'skip' }
-        if (label === CREATE_EMPLOYEE_LABEL) {
+        const match = matchAssigneeChoiceLabel(label, candidates.map((e) => e.name))
+        if (match.kind === 'skip') return { kind: 'skip' }
+        if (match.kind === 'create') {
             return { kind: 'create', draft: draftAssigneeForTask(titles, team.name, picked.custom ?? '') }
         }
-        const hit = candidates.find((e) => label.startsWith(e.name))
-        return hit === undefined ? { kind: 'skip' } : { kind: 'existing', employee: hit }
+        if (match.kind === 'existing') {
+            const hit = candidates.find((e) => e.name === match.name)
+            if (hit !== undefined) return { kind: 'existing', employee: hit }
+        }
+        // 选了但认不出是哪一项 → 不能猜（猜错就是派错人），交回真人重选。
+        return { kind: 'unanswered' }
     }
 
     /** 真正落库 + 入群：二次确认后 / 用户已在别处拍板（trusted）共用同一条写入与审计。 */
@@ -560,11 +579,13 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 { label: '取消创建', description: '不创建，保持现状' },
             ],
         }
+        // ⚠️ 这里**不能**用 ifIdle（2026-12-08 修）：本卡是「选人框选了创建」的**下一步**，
+        // 不是另一张并行的问询。ifIdle 会因「同会话还有挂起问询」直接返回 null →
+        // 被当成「用户未确认」→ 建人这一步永远走不通，群里只能看到「确认卡未获通过」。
         const answer = await askUserQuestion({
             sessionId: collabSessionIdOf(exec.agent),
             ...(exec.callId === undefined ? {} : { callId: exec.callId }),
             timeoutMs: USER_ASK_TIMEOUT_MS,
-            ifIdle: true,
             questions: [q],
         })
         const picked = answer?.answers.find((a) => a.id === q.id)
@@ -1678,6 +1699,10 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                                 name: created.employee.name, trusted: choice.trusted === true,
                             },
                         })
+                    } else if (choice.kind === 'unanswered') {
+                        // 真人没答 / 卡片超时 / 中止：**绝不猜**，也不自动改派给别人（那样真人会以为
+                        // 自己选的没生效）。明确回执 + 不落任何任务，让他重新发起或去任务板手动指派。
+                        return '选人确认还没完成（问询超时或未作答），本次未派发、也没有自动改派给别人。请重新发起派活，或到任务板手动指派负责人。'
                     } else if (choice.kind === 'skip') {
                         // 真人拒绝指定 → 管家按任务内容挑最合适的人（确定性打分，不再弹第二张卡）。
                         // 挑不到就明确失败，绝不落 ownerId=null 的未分配任务。

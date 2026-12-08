@@ -335,13 +335,55 @@
   overflow: auto;
 }
 
+/* 路径行：文本自己负责省略，右侧留位置给行内等待圈（刷新时局部反馈）。 */
 .dirPath {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 10px 14px 6px;
   font-size: 11.5px;
   color: var(--text-3, #8b93a1);
+}
+
+.dirPathText {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 行内等待圈：只贴在文件夹名字后面 / 路径行右侧，绝不铺满面板。
+   2026-12-07：子目录懒加载此前复用 `.loading`（position:absolute; inset:0），
+   会把整个目录面板盖成「读取中…」，视觉上像整页刷新；这里改成就地小圈。 */
+.dirSpin {
+  display: inline-block;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  margin-left: 2px;
+  border: 1.5px solid var(--line-soft, #3a3a3a);
+  border-top-color: var(--brand, #4d6bfe);
+  border-radius: 50%;
+  animation: dirSpinRotate 0.7s linear infinite;
+}
+
+@keyframes dirSpinRotate {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dirSpin { animation-duration: 1.6s; }
+}
+
+/* 首次打开目录时的行内提示：普通流式一行，不盖住别的行。 */
+.dirInlineLoading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--text-3, #8b93a1);
 }
 
 .dirRow {
@@ -378,6 +420,17 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 文件夹行的直接子文件 / 子文件夹数量：宿主随目录条目返回，不额外发请求。 */
+.dirRowCount {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: 6px;
+  color: var(--text-3, #8b93a1);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 树展开箭头：收起时朝右（-90°），展开时朝下。文件行留同款占位对齐。 */
