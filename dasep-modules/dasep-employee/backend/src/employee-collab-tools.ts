@@ -19,7 +19,7 @@
  */
 import type { EmployeeChatKind, EmployeeDetail, IEmployeeStore, ITeamStore, ITaskBoardStore, IChatMessageStore, IAuditStore, AuditEntry, TeamTask, IEmployeeRoutineStore } from './domain/index.ts'
 import type { IEmployeeSessionStore } from './domain/index.ts'
-import { ASSIGNEE_CREATE_LABEL, ASSIGNEE_SKIP_LABEL, EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE, checkRoutineManageArgs, matchAssigneeChoiceLabel, type RoutineManageArgs } from './collab-contract.js'
+import { ASSIGNEE_CREATE_LABEL, ASSIGNEE_SKIP_LABEL, EMPLOYEE_ROUTINE_MAX_PER_EMPLOYEE, checkRoutineManageArgs, looksLikeSameGoal, matchAssigneeChoiceLabel, resolveAfterTaskRef, type RoutineManageArgs } from './collab-contract.js'
 import { askUserQuestion, didUserChooseCreateEmployee, validateFrequency, type UserQuestionItem } from '@dasep-ai/common'
 import type { Frequency, Validity } from '@dasep-ai/common'
 // 2026-12-01：派活预填草案 + 只读判据收敛到 domain 公共件（拒接回收链路也用同一份，避免漂移）。
@@ -537,6 +537,8 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
         const provision = deps.employeeProvision
         if (provision === undefined) return { ok: false, reason: '当前没有装配创建员工能力，请联系管理员。' }
         try {
+            // 默认能力集由 provision.create 内部统一补齐（team-provision-store#prepareEmployeeRows
+            // 已 withDefaultEmployeeCapabilities，含 shell 双工具 pwsh+bash）；此处不重复补。
             const rows = await provision.create({ teamId: team.id, employees: [draft] })
             const created = rows[0]
             if (created === undefined) return { ok: false, reason: '创建员工未返回有效结果' }
@@ -1592,6 +1594,33 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const batchKey = assignBatchKey({ sid, goal: parsed.value.goal ?? '', tasks: parsed.value.tasks })
                 const containerKey = `${batchKey}:container`
                 const teamTasks = await deps.taskBoard.listByTeams([team.id])
+                // 2026-12-09 硬闸：真人已在成员选择框拍板派活（human-board + sourceKey=assignee-chooser:）
+                // 后，Lead 会话常在同一轮里又调 task_assign 把同一目标拆给别人（notifyLead 的
+                // 文字劝阻是模型自律，挡不住）。5 分钟窗口内出现同目标的 human-board 任务 →
+                // 整批拒绝，让真人拍板结果真正落地；只拦同源同目标，不误伤真人后续新派的活。
+                const now = Date.now()
+                const DEDUP_WINDOW_MS = 5 * 60 * 1000
+                const humanDecided = teamTasks.filter(
+                    (t) =>
+                        t.assignSource === 'human-board' &&
+                        typeof t.sourceKey === 'string' &&
+                        t.sourceKey.startsWith('assignee-chooser:') &&
+                        (t.status === 'pending' || t.status === 'in_progress') &&
+                        now - t.createdAt <= DEDUP_WINDOW_MS,
+                )
+                if (humanDecided.length > 0) {
+                    const batchText = [parsed.value.goal ?? '', ...parsed.value.tasks.map((t) => t.title)].join(' ')
+                    const hit = humanDecided.find(
+                        (t) => looksLikeSameGoal(t.title, batchText) || parsed.value.tasks.some((item) => looksLikeSameGoal(t.title, item.title)),
+                    )
+                    if (hit !== undefined) {
+                        log().info('task_assign 拒绝真人已拍板任务的重复拆派', {
+                            where: `${WHERE.file}#tool:task_assign()`,
+                            fields: { teamId: team.id, taskId: hit.id, title: hit.title, batchSize: parsed.value.tasks.length },
+                        })
+                        return `目标「${hit.title}」已由真人在选择框拍板派给 @${hit.ownerId ?? '指定成员'}（任务 id ${hit.id}，已派出）。请勿再调 task_assign 重复拆派——直接等 task_report 回报进展；确需补充子任务请真人重新指派。`
+                    }
+                }
                 const existingContainer = await deps.taskBoard.findBySourceKey(team.id, containerKey)
                 // 已终态的旧批次（空容器叫停 / 人工关掉）仍占着 sourceKey（唯一索引）：
                 // 不再往它下面挂新任务（父已 completed/cancelled，子任务会永远不算收口）。
@@ -1735,6 +1764,12 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                 const done: { id: string; title: string; assignee: string; notified: boolean | 'deferred' | 'awaiting-approval' | 'unassigned' }[] = []
                 const failures: { assignee: string; title: string; reason: string }[] = []
                 const pulled: string[] = []
+                // 2026-12-09：同一批里派给**同一执行人**的多条任务自动串行（复刻群聊 L0 主路径
+                // `index.ts#prevId` 的口径）。真人/模型把「先实现页面、再装依赖构建」拆成两条给
+                // 同一个人时，两条不该同时 claim 成「进行中」、更不该同时投喂占住他的会话；
+                // 后一条挂 blockedBy 保持 pending，前一条完成由 unblockDependents 自动解锁。
+                // 派给**不同人**的任务仍各自并行（独立会话/工作目录，互不阻塞）。
+                const lastTaskIdByAssignee = new Map<string, string>()
                 // 派发确认闸（2026-11-01，2026-11-09 默认改关）：整批统一口径 —— 播报与返回文案都要据此改口，
                 // 否则 Lead 会以为「已派发」而员工根本没收到（最容易出的一类假象）。
                 const reviewGate = getEmployeeModuleSettings().assign.assignReviewEnabled
@@ -1834,15 +1869,34 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                     }
                     let blockedBy: string[] | undefined
                     if (item.after !== undefined) {
+                        // 2026-12-09：Lead 常把 `after` 传成**前置任务的标题**而非 taskId，
+                        // get() 对非 UUID 直接抛 → 整条判失败、串行退化成并行（前置刚开始
+                        // 后继就一起 claim 成「进行中」）。先用 resolveAfterTaskRef 在本批
+                        // 已建任务（done）+ 团队既有任务（teamTasks）里按标题解析出真实 id。
+                        // 解析不出再走原来的失败口径，绝不猜一个 id 挂错依赖。
+                        const afterRef = resolveAfterTaskRef(
+                            item.after,
+                            [
+                                ...done.map((d) => ({ id: d.id, title: d.title })),
+                                ...teamTasks.map((t) => ({ id: t.id, title: t.title })),
+                            ],
+                        )
+                        if (afterRef === undefined) {
+                            log().warn('task_assign 前置任务引用无法唯一解析（标题/非法 id）', {
+                                where: `${WHERE.file}#tool:task_assign()`,
+                                fields: { after: item.after, assignee: assignee.name, batchSize: parsed.value.tasks.length },
+                            })
+                            failures.push({ assignee: assignee.name, title: item.title, reason: `前置任务引用无法唯一解析（请传前置任务的 taskId 或唯一标题）：${item.after}` })
+                            continue
+                        }
                         // get() 对非 UUID 直接抛（assertValidTaskId）→ 必须包起来，否则整个批次中断。
                         let dep: TeamTask | undefined
                         try {
-                            dep = await deps.taskBoard.get(item.after)
+                            dep = await deps.taskBoard.get(afterRef)
                         } catch (err) {
-                            // get() 对非 UUID 直接抛：属预期内的参数校验失败，记 warn 后按本条失败处理。
                             log().warn('task_assign 前置任务 id 非法（参数校验失败）', {
                                 where: `${WHERE.file}#tool:task_assign()`,
-                                fields: { after: item.after, assignee: assignee.name, error: err instanceof Error ? err.message : String(err) },
+                                fields: { after: item.after, resolved: afterRef, assignee: assignee.name, error: err instanceof Error ? err.message : String(err) },
                             })
                             failures.push({ assignee: assignee.name, title: item.title, reason: `前置任务 id 非法：${item.after}` })
                             continue
@@ -1856,6 +1910,18 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             continue
                         }
                         blockedBy = [dep.id]
+                    }
+                    // 没有显式 after：同批同执行人自动串行。放在显式 after 之后，确保模型给的
+                    // 依赖优先；只串同一个人，不同人仍并行（各自独立会话/目录）。
+                    if (blockedBy === undefined) {
+                        const prev = lastTaskIdByAssignee.get(assignee.id)
+                        if (prev !== undefined) {
+                            blockedBy = [prev]
+                            log().info('task_assign 同批同执行人自动串行', {
+                                where: `${WHERE.file}#tool:task_assign()`,
+                                fields: { prevTaskId: prev, title: item.title, assignee: assignee.name },
+                            })
+                        }
                     }
                     try {
                         if (!memberIds.has(assignee.id)) {
@@ -1918,6 +1984,9 @@ export function createEmployeeCollabTools(deps: EmployeeCollabToolsDeps): Employ
                             detailJson: JSON.stringify({ taskId: claimed.id, title: claimed.title, assignee: assignee.name, after: item.after ?? null, notified }),
                         })
                         done.push({ id: claimed.id, title: claimed.title, assignee: assignee.name, notified })
+                        // 更新「同执行人最近任务」：无论本条是否 claim/deferred，它都是下一条的潜在前置；
+                        // 真正要不要解锁由 blockedBy + unblockDependents 在前置 completed 时决定。
+                        lastTaskIdByAssignee.set(assignee.id, claimed.id)
                     } catch (err) {
                         // 建单/拉人/认领等环节抛出的非预期异常：记 logCatch（error+stack）后按本条失败处理。
                         logCatch(log(), { ...WHERE, fn: 'tool:task_assign' }, err, { assignee: assignee.name, title: item.title })

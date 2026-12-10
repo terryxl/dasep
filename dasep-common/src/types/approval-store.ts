@@ -134,14 +134,55 @@ export const APPROVAL_ASK_TIMEOUT_MS = 120_000
  */
 export const HEADLESS_APPROVAL_TIMEOUT_MS = 30 * 60_000
 
-const pending = new Map<string, PendingEntry>()
+/**
+ * 2026-12-09：与 `user-question-store.ts` 同款，把模块级状态收敛到 globalThis 进程级真单例。
+ *
+ * DSH 以 `node --import tsx/esm` 加载 host/*.ts 源码，而功能模块后端是 tsc 编译的
+ * dist/*.js 经原生 ESM 加载；叠加 pnpm 软链 / preserve-symlinks，同一份 common 会被加载
+ * 成多份模块实例。本模块原先的 5 个模块级 Map/Set 会各自分裂，典型后果：
+ *   - 员工后端调 `markHeadlessSession` 登记无 UI 会话 → host answerer 侧 `isHeadlessSession`
+ *     读不到 → 授权条 120s 就超时（本该 30 分钟），员工任务莫名失败；
+ *   - `registerPolicyAsk`（skill-guard）与 `takePolicyAsk`（answerer）分属两侧 → 作用域判错；
+ *   - `responseApproval` 写的回合/会话授权记忆，skill-guard 侧读不到 → 「始终允许」失效。
+ *
+ * 只改声明处：以下 5 个变量全部指向同一个全局对象，后续所有读写代码一字不动。
+ */
+interface ApprovalStoreState {
+    pending: Map<string, PendingEntry>
+    headlessSessions: Set<string>
+    // TS 接口在同一文件内可前向引用（TurnState / PolicyAsk 定义在本段之后）。
+    turns: Map<string, TurnState>
+    sessionGrants: Map<string, Set<string>>
+    policyAsks: Map<string, PolicyAsk>
+}
+
+const APPROVAL_GLOBAL_KEY = '__dasepApprovalStoreV1__'
+
+function approvalState(): ApprovalStoreState {
+    const g = globalThis as typeof globalThis & { [APPROVAL_GLOBAL_KEY]?: ApprovalStoreState }
+    let s = g[APPROVAL_GLOBAL_KEY]
+    if (s === undefined) {
+        s = {
+            pending: new Map(),
+            headlessSessions: new Set(),
+            turns: new Map(),
+            sessionGrants: new Map(),
+            policyAsks: new Map(),
+        }
+        g[APPROVAL_GLOBAL_KEY] = s
+    }
+    return s
+}
+
+const approvalStore = approvalState()
+const pending = approvalStore.pending
 
 /* ── 无 UI 会话登记表 ────────────────────────────────────────────────────────────
  * sessionId 集合，由数字员工模块维护（建会话时登记、启动时按库预热）。
  * 为什么不在这里查库：本模块必须保持同步、零 IO（挂在 approval 通道的关键路径上）。
  * --------------------------------------------------------------------------- */
 
-const headlessSessions = new Set<string>()
+const headlessSessions = approvalStore.headlessSessions
 
 /** 登记/注销「这个会话没有 UI」（数字员工会话全部走这里）。 */
 export function markHeadlessSession(sessionId: string, on = true): void {
@@ -173,7 +214,7 @@ interface TurnState {
     granted: Set<string>
 }
 
-const turns = new Map<string, TurnState>()
+const turns = approvalStore.turns
 
 /**
  * 记录会话当前回合号（`agent/pre-step` 时调）。回合号变化 → 清空该会话已授权集合。
@@ -208,7 +249,7 @@ function grantTurn(sessionId: string, grantKey: string): void {
  * 不落盘、不跨会话、不跨重启 —— 「始终」严格限定在**当前会话**，不会静默放宽长期策略。
  * --------------------------------------------------------------------------- */
 
-const sessionGrants = new Map<string, Set<string>>()
+const sessionGrants = approvalStore.sessionGrants
 
 /** 记一次「本会话内该格子始终允许」（respond allow + remember='session' 时写）。 */
 function grantSession(sessionId: string, grantKey: string): void {
@@ -256,7 +297,7 @@ interface PolicyAsk {
     at: number
 }
 
-const policyAsks = new Map<string, PolicyAsk>()
+const policyAsks = approvalStore.policyAsks
 const POLICY_ASK_TTL_MS = 5 * 60_000
 
 /** 登记「这次调用是策略询问」（skill-guard 返回 ask 前调）。 */

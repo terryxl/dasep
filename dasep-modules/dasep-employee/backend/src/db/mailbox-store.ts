@@ -53,6 +53,16 @@ function toMessage(r: RawMailboxRow): MailboxMessage {
     }
 }
 
+/** 死信 payload 里的 taskId（仅 kind='task' 有意义）；解析失败返回 undefined。 */
+function deadLetterTaskId(payload: string): string | undefined {
+    try {
+        const obj = JSON.parse(payload) as { taskId?: unknown }
+        return typeof obj.taskId === 'string' && obj.taskId.trim() !== '' ? obj.taskId : undefined
+    } catch {
+        return undefined
+    }
+}
+
 /** mailbox 收件方/发件方 UUID 校验（外键全经 UUID 关联；收件方允许 team:<uuid> 团队 mailbox 预留）。 */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -185,6 +195,14 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
             return rows.map(toMessage)
         },
 
+        async getDeadLetter(id) {
+            const rows = await db.query<RawMailboxRow>(
+                `${MAILBOX_SELECT} WHERE id = ? AND dead_letter = 1`,
+                [id],
+            )
+            return rows.length > 0 ? toMessage(rows[0]!) : undefined
+        },
+
         async reviveDeadLetter(id) {
             // F2 重投：清死信 + 重试计数归零 + 清退避，回到「立即可投递」的普通 queued 消息。
             // 只对 dead_letter=1 生效（已归档的 2 / 已投递的不动），返回是否命中。
@@ -208,6 +226,31 @@ export function createMailboxStore(db: IAppDb): import('../domain/index.ts').IMa
             await db.exec(sql, mailbox === null ? [] : [mailbox])
             const after = await db.query<{ n: number }>('SELECT changes() AS n')
             return after.length > 0 ? (after[0]!.n ?? 0) : 0
+        },
+
+        async deleteDeadLetter(id) {
+            // 单条删除是真删（与「全部归档」不同）：只删死信行，正常队列/已投递消息一律不碰。
+            await db.exec('DELETE FROM dasep_mailbox WHERE id = ? AND dead_letter = 1', [id])
+            const after = await db.query<{ n: number }>('SELECT changes() AS n')
+            return after.length > 0 ? (after[0]!.n ?? 0) > 0 : false
+        },
+
+        async deleteDeadLettersByTaskIds(taskIds) {
+            if (taskIds.length === 0) return 0
+            const wanted = new Set(taskIds)
+            // 不设 limit：删任务时要把指向这些任务的死信清干净，避免留下永远重投不了的孤儿。
+            const rows = await db.query<RawMailboxRow>(
+                `${MAILBOX_SELECT} WHERE dead_letter = 1`,
+                [],
+            )
+            let removed = 0
+            for (const r of rows) {
+                const taskId = deadLetterTaskId(r.payload)
+                if (taskId === undefined || !wanted.has(taskId)) continue
+                await db.exec('DELETE FROM dasep_mailbox WHERE id = ? AND dead_letter = 1', [r.id])
+                removed += 1
+            }
+            return removed
         },
 
         async pendingAfterRestart(): Promise<MailboxMessage[]> {

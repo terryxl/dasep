@@ -20,7 +20,7 @@ import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
 import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
-import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY, shouldReclaimTask, normalizeCapabilityAllowlist, looksLikeTask } from './domain/index.ts'
+import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY, shouldReclaimTask, normalizeCapabilityAllowlist, looksLikeTask, isNonTaskDirective } from './domain/index.ts'
 // 2026-12-04：Lead 意图派活前的「是不是找错人」闸门（能力域判据与真人@直派共用同一份词表）。
 import { isImplementationMismatch } from './domain/capability-domain.ts'
 import { DEFAULT_LEAD_COLLAB_CAPABILITIES, DEFAULT_COLLAB_CAPABILITIES } from './domain/collab-capabilities.ts'
@@ -29,7 +29,7 @@ import { isContainerTask } from './domain/task-container.ts'
 import { getEmployeeModuleSettings } from './employee-settings-store.ts'
 import { buildTeamRoster } from './employee-roster.ts'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
-import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, stripQuote, askUserQuestion, didUserChooseCreateEmployee, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
+import { getDefaultLogger, logCatch, evaluateWatchLevel, getDbRoot, getConfigRoot, markHeadlessSession, loadPermissionMatrix, stripQuote, askUserQuestion, didUserChooseCreateEmployee, getUserQuestionStoreDiagnostics, type ImBridgeEmployeeApi, type ImBridgeTransportApi, type WatchLevel, type WatchThresholds } from '@dasep-ai/common'
 import { goalFromIntentText } from './lead-intent-assignee-chooser.ts'
 import { registerModuleChannel, type ModuleRpcContext } from '@dasep-ai/core'
 import { EMPLOYEE_CHANNEL, employeeChannelMethods } from './employee-rpc.js'
@@ -103,6 +103,25 @@ const WHERE = { file: 'dasep-modules/dasep-employee/backend/src/index.ts', fn: '
 
 /** 进程级默认 logger（惰性取用）。 */
 const log = () => getDefaultLogger('dasep-employee-store')
+
+/**
+ * 2026-12-09：后端确定性 chooser / 拒接回收都经本函数挂问询卡。
+ *
+ * 事故背景：DSH 用 tsx loader 加载 host/*.ts 源码，而本模块是 tsc 编译的 dist/*.js
+ * 经 `import(fileURL)` 原生 ESM 加载，再叠加 pnpm 软链 + preserve-symlinks，
+ * `@dasep-ai/common` 会被加载成多份实例 —— 本模块挂的卡进了 A 表，前端轮询的
+ * dasep-tools 读的却是 B 表，卡永不显示。修复落在 common 的 globalThis 单例上；
+ * 这里在挂卡后立刻打一份快照（askUserQuestion 同步挂卡、返回 Promise），带上
+ * instanceTag / storeTag，与 dasep-tools 侧日志比对即可确认两侧是否同一份 pending。
+ */
+const askUserQuestionWithDiagnostics: typeof askUserQuestion = (input) => {
+  const promise = askUserQuestion(input)
+  log().info('后端确定性问询挂起后的共享表快照', {
+    where: `${WHERE.file}#apply().askUserQuestion`,
+    fields: { sessionId: input.sessionId, ifIdle: input.ifIdle === true, diag: getUserQuestionStoreDiagnostics() },
+  })
+  return promise
+}
 
 /** 空工具集常量（技能工具剔除的缺省值，避免每轮 new）。 */
 const EMPTY_TOOL_SET: ReadonlySet<string> = new Set<string>()
@@ -1529,7 +1548,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       provision: (teamId, draft) => provisionEmployeesIntoTeam(db, [draft], teamId, skillOwnedTools).then(
         (rows) => (rows[0] === undefined ? undefined : { id: rows[0].id, name: rows[0].name }),
       ),
-      ask: askUserQuestion,
+      ask: askUserQuestionWithDiagnostics,
       log: (event, fields) => log().info(event, { where: `${WHERE.file}#apply().taskDecline`, ...fields }),
     })
     void reclaim(ev).catch((err) => {
@@ -1575,6 +1594,16 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
       const team = await teamStore!.get(input.teamId)
       if (isLeadAssignedOwner(team?.leadEmployeeId, input.ownerId)) {
         throw new Error('[dasep-employee] 任务不能指派给团队管家（Lead）：Lead 只负责拆解与派发')
+      }
+      // 2026-12-08（用户口径「这样的就不要创建任务」）：建单唯一确定性入口的最后一道闸。
+      // 无论从哪条链路过来（task_assign / 选择框 / 兜底拆单），标题是「1」「收到」「嗯」
+      // 这类选项号或寒暄都不许落成任务 —— 那不是活，是对话。报错让调用方如实回执，
+      // 绝不用「静默丢弃」换取干净看板（静默丢会让人以为活派下去了）。
+      if (isNonTaskDirective(input.title)) {
+        throw new Error(
+          `[dasep-employee] 这段内容不是任务，不能建单：「${input.title}」。` +
+            '若它是真人对选项的回答，请按对应项直接执行（需要建岗位就调 employee_create），不要为它建任务。',
+        )
       }
       const t = await taskBoardStore!.create({
         teamId: input.teamId,
@@ -1623,7 +1652,7 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
     provision: (teamId, draft) => provisionEmployeesIntoTeam(db, [draft], teamId, skillOwnedTools).then(
       (rows) => (rows[0] === undefined ? undefined : { id: rows[0].id, name: rows[0].name }),
     ),
-    ask: askUserQuestion,
+    ask: askUserQuestionWithDiagnostics,
     // 真人已在模型自己的问询里拍板建人 → 不再就同一件事弹第二张卡。
     alreadyDecided: didUserChooseCreateEmployee,
     // 闭环后收口意图：done/failed 都能幂等改成 done 并记下落成任务（否则按状态统计会误判）。
@@ -1937,6 +1966,41 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
           // 任务并串成永不收口的 DAG（实证：一条引用回复被拆成 5 条垃圾任务，首条还是 HTML 标签）。
           // 直接复用 dasep-common 的编解码器，别在这里另写一套正则。
           const goalText = stripQuote(intent.originalText).trim()
+          // 2026-12-08（用户口径「这样的就不要创建任务」）——
+          // 这条兜底拆单此前只判「管家回复里有没有 @」，没判「这句话配不配当任务」。
+          // 真人在回答管家的 1/2/3 选项时回一句「1」，管家回复里带了 @，
+          // 于是「1」被 `planGoalTasks` 原样拆成标题为 `1` 的空壳任务派给员工
+          //（16:44 实证 ddd34224，员工只能回「缺少需求说明，无法开工」，永久挂看板）。
+          // 判据收敛到 domain/task-worthiness（只拦确定不是任务的文本，不误杀真活）：
+          // 命中 → 不建任何任务，只把管家那句回话发到群里（真人得看到回应），意图收口。
+          if (isNonTaskDirective(goalText)) {
+            const skipLead = await employeeStore!.get(intent.leadEmployeeId)
+            const skipReply = stripEmptyCodeFences((intent.replyText ?? '').trim())
+            if (skipReply !== '') {
+              await chatStore!.send({
+                teamId: intent.teamId,
+                senderKind: 'employee',
+                senderId: intent.leadEmployeeId,
+                senderName: skipLead?.name ?? 'Lead',
+                content: skipReply,
+              })
+            }
+            await auditStore!.record({
+              actorKind: 'employee',
+              employeeId: intent.leadEmployeeId,
+              userId: 'user:local',
+              teamId: intent.teamId,
+              action: 'task/assign-skipped',
+              target: target.name,
+              detailJson: JSON.stringify({ intentId: intent.id, reason: 'non-task-text', chars: goalText.length, mention: target.name }),
+            })
+            log().info('Lead 兜底拆单已拦下：正文不是任务（选项/寒暄），不建任务', {
+              where: `${WHERE.file}#apply().nonTaskGuard`,
+              fields: { teamId: intent.teamId, intentId: intent.id, chars: goalText.length, mention: target.name },
+            })
+            await leadIntentStore!.markDone(intent.id)
+            return
+          }
           const { tasks } = planGoalTasks(goalText, mod.assign.goalSplitMaxChars)
           // 只读沙箱员工写不出代码/文件：自动认领 + 投喂只会换来一句纯文本「接不了」，
           // 然后任务永久 in_progress。改成强制停在「待真人确认派发」，由真人改派或建人。

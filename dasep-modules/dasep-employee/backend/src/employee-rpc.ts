@@ -26,7 +26,7 @@ import { loadPermissionMatrix } from '@dasep-ai/common'
 import { EMPLOYEE_COLLAB_TOOL_ALL } from './collab-contract.ts'
 // 群聊 Router（2026-11-03）：L0 判定链 / 文案 / L1 输出解析（纯函数）+ L1 服务。
 // 2026-11-09：无 @ 消息的分流决策与即时回执文案也是纯函数（口径可单测）。
-import { resolveL0, unresolvedMentionLabels, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, isAcknowledgement, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent, MAX_TASK_RETRY, isBareOptionAnswer, shouldContinueReplyToPreviousSpeaker } from './domain/index.ts'
+import { resolveL0, unresolvedMentionLabels, isStatusQuery, isDeicticStatusQuery, pickDeicticTask, formatDeicticTaskStatus, type TaskStatusRef, isAcknowledgement, formatMultiTargetHint, formatNoOwnerHint, formatMentionOverQuoteHint, formatUnavailableHint, describeRunningFor, resolveNoMentionDispatch, formatNoMentionReceipt, classifyIntent, MAX_TASK_RETRY, isBareOptionAnswer, shouldContinueReplyToPreviousSpeaker, isNonTaskDirective } from './domain/index.ts'
 import type { TeamChatRouterService } from './team-chat-router-service.ts'
 import type { IInboxQueueStore } from './domain/index.ts'
 import { type IEmployeeStore, type ITeamStore, type ITaskBoardStore, type IChatMessageStore, type IMeetingStore, type IAuditStore, type AuditEntry, type AuditRecord, type MemoryCostRow, type EmployeeInput, type EmployeeDetail, type TeamDetail, type RosterProjection, type RosterNameClaim, type TeamTask, type TeamTaskCheckpoint, type ChatMessage, type Meeting, type MeetingTranscript, type MeetingPolicy, type MeetingSummary, type IEmployeeSessionStore, type EmployeeSession } from './domain/index.ts'
@@ -941,12 +941,51 @@ export function employeeChannelMethods(
       const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined
       return mailboxService.listDeadLetters({ mailbox, limit })
     },
-    'employee/mailboxRevive': async (args): Promise<{ revived: boolean }> => {
+    /**
+     * 死信重投（2026-12-10 修）：此前只清死信标记等下一轮 tick（最长 ~60s 没动静），
+     * 而且**不校验指向的任务是否还在**——任务已删/已叫停时只是往空任务会话发一条员工执行不了的消息。
+     * 现在：先校验任务仍可投，再清标记并**立即触发一轮投递**；无效重投直接拒绝并给原因。
+     */
+    'employee/mailboxRevive': async (args): Promise<{ revived: boolean; reason?: string }> => {
       const id = requireString(args.id, 'id')
+      const dead = await mailboxService.getDeadLetter(id)
+      if (dead === undefined) {
+        return { revived: false, reason: '这条消息已不在死信列表（可能已被重投或归档），刷新后确认。' }
+      }
+      if (dead.kind === 'task') {
+        let taskId: string | undefined
+        try {
+          const payload = JSON.parse(dead.payload) as { taskId?: unknown }
+          taskId = typeof payload.taskId === 'string' && payload.taskId.trim() !== '' ? payload.taskId : undefined
+        } catch {
+          /* payload 坏掉 → 无法预判任务状态，交给投递侧兜底 */
+        }
+        if (taskId !== undefined) {
+          const task = await taskBoardStore.get(taskId)
+          if (task === undefined) {
+            return { revived: false, reason: '这条消息指向的任务已被删除，重投不会恢复任务；请删除这条死信。' }
+          }
+          if (task.status === 'cancelled' || task.status === 'completed' || task.status === 'dead_letter') {
+            const label = task.status === 'cancelled' ? '已叫停' : task.status === 'completed' ? '已完成' : '已转死信'
+            return { revived: false, reason: `任务「${task.title}」${label}，重投不会恢复任务；请重新派发，或删除这条死信。` }
+          }
+        }
+      }
       const revived = await mailboxService.reviveDeadLetter(id)
+      if (revived) {
+        // 立即跑一轮投递，不等 60s tick；recoverPending 幂等（已 delivered 的不会重投）。
+        try {
+          await mailboxService.recoverPending()
+        } catch (err) {
+          log().warn('重投后立即投递失败（消息已入队，下一轮继续）', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxRevive',
+            error: String(err),
+          })
+        }
+      }
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-revive', target: id, detailJson: JSON.stringify({ revived }) })
       log().info('死信已复活', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxRevive', fields: { deadLetterId: id, revived } })
-      return { revived }
+      return { revived, ...(revived ? {} : { reason: '这条消息状态已变，刷新后重试。' }) }
     },
     'employee/mailboxPurgeDead': async (args): Promise<{ purged: number }> => {
       const mailbox = typeof args.mailbox === 'string' && args.mailbox.trim() !== '' ? args.mailbox.trim() : undefined
@@ -954,6 +993,14 @@ export function employeeChannelMethods(
       auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-purge', target: mailbox ?? 'all', detailJson: JSON.stringify({ purged }) })
       log().info('死信已清理', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxPurgeDead', fields: { mailbox: mailbox ?? 'all', purged } })
       return { purged }
+    },
+    /** 2026-12-09：列表逐条删除死信（真删，只对 dead_letter=1 生效）。 */
+    'employee/mailboxDeleteDead': async (args): Promise<{ deleted: boolean }> => {
+      const id = requireString(args.id, 'id')
+      const deleted = await mailboxService.deleteDeadLetter(id)
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), action: 'mailbox/dlq-delete', target: id, detailJson: JSON.stringify({ deleted }) })
+      log().info('死信已单条删除', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#mailboxDeleteDead', fields: { deadLetterId: id, deleted } })
+      return { deleted }
     },
     // ---------- S6 员工会话 ----------
     'employee/chatOpen': async (args): Promise<EmployeeChatOpenResult> => {
@@ -1982,8 +2029,21 @@ export function employeeChannelMethods(
       const sessionsDeleted = reports.reduce((n, r) => n + r.sessionsDeleted, 0)
       const dirsRemoved = reports.flatMap((r) => [...r.dirsRemoved])
       const purgeSummary = reports.length === 0 ? undefined : { sessionsDeleted, dirsRemoved }
-      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: root?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, taskIds: [...removingIds], childCount: descendants.length, removed, title: root?.title ?? null, titles: removing.map((t) => t.title), ...(purgeSummary === undefined ? {} : { purge: purgeSummary }) }) })
-      log().info('任务已删除（含子任务）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, taskIds: [...removingIds], children: descendants.length, teamId: root?.teamId ?? null, removed, sessions: sessionsDeleted, dirs: dirsRemoved.length } })
+      // 2026-12-10：任务删了，指向它的死信就再也重投不了（只会往空任务会话发一条谁也执行不了的消息）。
+      // 随任务一起清掉；清理失败不回滚已删任务（死信仍留在列表里，可手动删除）。
+      let deadLettersRemoved = 0
+      if (removed) {
+        try {
+          deadLettersRemoved = await mailboxService.deleteDeadLettersByTaskIds([...removingIds])
+        } catch (err) {
+          log().warn('删任务后清理关联死信失败（不阻断删任务）', {
+            where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove.cleanupDeadLetters',
+            fields: { taskIds: [...removingIds], error: String(err) },
+          })
+        }
+      }
+      auditLog({ actorKind: 'human', employeeId: null, userId: callerUserId(args), teamId: root?.teamId ?? null, action: 'task/remove', target: id, detailJson: JSON.stringify({ taskId: id, taskIds: [...removingIds], childCount: descendants.length, removed, title: root?.title ?? null, titles: removing.map((t) => t.title), deadLettersRemoved, ...(purgeSummary === undefined ? {} : { purge: purgeSummary }) }) })
+      log().info('任务已删除（含子任务）', { where: 'dasep-modules/dasep-employee/backend/src/employee-rpc.ts#taskRemove', fields: { taskId: id, taskIds: [...removingIds], children: descendants.length, teamId: root?.teamId ?? null, removed, sessions: sessionsDeleted, dirs: dirsRemoved.length, deadLettersRemoved } })
       return { removed }
     },
     // ---------- S16：任务执行进度/失败记录（CAS 保护；前端/执行方回写检查点） ----------
@@ -2889,8 +2949,10 @@ export function employeeChannelMethods(
             //   ④ 模型不可用 → 回落 task（交目标员工/管家自己判），绝不回落 chat。
             const strictOn = strictMode === true
             const pureGreeting = !strictOn && isAcknowledgement(mentionBody)
+            // 纯对话（选项号 / 寒暄 / 单个字）连 Router 都不用跑：判成 task 只会多建一条空壳。
+            const nonTaskBody = isNonTaskDirective(mentionBody)
             let intentRaw: 'task' | 'chat' | null = null
-            if (!pureGreeting) {
+            if (!pureGreeting && !nonTaskBody) {
                 intentRaw = teamChatRouter === undefined
                     ? null
                     : await teamChatRouter.classifyIntent({ teamId, text: mentionBody, routerModel })
@@ -2901,12 +2963,18 @@ export function employeeChannelMethods(
                     })
                 }
             }
-            const intent: 'task' | 'chat' = pureGreeting ? 'chat' : intentRaw ?? (isAcknowledgement(mentionBody) ? 'chat' : 'task')
-            const intentSource: 'greeting-rule' | 'llm' | 'fallback' = pureGreeting
+            // 2026-12-08（用户口径「这样的就不要创建任务」）：
+            // 「1 / 第2 / ① / 收到 / 嗯」这类**对话**哪怕模型判成 task，也绝不建任务。
+            // 模型看到 @ 和一句孤零零的「1」时经常直接当成任务标题（实证：标题为 `1` 的任务）。
+            // 判据收敛到 domain/task-worthiness（只拦确定不是任务的文本，真活一律放行）。
+            const intent: 'task' | 'chat' = pureGreeting || nonTaskBody ? 'chat' : intentRaw ?? (isAcknowledgement(mentionBody) ? 'chat' : 'task')
+            const intentSource: 'greeting-rule' | 'non-task-rule' | 'llm' | 'fallback' = pureGreeting
                 ? 'greeting-rule'
-                : intentRaw === null
-                  ? 'fallback'
-                  : 'llm'
+                : nonTaskBody
+                  ? 'non-task-rule'
+                  : intentRaw === null
+                    ? 'fallback'
+                    : 'llm'
             if (intent === 'chat') {
                 // 2026-11-25：不再断言「这不是任务」。那句硬话会把一次误判直接变成任务的死因
                 // （模型严格照做：不建任务、不调工具、只回一句「收到」）。改成软约束：模型若看出

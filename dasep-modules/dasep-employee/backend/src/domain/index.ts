@@ -29,6 +29,9 @@ export * from './task-fault.ts'
 // 2026-12-08：群聊「这条真人消息是不是在回答上一条追问」的续轮判据（纯函数）。
 // 「1 / 确认创建…」这类选项答复必须续给上面那位发言者，不能被当成寒暄零唤醒吞掉。
 export * from './reply-continuation.ts'
+// 2026-12-08：建单前的最后一道确定性闸——「1 / 收到 / 嗯」这类答复绝不能落成任务。
+// 事故：管家把真人回的「1」原样拆成标题为 `1` 的任务派给员工（用户 16:44 截图）。
+export * from './task-worthiness.ts'
 export * from './employee-settings.ts'
 // G1（2026-11-01）：常驻职责（Routine）契约。
 export * from './routine.ts'

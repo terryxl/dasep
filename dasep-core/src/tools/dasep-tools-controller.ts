@@ -8,7 +8,7 @@
  */
 import { type ApprovalAskView, type ApprovalPendingArgs, type ApprovalRespondArgs, type ApprovalRespondResult, type ApprovalTask, type ApprovalTicketListArgs, type ApprovalTicketListResult, type ApprovalTicketRecentArgs, type ApprovalTicketRespondArgs, type ApprovalTicketRespondResult, type DasepLogEntry, type DasepLogWriteArgs, type DasepLogWriteResult, type GetLogLevelResult, type IApprovalTaskStore, type ILogger, type OpenFileAtLineArgs, type OpenFileAtLineResult, type PermissionScope, type ReadAttachmentArgs, type ReadAttachmentResult, type ReadLocalFileArgs, type ReadLocalFileResult, type RevealPathArgs, type RevealPathResult, type UploadDayLogsArgs, type UploadDayLogsResult, DASEP_TOOLS_CHANNEL, DASEP_TOOLS_METHODS, getDefaultLogger, listPendingApprovals, matchesApprover, normalizeLogConfig, respondApproval, setSandboxMode } from '@dasep-ai/common'
 import {
-    listPendingUserQuestions, respondUserQuestion,
+    listPendingUserQuestions, respondUserQuestion, getUserQuestionStoreDiagnostics,
     type UserQuestionAskView, type UserQuestionPendingArgs,
     type UserQuestionRespondArgs, type UserQuestionRespondResult,
 } from '@dasep-ai/common'
@@ -221,8 +221,13 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
             [DASEP_TOOLS_METHODS.userQuestionPending]: async (args) => {
               const sessionId = typeof args?.sessionId === 'string' && args.sessionId !== '' ? args.sessionId : undefined
               const list = listPendingUserQuestions(sessionId)
+              // 2026-12-09：只在「真有卡」时打 info（有卡必然对应一次问询，量极小；无卡时
+              // 轮询每 2~3s 一次，绝不能刷屏）。带 storeTag / instanceTag：与 chooser 侧挂卡
+              // 日志对比，两侧 storeTag 一致 = globalThis 单例生效，前端这张卡确实可见。
               if (list.length > 0) {
-                logger.debug('[dasep-tools] user-question/pending 返回 ' + list.length + ' 条（session=' + (sessionId ?? '*') + '）')
+                const diag = getUserQuestionStoreDiagnostics()
+                logger.info('[dasep-tools] user-question/pending 返回 ' + list.length + ' 条（session=' + (sessionId ?? '*') + '）' +
+                  ' diag=' + JSON.stringify(diag))
               }
               return list
             },
@@ -235,7 +240,11 @@ export function createDasepToolsController(opts: DasepToolsControllerOptions = {
               }
               const answer = args?.skip === true ? null : (args?.answer ?? null)
               const result = respondUserQuestion(id, answer, sessionId)
-              logger.info('[dasep-tools] user-question/respond id=' + id + ' ok=' + result.ok + (result.ok ? '' : ' reason=' + (result.reason ?? '')))
+              // 2026-12-09：respond 是「真人是否真的答掉这张卡」的唯一后端证据，带诊断快照：
+              // not-found 且 storeTag 与挂卡侧不同 ⇒ 多实例分裂仍存在（或卡已超时被清）。
+              logger.info('[dasep-tools] user-question/respond id=' + id + ' ok=' + result.ok +
+                (result.ok ? '' : ' reason=' + (result.reason ?? '')) +
+                ' diag=' + JSON.stringify(getUserQuestionStoreDiagnostics()))
               return result
             },
             // 查询业务审核单（跨天落盘，ApprovalTask；前端任务展示 / 等待轮询）。

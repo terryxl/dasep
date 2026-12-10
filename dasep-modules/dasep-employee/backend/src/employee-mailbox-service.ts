@@ -102,10 +102,16 @@ export interface EmployeeMailboxService {
     recoverPending(): Promise<number>
     /** F2（2026-10-31）：死信列表（不传 mailbox = 全库；dead_letter=1 才算，已归档的 2 不出现）。 */
     listDeadLetters(filter?: { mailbox?: string; limit?: number }): Promise<import('./domain/index.ts').MailboxMessage[]>
+    /** 按 id 取单条死信；重投前校验指向的任务是否还有效。 */
+    getDeadLetter(id: string): Promise<import('./domain/index.ts').MailboxMessage | undefined>
     /** F2：死信重投 —— 清死信标记与重试计数，回到普通 queued 等待下一轮投递。 */
     reviveDeadLetter(id: string): Promise<boolean>
     /** F2：死信归档（标记 dead_letter=2，保留消息体作取证但不参与任何调度）。 */
     purgeDeadLetters(filter?: { mailbox?: string }): Promise<number>
+    /** 2026-12-09：单条死信删除（真删，只对 dead_letter=1 生效），供列表逐条清理。 */
+    deleteDeadLetter(id: string): Promise<boolean>
+    /** 2026-12-10：删任务时连带清理指向这些任务的死信，避免留下无法重投的孤儿消息。 */
+    deleteDeadLettersByTaskIds(taskIds: readonly string[]): Promise<number>
 }
 
 export function createEmployeeMailboxService(deps: {
@@ -480,6 +486,10 @@ export function createEmployeeMailboxService(deps: {
             return deps.mailbox.listDeadLetters(filter)
         },
 
+        async getDeadLetter(id) {
+            return deps.mailbox.getDeadLetter(id)
+        },
+
         async reviveDeadLetter(id) {
             const revived = await deps.mailbox.reviveDeadLetter(id)
             if (revived) {
@@ -493,6 +503,28 @@ export function createEmployeeMailboxService(deps: {
 
         async purgeDeadLetters(filter) {
             return deps.mailbox.purgeDeadLetters(filter)
+        },
+
+        async deleteDeadLetter(id) {
+            const deleted = await deps.mailbox.deleteDeadLetter(id)
+            if (deleted) {
+                log().info('单条死信已删除', {
+                    where: 'dasep-employee/employee-mailbox-service#deleteDeadLetter',
+                    fields: { messageId: id },
+                })
+            }
+            return deleted
+        },
+
+        async deleteDeadLettersByTaskIds(taskIds) {
+            const removed = await deps.mailbox.deleteDeadLettersByTaskIds(taskIds)
+            if (removed > 0) {
+                log().info('已清理指向被删任务的死信', {
+                    where: 'dasep-employee/employee-mailbox-service#deleteDeadLettersByTaskIds',
+                    fields: { removed, taskIds },
+                })
+            }
+            return removed
         },
 
         async recoverPending(): Promise<number> {

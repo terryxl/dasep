@@ -583,7 +583,17 @@ export function createLeadIntentAssigneeChooser(
                         { label: '取消创建', description: '不创建，也不建任务' },
                     ],
                 }
-                const confirmAns = await ask({ sessionId: event.teamId, questions: [confirmQ], timeoutMs, ifIdle: true })
+                // 2026-12-09：二次确认卡是「选人之后的必然下一步」，绝不能被同会话挂起的
+                // 其它问询挡住（历史事故：真人选了创建却没建出人、仍派给别人）。故去掉 ifIdle，
+                // 与 employee-collab-tools.ts#confirmAndCreateEmployee 的去 ifIdle 修复同口径。
+                log('选择框：创建员工二次确认问询即将挂起', {
+                    intentId: event.intentId, sessionId: event.teamId, timeoutMs, draftName: draft.name,
+                })
+                const confirmAns = await ask({ sessionId: event.teamId, questions: [confirmQ], timeoutMs })
+                log('选择框：创建员工二次确认问询已收口', {
+                    intentId: event.intentId, sessionId: event.teamId,
+                    answered: (confirmAns?.answers.find((a) => a.id === CONFIRM_ID)?.selected.length ?? 0) > 0,
+                })
                 const ok = confirmAns?.answers.find((a) => a.id === CONFIRM_ID)?.selected.includes(CONFIRM_CREATE_LABEL) ?? false
                 if (!ok) {
                     log('选择框：创建员工未确认，不建任务', { intentId: event.intentId })
@@ -631,7 +641,21 @@ export function createLeadIntentAssigneeChooser(
                         : '管家没有为这条任务找到/指派合适的执行人。选现有成员会直接指派；选创建员工会先确认岗位、创建完成后再分配；拒绝指定则由管家按任务内容挑最合适的人。三种方式指派后员工都不能拒接。',
                 options,
             }
+            // 2026-12-09：挂起/收口各记一条 info，用于确认「卡挂进了哪份 pending 表」以及
+            // 真人是作答、跳过还是压根没看到（超时）。此前只有超时那条日志，无法区分
+            // 「前端没显示」与「显示了但用户没点」，导致选择框从不弹出的事故排查了很久。
+            log('选择框：成员选择问询即将挂起', {
+                intentId: event.intentId, sessionId: event.teamId, timeoutMs,
+                trigger: event.trigger, questionId: QUESTION_ID, optionCount: options.length,
+            })
             const answer = await deps.ask({ sessionId: event.teamId, questions: [question], timeoutMs, ifIdle: true })
+            const settledKind = answer === null || answer === undefined
+                ? 'null（同会话已有挂起/ifIdle 短路或会话中止）'
+                : answer.answers.some((a) => a.selected.length > 0) ? '真人已作答' : '空答案（超时/跳过）'
+            log('选择框：成员选择问询已收口', {
+                intentId: event.intentId, sessionId: event.teamId, settledKind,
+                answerCount: answer?.answers.length ?? 0,
+            })
             const picked = answer?.answers.find((a) => a.id === QUESTION_ID)
             const label = picked?.selected[0]
             if (answer === null || answer === undefined || label === undefined) {

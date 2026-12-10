@@ -431,6 +431,8 @@ export interface IMailboxStore {
      * 死信此前只是「停止重投 + 一条 warn 日志」—— 消息静默消失，只能翻日志才知道丢了什么。
      */
     listDeadLetters(filter?: { mailbox?: string; limit?: number }): Promise<MailboxMessage[]>
+    /** 按 id 取单条死信（仅 `dead_letter=1`）；用于重投前校验指向的任务是否还有效。 */
+    getDeadLetter(id: string): Promise<MailboxMessage | undefined>
     /**
      * F2 死信重投：清死信标记 + 重试计数归零 + 清退避时间（消息仍 state='queued'），
      * 下一轮恢复循环会照常投递。返回是否命中（false = id 不存在或本来就不是死信）。
@@ -441,6 +443,16 @@ export interface IMailboxStore {
      * 但所有 `dead_letter = 0` 的调度/计数查询都会跳过它。返回归档条数。
      */
     purgeDeadLetters(filter?: { mailbox?: string }): Promise<number>
+    /**
+     * 单条死信删除（2026-12-09）：物理删除指定死信（仅 `dead_letter=1` 命中），
+     * 与「全部归档」的保留取证语义不同，供真人确认无用后清理列表。返回是否删到。
+     */
+    deleteDeadLetter(id: string): Promise<boolean>
+    /**
+     * 删任务时连带清理指向这些任务的死信（2026-12-10）：任务已删掉后重投只是往空任务会话
+     * 发一条谁也执行不了的消息。返回清理条数。
+     */
+    deleteDeadLettersByTaskIds(taskIds: readonly string[]): Promise<number>
 }
 
 // ---------------------------------------------------------------------------

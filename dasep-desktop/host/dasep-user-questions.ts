@@ -35,6 +35,7 @@
 import {
     askUserQuestion,
     getDefaultLogger,
+    getUserQuestionStoreDiagnostics,
     skippedUserQuestionAnswer,
     type UserQuestionAnswer,
     type UserQuestionItem,
@@ -113,11 +114,21 @@ export function apply(ctx: unknown): void {
                         optionCount: questions.reduce((n, q) => n + (q.options?.length ?? 0), 0),
                     },
                 })
-                const answer = await askUserQuestion({
+                // 2026-12-09：DSH 用 tsx loader 加载本 .ts 源码，与 dasep-core / 模块后端
+                // 的 dist 侧可能是不同的 common 模块实例。askUserQuestion 是「同步挂卡、
+                // 返回 Promise」，故先拿到 Promise 立刻取快照（此时卡还在表里），再 await；
+                // 与 dasep-tools 的 pending/respond 日志对比 storeTag —— 一致即 globalThis
+                // 单例生效，不一致说明仍有分裂（instanceTag 用于区分是哪份实例）。
+                const answerPromise = askUserQuestion({
                     sessionId,
                     questions,
                     ...(req?.signal !== undefined ? { signal: req.signal } : {}),
                 })
+                log().info('模型问询挂起后的共享表快照', {
+                    where: 'host/dasep-user-questions.ts#user-questions/request',
+                    fields: { sessionId, diag: getUserQuestionStoreDiagnostics() },
+                })
+                const answer = await answerPromise
                 // null = 会话被中止；仍回一个跳过答案，避免工具拿不到返回值把整轮打断。
                 const settled: UserQuestionAnswer = answer ?? skippedUserQuestionAnswer(questions)
                 log().info('模型问询已决，返还水瀑布', {

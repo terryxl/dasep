@@ -196,6 +196,7 @@ export const EMPLOYEE_METHODS = {
   mailboxDeadLetters: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxDeadLetters`,
   mailboxRevive: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxRevive`,
   mailboxPurgeDead: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxPurgeDead`,
+  mailboxDeleteDead: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/mailboxDeleteDead`,
   // S14 共享任务板（DAG + CAS + owner）
   taskCreate: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskCreate`,
   taskList: `${EMPLOYEE_CHANNEL}/${EMPLOYEE_NS}/taskList`,
@@ -1057,9 +1058,12 @@ export function useEmployeeRpc() {
       // F2（2026-10-31）死信管理面：投递重试耗尽的消息此前静默消失，现在可查、可重投、可归档。
       mailboxDeadLetters: (filter?: { mailbox?: string; limit?: number }) =>
         rpc.call<MailboxDeadLetterWire[]>(EMPLOYEE_METHODS.mailboxDeadLetters, { args: filter ?? {} }),
-      mailboxRevive: (id: string) => rpc.call<{ revived: boolean }>(EMPLOYEE_METHODS.mailboxRevive, { args: { id } }),
+      mailboxRevive: (id: string) =>
+        rpc.call<{ revived: boolean; reason?: string }>(EMPLOYEE_METHODS.mailboxRevive, { args: { id } }),
       mailboxPurgeDead: (mailbox?: string) =>
         rpc.call<{ purged: number }>(EMPLOYEE_METHODS.mailboxPurgeDead, { args: mailbox === undefined || mailbox === '' ? {} : { mailbox } }),
+      /** 单条死信删除（真删，仅 dead_letter=1 命中；与「全部归档」保留取证不同）。 */
+      mailboxDeleteDead: (id: string) => rpc.call<{ deleted: boolean }>(EMPLOYEE_METHODS.mailboxDeleteDead, { args: { id } }),
       // S14 共享任务板
       taskCreate: (input: { teamId: string; title: string; description?: string | null; ownerId?: string | null; blockedBy?: string[] }) =>
         rpc.call<TeamTaskWire>(EMPLOYEE_METHODS.taskCreate, { args: input }),

@@ -12,6 +12,34 @@
  * 超时策略：到点按「跳过」settle（每题给空 selected + 说明 custom），模型拿到答案继续，
  * **不抛错**。理由：问询是「问一句」，不是「等授权」，人没答复不该让整轮任务失败。
  * signal abort（用户停止 / 会话取消）同样按跳过 settle。
+ *
+ * ## ⚠️ 2026-12-09：模块级单例不可靠，已改为 globalThis 进程级真单例
+ *
+ * 事故：群聊「选择负责人 / 创建员工」选择框**从未弹出**，日志只有「问询超时/未作答」；
+ * 同时历史上「真人点了『添加权限(Shell)』却没写库」「模型问询里选了创建员工、chooser
+ * 又弹一张成员框并派给别人」都反复出现，改业务代码怎么修都不生效。
+ *
+ * 根因：DSH 以 `node --import tsx/esm apps/cli/src/bin.ts` 启动（host/*.ts 源码走 tsx
+ * loader），而功能模块后端是 `tsc` 编译的 `dist/*.js`，由 `dasep-module-backend.ts` 经
+ * `import(pathToFileURL(...))` 走原生 ESM 加载；再加 pnpm 软链 + `--preserve-symlinks`，
+ * **同一个 `@dasep-ai/common` 会在同一进程里被加载成多份模块实例**。实测：
+ *   `core/node_modules/@dasep-ai/common/dist/index.js` 与
+ *   `backend/node_modules/@dasep-ai/common/dist/index.js` 的
+ *   `listPendingUserQuestions` 引用在 preserve-symlinks 下不相等。
+ * 于是本文件原先的模块级 `const pending = new Map()` 分裂成多张表：
+ *   - chooser（backend dist 侧）挂的卡进 A 表，`ifIdle` 查 A 表为空 → 不短路，等满 60s 超时；
+ *   - `dasep-tools`（core 侧）读 B 表恒空 → 前端轮询永远拉不到，一张卡都不弹；
+ *   - `settledHooks` 分裂：模块后端注册的「确认后写权限」钩子，触发 finish 的那份实例看不到；
+ *   - `lastAnswers` 分裂：`didUserChooseCreateEmployee` 读不到真人刚在模型卡里的拍板。
+ *
+ * 修法（本文件）：全部状态收敛到 `globalThis.__dasepUserQuestionStoreV1__` 的一个对象上。
+ * 每份模块实例模块加载时都调 `state()`，拿到的都是**同一个全局对象**，与 loader 种类、
+ * 软链路径、模块实例数量彻底解耦。与 `globalThis.__dasepDshStreamClient__` 防 HMR 双 mux
+ * 同款口径。⚠️ dist 必须 `tsc -p` 真编 + 完整重启 DSH 才生效（三进程不共享内存）。
+ *
+ * 另导出 `getUserQuestionStoreDiagnostics()`（纯函数、零 node 依赖、浏览器安全）：
+ * `instanceTag` 标识**模块实例**，`storeTag` 标识**全局状态对象**。两侧日志的 storeTag
+ * 相同 = 单例生效；不同 = 仍有多实例分裂。用于下次现场一次性确认，不改变任何行为。
  */
 
 import {
@@ -31,10 +59,6 @@ interface PendingEntry {
     signal?: AbortSignal
 }
 
-const pending = new Map<string, PendingEntry>()
-/** 无 UI 会话登记表（数字员工模块可 markHeadlessUserQuestionSession 登记）。 */
-const headlessSessions = new Set<string>()
-
 /**
  * 问询收口钩子（2026-12-08）：回答 / 超时 / abort 三条路径统一触发一次，业务模块据此做
  * **确定性副作用**（如「用户确认补 Shell 权限」→ 写员工能力白名单）。
@@ -51,30 +75,98 @@ export interface UserQuestionSettledEvent {
     viaTimeout: boolean
 }
 type UserQuestionSettledHook = (event: UserQuestionSettledEvent) => void
-const settledHooks = new Set<UserQuestionSettledHook>()
 
-/** 注册问询收口钩子，返回注销函数（进程级单例，与 pending 同进程）。 */
-export function setUserQuestionSettledHook(hook: UserQuestionSettledHook): () => void {
-    settledHooks.add(hook)
-    return () => { settledHooks.delete(hook) }
-}
-/**
- * 最近一次「用户真实作答」（超时 / 跳过不记，按 sessionId 覆盖）。
- * 2026-12-02：模型问询与后端确定性 chooser 会问同一件事（如「建前端员工」），
- * 用户答过一次后，后续工具应复用这个结论，不再弹第二张卡。
- */
+/** 最近一次「用户真实作答」（超时 / 跳过不记，按 sessionId 覆盖）。 */
 interface AnswerRecord {
     view: UserQuestionAskView
     answer: UserQuestionAnswer
     at: number
 }
-const lastAnswers = new Map<string, AnswerRecord>()
-let seq = 0
+
+/** 全局真单例的状态面。挂 globalThis，跨模块实例 / 跨 loader 共享。 */
+interface UserQuestionStoreState {
+    pending: Map<string, PendingEntry>
+    /** 无 UI 会话登记表（数字员工模块可 markHeadlessUserQuestionSession 登记）。 */
+    headlessSessions: Set<string>
+    settledHooks: Set<UserQuestionSettledHook>
+    lastAnswers: Map<string, AnswerRecord>
+    seq: number
+    /** 全局状态对象标识：单例生效时任何实例读到的都是同一个值（诊断用）。 */
+    storeTag: string
+}
+
+/** 每份模块实例的标识（诊断用：若仍有多实例分裂，各实例的 tag 不同）。 */
+const INSTANCE_TAG = Math.random().toString(36).slice(2, 10)
+const GLOBAL_KEY = '__dasepUserQuestionStoreV1__'
+
+function state(): UserQuestionStoreState {
+    const g = globalThis as typeof globalThis & { [GLOBAL_KEY]?: UserQuestionStoreState }
+    let s = g[GLOBAL_KEY]
+    if (s === undefined) {
+        s = {
+            pending: new Map(),
+            headlessSessions: new Set(),
+            settledHooks: new Set(),
+            lastAnswers: new Map(),
+            seq: 0,
+            storeTag: Math.random().toString(36).slice(2, 10),
+        }
+        g[GLOBAL_KEY] = s
+    }
+    return s
+}
+
+/** 本模块加载时取一次全局状态对象；多份模块实例取到的是同一个对象。 */
+const store = state()
+
+/**
+ * 只读诊断快照（2026-12-09）。供 DSH 侧 RPC / host 插件打 info 日志，用来确认
+ * 「挂起问询的实例」与「轮询读取的实例」是否共享同一份 pending 表。
+ * 纯函数、不 import 任何 node 模块，浏览器端被 bundle 到也安全。
+ */
+export interface UserQuestionStoreDiagnostics {
+    /** 调用方所在模块实例的标识。 */
+    instanceTag: string
+    /** 全局状态对象标识：两侧一致 = 单例生效。 */
+    storeTag: string
+    pendingCount: number
+    pending: readonly {
+        id: string
+        sessionId: string
+        questionId: string
+        expiresAt: number
+    }[]
+    hookCount: number
+    lastAnswerSessions: readonly string[]
+}
+
+export function getUserQuestionStoreDiagnostics(): UserQuestionStoreDiagnostics {
+    const s = state()
+    return {
+        instanceTag: INSTANCE_TAG,
+        storeTag: s.storeTag,
+        pendingCount: s.pending.size,
+        pending: [...s.pending.values()].map((e) => ({
+            id: e.view.id,
+            sessionId: e.view.sessionId,
+            questionId: e.view.questions[0]?.id ?? '',
+            expiresAt: e.view.expiresAt,
+        })),
+        hookCount: s.settledHooks.size,
+        lastAnswerSessions: [...s.lastAnswers.keys()],
+    }
+}
+
+/** 注册问询收口钩子，返回注销函数（进程级单例，与 pending 同进程）。 */
+export function setUserQuestionSettledHook(hook: UserQuestionSettledHook): () => void {
+    store.settledHooks.add(hook)
+    return () => { store.settledHooks.delete(hook) }
+}
 
 /** 该会话是否已有挂起问询（同 scope 同时只答一张卡，防两个 chooser 互相顶掉）。 */
 export function hasPendingUserQuestion(sessionId: string): boolean {
     if (sessionId === '') return false
-    for (const entry of pending.values()) {
+    for (const entry of store.pending.values()) {
         if (entry.view.sessionId === sessionId) return true
     }
     return false
@@ -82,7 +174,7 @@ export function hasPendingUserQuestion(sessionId: string): boolean {
 
 /** 最近一次用户真实作答（默认 5 分钟内）；超时 / 跳过不记，避免把「没答」当成拍板。 */
 export function lastUserQuestionAnswer(sessionId: string, withinMs = 5 * 60_000): AnswerRecord | null {
-    const rec = lastAnswers.get(sessionId)
+    const rec = store.lastAnswers.get(sessionId)
     if (rec === undefined || Date.now() - rec.at > withinMs) return null
     return rec
 }
@@ -109,8 +201,8 @@ export function didUserChooseCreateEmployee(sessionId: string, withinMs = 5 * 60
 /** 登记 / 注销「这个会话没有聊天窗」，超时窗口自动放宽到 30 分钟。 */
 export function markHeadlessUserQuestionSession(sessionId: string, on = true): void {
     if (sessionId === '') return
-    if (on) headlessSessions.add(sessionId)
-    else headlessSessions.delete(sessionId)
+    if (on) store.headlessSessions.add(sessionId)
+    else store.headlessSessions.delete(sessionId)
 }
 
 /** 「跳过」答案：每题都留一条，模型能明确知道人没选（而不是拿到空数组猜）。 */
@@ -140,8 +232,8 @@ export function askUserQuestion(input: {
     const questions = [...input.questions]
     const timeoutMs =
         input.timeoutMs ??
-        (headlessSessions.has(input.sessionId) ? USER_QUESTION_HEADLESS_TIMEOUT_MS : USER_QUESTION_TIMEOUT_MS)
-    const id = `uq-${Date.now().toString(36)}-${++seq}`
+        (store.headlessSessions.has(input.sessionId) ? USER_QUESTION_HEADLESS_TIMEOUT_MS : USER_QUESTION_TIMEOUT_MS)
+    const id = `uq-${Date.now().toString(36)}-${++store.seq}`
     const askedAt = Date.now()
     const view: UserQuestionAskView = {
         id,
@@ -157,16 +249,16 @@ export function askUserQuestion(input: {
         const finish = (answer: UserQuestionAnswer | null, viaTimeout = false): void => {
             if (done) return
             done = true
-            const entry = pending.get(id)
+            const entry = store.pending.get(id)
             if (entry !== undefined) {
                 clearTimeout(entry.timer)
                 if (entry.signal !== undefined && entry.onAbort !== undefined) {
                     entry.signal.removeEventListener('abort', entry.onAbort)
                 }
-                pending.delete(id)
+                store.pending.delete(id)
             }
             // 业务钩子 fire-and-forget：同步派发、各自 catch，绝不阻塞 settle / 模型继续。
-            for (const hook of settledHooks) {
+            for (const hook of store.settledHooks) {
                 try {
                     hook({ view, answer, viaTimeout })
                 } catch {
@@ -187,13 +279,13 @@ export function askUserQuestion(input: {
                 return
             }
         }
-        pending.set(id, entry)
+        store.pending.set(id, entry)
     })
 }
 
 /** 列出挂起问询；传 sessionId 只返回该会话的。 */
 export function listPendingUserQuestions(sessionId?: string): readonly UserQuestionAskView[] {
-    const all = [...pending.values()].map((e) => e.view)
+    const all = [...store.pending.values()].map((e) => e.view)
     return sessionId === undefined || sessionId === ''
         ? all
         : all.filter((v) => v.sessionId === sessionId)
@@ -209,7 +301,7 @@ export function respondUserQuestion(
     sessionId?: string,
 ): UserQuestionRespondResult {
     if (id === '') return { ok: false, consumed: false, reason: 'bad-args', error: '缺少参数 id' }
-    const entry = pending.get(id)
+    const entry = store.pending.get(id)
     if (entry === undefined) {
         return { ok: false, consumed: false, reason: 'not-found', error: '该询问已超时或已答复' }
     }
@@ -219,7 +311,7 @@ export function respondUserQuestion(
     // 只有真实作答才记：超时 settle 进来的是 skippedUserQuestionAnswer（selected 全空），
     // 不能被后续工具当成「用户已经拍板」而跳过确认。
     if (answer !== null && answer.answers.some((a) => a.selected.length > 0)) {
-        lastAnswers.set(entry.view.sessionId, { view: entry.view, answer, at: Date.now() })
+        store.lastAnswers.set(entry.view.sessionId, { view: entry.view, answer, at: Date.now() })
     }
     entry.settle(answer ?? skippedUserQuestionAnswer(entry.view.questions))
     return { ok: true, consumed: true }

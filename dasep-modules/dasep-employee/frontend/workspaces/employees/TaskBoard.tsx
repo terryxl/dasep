@@ -113,12 +113,16 @@ export function groupTasks(tasks: readonly TeamTaskWire[]): { task: TeamTaskWire
   return roots.map((r) => ({ task: r.task, children: childrenOf.get(r.task.id) ?? [] }))
 }
 
-export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onTaskAudit, onOpenRoutine, routines, onRoutinesChanged, onChanged }: {
+export default function TaskBoard({ tasks, loading, tab, deadLetters, onDeadLettersChanged, employees, teams, rpc, teamIds, onOpenTaskChat, onViewTask, onTaskArtifacts, onTaskAudit, onOpenRoutine, routines, onRoutinesChanged, onChanged }: {
   /** 当前 tab 已过滤的平面任务列表（分组/折叠/分页在本组件做）。 */
   tasks: TeamTaskWire[]
   loading: boolean
-  /** 当前 tab：active 才轮询「等待授权」；review = 只看待验收（只读，不轮询旁路数据）；history 只读台账。 */
-  tab: 'active' | 'dispatch' | 'ask' | 'review' | 'history'
+  /** 当前 tab：active 才轮询「等待授权」；review = 只看待验收（只读，不轮询旁路数据）；history 只读台账；dlq = 投递失败列表。 */
+  tab: 'active' | 'dispatch' | 'ask' | 'review' | 'history' | 'dlq'
+  /** 投递失败消息（死信）：由 TaskBoardPanel 统一加载，tab 角标与本列表共用同一份。 */
+  deadLetters: MailboxDeadLetterWire[]
+  /** 重投/归档后刷新死信列表（回调到 panel 的 loader）。 */
+  onDeadLettersChanged: () => void
   employees: EmployeeDetail[]
   teams: TeamDetail[]
   rpc: EmployeeRpc
@@ -241,33 +245,17 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     return `${Math.floor(min / 60)} 小时 ${min % 60} 分`
   }
 
-  // ── F2（2026-10-31）投递异常（死信）：重试耗尽的 mailbox 消息不再静默消失 ──
-  //
-  // 语义：死信 ≠ 丢失，是「系统不再自动重投，等人判断」。所以这里只提供两个动作：
-  //   重投（清死信标记 → 回流 queued，由 outbox 恢复循环接管）、归档（dead_letter=2，保留正文作取证）。
-  // 默认折叠：正常运行时它永远是 0，展开才占版面。
-  const [deadLetters, setDeadLetters] = useState<MailboxDeadLetterWire[]>([])
-  const [dlqOpen, setDlqOpen] = useState(false)
+  // ── F2 投递异常（死信）：2026-12-09 提升数据到 TaskBoardPanel，tab 角标与这里共用一份 ──
+  // 语义：死信 ≠ 丢失，是「系统不再自动重投，等人判断」。两个动作：重投（回流 queued）、
+  // 归档（dead_letter=2，保留正文作取证）。列表在「投递失败」tab 内渲染，默认逐条收起。
+  /** 死信列表逐条展开状态（key = deadLetter id）。2026-12-09：dlq tab 内以列表展示，点「展开」才看详情与重投/归档。 */
+  const [dlqExpanded, setDlqExpanded] = useState<string | null>(null)
   const [dlqBusy, setDlqBusy] = useState<string | null>(null)
   const [dlqNotice, setDlqNotice] = useState<string | null>(null)
   /** 「全部归档」死信前的二次确认（通用 ConfirmDialog）。 */
   const [confirmPurge, setConfirmPurge] = useState(false)
-
-  const loadDeadLetters = async () => {
-    try {
-      setDeadLetters(await rpc.mailboxDeadLetters({ limit: 50 }))
-    } catch {
-      /* 死信区降级为空（不影响任务列表） */
-    }
-  }
-
-  useEffect(() => {
-    void loadDeadLetters()
-    // 60s：死信是低频事件，没必要跟着授权的 5s 节奏刷。
-    const timer = setInterval(() => { void loadDeadLetters() }, 60000)
-    return () => clearInterval(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  /** 单条死信删除前的二次确认（真删、不可恢复；与「全部归档」的保留取证语义不同）。 */
+  const [confirmDlqDelete, setConfirmDlqDelete] = useState<MailboxDeadLetterWire | null>(null)
 
   const mailBoxLabel = (mailbox: string): string => {
     if (mailbox.startsWith('team:')) {
@@ -277,12 +265,17 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     return employees.find((e) => e.id === mailbox)?.name ?? mailbox.slice(0, 8)
   }
 
-  /** payload 是 JSON 字符串；取出正文首句做预览，取不到就原样截断。 */
+  /** payload 是 JSON 字符串；按消息种类取正文/任务标题做预览，取不到才原样截断。 */
   const deadLetterPreview = (payload: string): string => {
     let text = payload
     try {
-      const obj = JSON.parse(payload) as { text?: unknown; originalText?: unknown }
-      const inner = typeof obj.text === 'string' ? obj.text : typeof obj.originalText === 'string' ? obj.originalText : ''
+      const obj = JSON.parse(payload) as { text?: unknown; originalText?: unknown; taskTitle?: unknown }
+      // kind='task' 的 payload 只有 taskId/taskTitle/digest，没有 text/originalText。
+      // 不认它就整段 JSON 截断，看起来像一串乱码，真人会误以为「这也是个任务」。
+      const inner = typeof obj.text === 'string' ? obj.text
+        : typeof obj.originalText === 'string' ? obj.originalText
+          : typeof obj.taskTitle === 'string' ? obj.taskTitle
+            : ''
       if (inner !== '') text = inner
     } catch {
       /* 非 JSON：直接用原文 */
@@ -297,8 +290,12 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     setDlqNotice(null)
     try {
       const res = await rpc.mailboxRevive(item.id)
-      setDlqNotice(res.revived ? '已重新入队，后台会在下一轮投递时重试。' : '这条消息状态已变（可能已被恢复），刷新后重试。')
-      await loadDeadLetters()
+      setDlqNotice(
+        res.revived
+          ? '已重新入队并触发投递，请到对应员工的任务会话查看。'
+          : (res.reason ?? '这条消息状态已变，刷新后确认。'),
+      )
+      onDeadLettersChanged()
     } catch (err) {
       setDlqNotice(err instanceof Error ? err.message : String(err))
     } finally {
@@ -313,7 +310,24 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
     try {
       const res = await rpc.mailboxPurgeDead()
       setDlqNotice(`已归档 ${res.purged} 条。`)
-      await loadDeadLetters()
+      onDeadLettersChanged()
+    } catch (err) {
+      setDlqNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDlqBusy(null)
+    }
+  }
+
+  /** 单条删除死信（真删）：确认后调用，成功才刷新列表并收起该条详情。 */
+  const deleteDeadLetter = async (item: MailboxDeadLetterWire) => {
+    if (dlqBusy !== null) return
+    setDlqBusy(item.id)
+    setDlqNotice(null)
+    try {
+      const res = await rpc.mailboxDeleteDead(item.id)
+      setDlqNotice(res.deleted ? '已删除该条投递失败消息。' : '这条消息已不在死信列表（可能已被重投/归档），刷新后确认。')
+      setDlqExpanded((v) => (v === item.id ? null : v))
+      onDeadLettersChanged()
     } catch (err) {
       setDlqNotice(err instanceof Error ? err.message : String(err))
     } finally {
@@ -885,23 +899,18 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         </div>
       )}
 
-      {/* F2 投递异常（死信）：重试耗尽的消息，等人决定「重投」还是「归档」。
-          正常运行时永远是 0 → 整块不渲染，不占版面。 */}
-      {tab === 'active' && deadLetters.length > 0 && (
+      {/* F2 投递异常（死信）：2026-12-09 起独立成「投递失败」tab，列表化展示。
+          每条默认收起，只显示来源/摘要/重试次数；点普通「展开」按钮才看 payload 与重投/归档操作。 */}
+      {tab === 'dlq' && (
         <>
           <div className={styles.teamSectionTitle}>
-            <button
-              type="button"
-              className={styles.chatSend}
-              title={dlqOpen ? '收起投递失败消息' : '展开查看投递失败的消息（可重投或归档）'}
-              onClick={() => setDlqOpen((v) => !v)}
-            >
-              {dlqOpen ? '▾' : '▸'} ⚠ 投递失败（{deadLetters.length}）
-            </button>
-            {dlqOpen && (
+            <span className={styles.teamMemberName}>
+              ⚠ 投递失败消息（{deadLetters.length}）
+            </span>
+            {deadLetters.length > 0 && (
               <button
                 type="button"
-                className={styles.teamRemoveMember}
+                className={styles.headGhost}
                 disabled={dlqBusy !== null}
                 title="全部归档：不再重投，正文留在库里可取证"
                 onClick={() => setConfirmPurge(true)}
@@ -910,27 +919,58 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
               </button>
             )}
           </div>
-          {dlqOpen && (
+          <div className={styles.dlqExplain}>
+            投递 = 系统把任务/消息送进员工会话；多次重试仍失败后停在这里，系统不再自动重投。
+            下一步：点「展开」看原文 → 任务仍在进行/待处理时可「重投」（已删除/叫停/完成的任务不能重投），确认无用就「删除」（真删、不可恢复；「全部归档」则保留正文取证）。
+          </div>
+          {deadLetters.length === 0 && (
+            <div className={styles.boardState}>暂无投递失败消息——正常运行时这里是空的。</div>
+          )}
+          {deadLetters.length > 0 && (
             <ul className={styles.teamMembers}>
               {deadLetters.map((d) => (
-                <li key={d.id} className={styles.teamMember}>
-                  <span className={styles.teamMemberName}>
-                    {mailBoxLabel(d.mailbox)} · {d.kind}
-                  </span>
-                  <span className={styles.teamMemberRole} title={d.payload}>
-                    {deadLetterPreview(d.payload)}
-                    {' · '}
-                    重试 {d.deliveryAttempts} 次
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.chatSend}
-                    disabled={dlqBusy !== null}
-                    title="清掉死信标记并重新入队（后台下一轮投递时重试）"
-                    onClick={() => void reviveDeadLetter(d)}
-                  >
-                    {dlqBusy === d.id ? '重投中…' : '重投'}
-                  </button>
+                <li key={d.id} className={`${styles.teamMember} ${styles.dlqItem}`}>
+                  <div className={styles.dlqRow}>
+                    <span className={styles.teamMemberName}>
+                      {mailBoxLabel(d.mailbox)} · {d.kind === 'task' ? '任务派发' : d.kind}
+                    </span>
+                    <span className={styles.teamMemberRole} title={d.payload}>
+                      {deadLetterPreview(d.payload)} · 重试 {d.deliveryAttempts} 次 · {fmtDateTime(d.deadLetteredAt ?? d.createdAt)}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.headGhost}
+                      title={dlqExpanded === d.id ? '收起详情' : '展开详情（重投 / 归档）'}
+                      onClick={() => setDlqExpanded((v) => (v === d.id ? null : d.id))}
+                    >
+                      {dlqExpanded === d.id ? '▾ 收起' : '▸ 展开'}
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.teamRemoveMember}
+                      disabled={dlqBusy !== null}
+                      title="删除这条投递失败消息（真删，不可恢复）"
+                      onClick={() => setConfirmDlqDelete(d)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                  {dlqExpanded === d.id && (
+                    <div className={styles.dlqDetail}>
+                      <div className={styles.dlqPayload}>{d.payload}</div>
+                      <div className={styles.dlqActions}>
+                        <button
+                          type="button"
+                          className={styles.headGhost}
+                          disabled={dlqBusy !== null}
+                          title="清掉死信标记并重新入队（后台下一轮投递时重试）"
+                          onClick={() => void reviveDeadLetter(d)}
+                        >
+                          {dlqBusy === d.id ? '重投中…' : '重投'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -939,8 +979,8 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
         </>
       )}
 
-      {/* 列表区：面板较窄时允许横向微滚（min-width 保证 7 列在 13px 字体下不挤压错位） */}
-      <div className={styles.taskListSection}>
+      {/* 任务列表区：投递失败 tab 下不渲染任务表（只显示上面的死信列表）。 */}
+      {tab !== 'dlq' && <div className={styles.taskListSection}>
         <div className={styles.taskListWrap}>
           <div className={`${styles.taskList} ${groups.length > 0 ? styles.taskListWithPager : ''}`}>
             {/* 表头：与数据行同一套固定列宽类 → 各行严格对齐 */}
@@ -996,7 +1036,7 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             }}
           />
         )}
-      </div>
+      </div>}
 
       {confirmDel !== null && (
         <ConfirmDialog
@@ -1064,6 +1104,27 @@ export default function TaskBoard({ tasks, loading, tab, employees, teams, rpc, 
             void purgeDeadLetters()
           }}
           onCancel={() => setConfirmPurge(false)}
+        />
+      )}
+
+      {confirmDlqDelete !== null && (
+        <ConfirmDialog
+          title="删除投递失败消息"
+          description={
+            <>
+              删除这条投递失败消息？<strong>删除后不可恢复</strong>
+              （若只是不想再看到但想留证，请改用「全部归档」）。
+            </>
+          }
+          confirmText={dlqBusy === confirmDlqDelete.id ? '删除中…' : '删除'}
+          danger
+          confirmDisabled={dlqBusy !== null}
+          onConfirm={() => {
+            const item = confirmDlqDelete
+            setConfirmDlqDelete(null)
+            void deleteDeadLetter(item)
+          }}
+          onCancel={() => setConfirmDlqDelete(null)}
         />
       )}
 

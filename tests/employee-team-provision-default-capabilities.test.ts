@@ -71,6 +71,21 @@ test('withDefaultEmployeeCapabilities 以完整真源为底、去重保序，且
   assert.equal(merged[merged.length - 1], 'run_code')
 })
 
+test('2026-12-09：新建员工默认集必须含 shell 双工具（手动向导与管家创建同一份真源）', () => {
+  // 事故：员工白名单只留了 bash、漏了 pwsh，而这台 Windows 机器 DSH 只注册 pwsh →
+  // 编辑页看着有 shell，实际 usableTools 里一个 shell 都没有，员工回报「没有 shell 权限」。
+  // 手动向导的 DEFAULT_CAPABILITIES 与管家创建落库链（team-provision-store#prepareEmployeeRows
+  // 的 withDefaultEmployeeCapabilities）都以此为底，两个工具必须同时在默认集里，
+  // DSH 注册哪个就生效哪个。存量编辑绝不走这条补齐（用户手工取消的勾选必须保持）。
+  assert.ok(DEFAULT_EMPLOYEE_CAPABILITIES.includes('pwsh'), '默认集缺 pwsh（Windows 侧 shell）')
+  assert.ok(DEFAULT_EMPLOYEE_CAPABILITIES.includes('bash'), '默认集缺 bash（POSIX 侧 shell）')
+  // 管家创建时模型只传了 bash（或传空）也必须补齐 pwsh。
+  const merged = withDefaultEmployeeCapabilities(['bash'])
+  assert.ok(merged.includes('pwsh'), '只传 bash 时默认补齐必须带上 pwsh')
+  assert.ok(merged.includes('bash'))
+  assert.equal(merged.filter((n) => n === 'bash').length, 1, '补齐不得产生重复项')
+})
+
 test('在册硬拒不受影响：编造的工具名仍被拒绝', () => {
   const v = validateTeamDraft(draftOf(['reed', 'web_fetch']))
   assert.equal(v.ok, false)

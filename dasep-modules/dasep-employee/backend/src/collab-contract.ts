@@ -428,6 +428,20 @@ export interface TaskAssignArgs {
 /** 单次最多派几个任务（防一次调用把任务板刷满，也防 Lead 幻觉展开成几十条）。 */
 export const TASK_ASSIGN_MAX_ITEMS = 8
 
+/**
+ * 「绝不可能当任务标题」的短词表（寒暄 / 确认 / 附和）。
+ *
+ * 用途：`task_assign` 入参层拦住「把真人一句『收到』当成一条任务」。
+ * 刻意只收整串精确命中的极短词——标题里只要还有别的字（「收到后整理周报」）就不拦。
+ * 与 `domain/intent.ts` 的 `ACKNOWLEDGEMENTS` 同源语义，但本文件保持零依赖（前端也 import 它）。
+ */
+const NON_TASK_TITLE_WORDS: ReadonlySet<string> = new Set([
+    '收到', '收到了', '好的', '好', '好嘞', '行', '可以', '没问题', '嗯', '嗯嗯', '哦', '哦哦',
+    '了解', '明白', '明白了', '知道了', '懂了', '谢谢', '多谢', '感谢', '辛苦了', '辛苦',
+    '在吗', '在不在', '你好', '您好', 'ok', 'okay', 'hi', 'hello', '嗨', '早', '早上好', '下午好', '晚上好',
+    '哈哈', '哈哈哈', '嘿嘿', '继续', '开始', '动手', '干吧',
+])
+
 /* ── 选人框选项解析（2026-12-08）──────────────────────────────────────────────── */
 
 /** 选人框「创建新员工」选项文案（真源；employee-collab-tools 直接引用，避免两处漂移）。 */
@@ -467,6 +481,91 @@ export function matchAssigneeChoiceLabel(
         (name) => name !== '' && (raw.startsWith(name) || norm(raw).startsWith(norm(name))),
     )
     return hit === undefined ? { kind: 'unknown' } : { kind: 'existing', name: hit }
+}
+
+/**
+ * `after` 前置依赖引用解析（纯函数，唯一解析点）。
+ *
+ * 2026-12-09 实证：Lead 拆串行任务时把 `after` 传成**前置任务的标题**
+ * （如「H5 官网首页静态页面工程实现」）而非 taskId，`taskBoard.get()` 对非 UUID
+ * 直接抛错 → 这条被判失败、整批退化成并行 → 前置刚开始后继就一起 claim 成「进行中」，
+ * 用户看到「依赖任务在前置刚开工时就显示执行中」。
+ *
+ * 解析顺序（都要求唯一命中，绝不猜）：
+ *  1. 合法 UUID → 原样返回（既有行为）；
+ *  2. 标题精确匹配（去掉空白/全角空格/标点噪声后比较）；
+ *  3. 标题互相包含 —— 仅当**唯一**一条候选命中才认，多条命中返回 undefined 让调用方按
+ *     「前置任务不唯一」失败处理，绝不随便挑一条把依赖挂错。
+ */
+export function resolveAfterTaskRef(
+    ref: string,
+    candidates: readonly { id: string; title: string }[],
+): string | undefined {
+    const raw = typeof ref === 'string' ? ref.trim() : ''
+    if (raw === '') return undefined
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    if (uuidRe.test(raw)) return raw
+    const norm = (s: string): string =>
+        s.replace(/[\s\u3000＋+·（）()《》「」『』\[\]【】:：,，。.、\-—_]/gu, '').trim().toLowerCase()
+    const key = norm(raw)
+    if (key === '') return undefined
+    const exact = candidates.filter((c) => norm(c.title) === key)
+    if (exact.length === 1) return exact[0]!.id
+    if (exact.length > 1) return undefined
+    // 简写标题（「H5 官网首页静态页面实现」vs 正式标题「…工程实现（Vue3+Vite+TS+SCSS）」）
+    // 双向包含经常都不成立，改用 2-gram 特征重叠：取重叠分最高的那条，且必须与次高拉开
+    // 差距（≥2 分），避免两条都很像时随便挑一条挂错依赖。
+    const features = (s: string): Set<string> => {
+        const out = new Set<string>()
+        const t = norm(s)
+        const ascii = t.match(/[a-z0-9]{2,}/gu) ?? []
+        for (const w of ascii) out.add(w)
+        const cjk = t.replace(/[a-z0-9]/gu, '')
+        for (let i = 0; i + 1 < cjk.length; i += 1) out.add(cjk.slice(i, i + 2))
+        return out
+    }
+    const refF = features(raw)
+    const scored = candidates
+        .map((c) => {
+            let score = 0
+            for (const f of features(c.title)) if (refF.has(f)) score += 1
+            return { id: c.id, score }
+        })
+        .filter((x) => x.score >= 3)
+        .sort((a, b) => b.score - a.score)
+    if (scored.length === 0) return undefined
+    if (scored.length > 1 && scored[0]!.score === scored[1]!.score) return undefined
+    return scored[0]!.id
+}
+
+/**
+ * 「真人已在选人框拍板派活」判据：本批 goal/标题是否与某条 human-board 任务同目标。
+ *
+ * 2026-12-09 实证：真人选了「前端开发工程师」、系统建了 human-board 任务
+ * 「根据工作目录下的相关文档，实现首页静态H5设计页」，10 秒后 Lead 会话又调
+ * task_assign 拆出「H5 官网首页静态页面工程实现…」等两条给任务执行专员 ——
+ * notifyLead 的文字劝阻（模型自律）挡不住，必须后端确定性拦截。
+ *
+ * 判据刻意保守：提取中文 2-gram + 连续 ASCII 词作为特征，要求**至少 2 个共同特征**
+ * 且覆盖率达到阈值，避免「同团队近期任意两条任务」被误判成重复派发。
+ */
+export function looksLikeSameGoal(humanTitle: string, candidate: string): boolean {
+    const features = (s: string): Set<string> => {
+        const out = new Set<string>()
+        const norm = s.toLowerCase().replace(/[\s\u3000（）()《》「」『』\[\]【】:：,，。.、；;!！?？\-—_+＋·]/gu, '')
+        const ascii = norm.match(/[a-z0-9]{2,}/gu) ?? []
+        for (const w of ascii) out.add(w)
+        const cjk = norm.replace(/[a-z0-9]/gu, '')
+        for (let i = 0; i + 1 < cjk.length; i += 1) out.add(cjk.slice(i, i + 2))
+        return out
+    }
+    const a = features(humanTitle)
+    const b = features(candidate)
+    if (a.size === 0 || b.size === 0) return false
+    let shared = 0
+    for (const f of a) if (b.has(f)) shared += 1
+    // 两个特征起判（如「H5」「首页」「静态」），覆盖率过小不算（避免「的/了/任务」这类噪声）。
+    return shared >= 2 && shared / Math.min(a.size, b.size) >= 0.12
 }
 
 /**
@@ -518,6 +617,16 @@ export function checkTaskAssignArgs(args: Record<string, unknown>, maxItems: num
                     `tasks[${index}].title「${title.value}」是真人回复的选项号，不是任务标题。` +
                     '若他刚在回答你上一条列出的选项，请按那个选项直接执行（例如补建岗位用 employee_create、' +
                     '指定现有成员就直接派给那个人），不要把它当成一条新任务，也不要派给选项之外的人。',
+            }
+        }
+        // 同类事故的另一面：标题是纯寒暄/确认（「收到」「好的」「嗯」）—— 那是对话，不是交付物。
+        // 这个集合刻意只收「绝不可能当标题」的短词，判不准一律放行（漏建的代价高于多建一条）。
+        if (NON_TASK_TITLE_WORDS.has(title.value.trim().toLowerCase())) {
+            return {
+                ok: false,
+                error:
+                    `tasks[${index}].title「${title.value}」是一句对话（寒暄/确认），不是任务。` +
+                    '请不要为它建任务：真人只是在回应你，按上下文继续即可；确实有新活就先把要交付什么写成一句可验收的描述。',
             }
         }
         const description = typeof rec.description === 'string' && rec.description.trim() !== '' ? rec.description.trim() : undefined

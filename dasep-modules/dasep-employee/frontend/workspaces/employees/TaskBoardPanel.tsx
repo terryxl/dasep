@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ICONS } from '@dasep-ai/component'
 import type { EmployeeDetail, TeamDetail } from '@domain/index'
-import type { RoutineWire, TeamTaskWire } from './services/employee.rpc'
+import type { MailboxDeadLetterWire, RoutineWire, TeamTaskWire } from './services/employee.rpc'
 import type { EmployeeRpc } from './shared'
 import TaskBoard from './TaskBoard'
 import styles from './employees.module.scss'
@@ -28,7 +28,7 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
    * 挂载时的默认 tab。侧栏入口带角标点进来时给 `'review'` —— 有活等点头就直接落到那页，
    * 不用人再自己找 tab。只在挂载时生效（页内切换由本组件自己管）。
    */
-  initialTab?: 'active' | 'dispatch' | 'ask' | 'review' | 'history'
+  initialTab?: 'active' | 'dispatch' | 'ask' | 'review' | 'history' | 'dlq'
   /** S37：从任务行打开「每任务独立会话」（覆盖在本页之上）。 */
   onOpenTaskChat?: (employeeId: string, taskId: string) => void
   /** 头部「发布任务」→ 独立发布页。 */
@@ -51,8 +51,8 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
   /** 待派发条数回传（同上：点完批准/驳回立刻更新角标，不等 60s 轮询）。 */
   onPendingDispatchCount?: (count: number) => void
 }) {
-  /** 当前 tab：进行中 / 待验收 / 历史（tab 按钮嵌在头部标题行居中）。 */
-  const [tab, setTab] = useState<'active' | 'dispatch' | 'ask' | 'review' | 'history'>(initialTab ?? 'active')
+  /** 当前 tab：进行中 / 待派发 / 待答复 / 待验收 / 历史 / 投递失败（tab 嵌在头部标题行居中）。 */
+  const [tab, setTab] = useState<'active' | 'dispatch' | 'ask' | 'review' | 'history' | 'dlq'>(initialTab ?? 'active')
   // 搜索（无文本标签，纯控件）：标题关键字 + 群聊/数字员工
   const [keyword, setKeyword] = useState('')
   /** 'team:<id>' / 'emp:<id>' / ''（全部）。 */
@@ -68,6 +68,23 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
   const [employees, setEmployees] = useState<EmployeeDetail[] | null>(null)
   const [allTasks, setAllTasks] = useState<TeamTaskWire[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /**
+   * 投递失败（死信）：2026-12-09 提升到这里 —— tab 角标与列表共用同一份数据，
+   * 不再只挂在「进行中」tab 顶部那条横幅里。60s 低频轮询（死信是偶发事件）。
+   */
+  const [deadLetters, setDeadLetters] = useState<MailboxDeadLetterWire[]>([])
+  const loadDeadLetters = useCallback(async () => {
+    try {
+      setDeadLetters(await rpc.mailboxDeadLetters({ limit: 50 }))
+    } catch {
+      /* 死信区降级为空，不影响任务列表 */
+    }
+  }, [rpc])
+  useEffect(() => {
+    void loadDeadLetters()
+    const timer = setInterval(() => { void loadDeadLetters() }, 60000)
+    return () => clearInterval(timer)
+  }, [loadDeadLetters])
 
   const loadTeams = useCallback(async () => {
     try {
@@ -249,6 +266,14 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
           >
             历史任务
           </button>
+          <button
+            type="button"
+            className={tab === 'dlq' ? `${styles.chatTab} ${styles.chatTabActive}` : styles.chatTab}
+            onClick={() => setTab('dlq')}
+            title="投递给员工失败、重试已耗尽的消息：展开看详情，决定重投还是归档"
+          >
+            投递失败{deadLetters.length > 0 ? ` ${deadLetters.length}` : ''}
+          </button>
         </div>
         <div className={styles.headActions}>
           <button
@@ -301,6 +326,8 @@ export default function TaskBoardPanel({ rpc, initialTarget, initialTab, onOpenT
           tasks={filtered}
           loading={allTasks === null}
           tab={tab}
+          deadLetters={deadLetters}
+          onDeadLettersChanged={() => void loadDeadLetters()}
           employees={employees ?? []}
           teams={teams ?? []}
           rpc={rpc}
