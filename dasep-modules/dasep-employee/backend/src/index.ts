@@ -20,7 +20,7 @@ import { type IEmployeeMarketStore, type MarketSeedItem } from './db/index.ts'
 import { createEmployeeMessageStore, createEmployeeSessionMapStore } from './long-conversation-store.ts'
 import type { IMessageStore, ISessionMapStore, SessionMapKey } from '@dasep-ai/common/long-conversation'
 import { createAppDbAt, ensureSkillSchema, createSkillStore, patchDesktopConfig } from '@dasep-ai/storage'
-import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY, shouldReclaimTask, normalizeCapabilityAllowlist, looksLikeTask, isNonTaskDirective } from './domain/index.ts'
+import { parseMentions, unresolvedMentionLabels, planGoalTasks, classifyTaskFault, MAX_TASK_RETRY, shouldReclaimTask, shouldRetryTaskTurn, normalizeCapabilityAllowlist, looksLikeTask, isNonTaskDirective } from './domain/index.ts'
 // 2026-12-04：Lead 意图派活前的「是不是找错人」闸门（能力域判据与真人@直派共用同一份词表）。
 import { isImplementationMismatch } from './domain/capability-domain.ts'
 import { DEFAULT_LEAD_COLLAB_CAPABILITIES, DEFAULT_COLLAB_CAPABILITIES } from './domain/collab-capabilities.ts'
@@ -1369,8 +1369,12 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
   //   · 每个任务**累计最多 MAX_TASK_RETRY 次执行**（含初次；按 dasep_task_attempt 行数计，
   //     「收回 → 重新认领」后仍然累计）；上限用尽仍失败 → **终止（转死信）**，不再收回。
   //
-  // 口径：**叫停不是失败** —— `reply-stopped` 只收口历史，不重试、不退池。
-  //        `reply-truncated`（输出撞上限）同样只收口不重试，避免死循环。
+  // 口径：**叫停不是失败** —— `reply-stopped`（真人主动停止）只收口历史，不重试、不退池。
+  // 2026-12-10：`reply-truncated`（模型输出撞 max-tokens、正文为空）**不是叫停**，是模型侧
+  //   临时问题，与 `reply-error` 同走失败闭环（保留负责人 + 退避重投喂 + 累计上限兜底）。
+  //   此前把它当「叫停」静默丢弃：不写 last_error、不重试、不播报，任务静默挂到 SLA 45 分钟
+  //   才被回收，连续 3 次转死信 —— 用户看到的就是「员工回复完就再没后续动作」。
+  //   判据统一收在 shouldRetryTaskTurn（domain/task-fault.ts），避免各处对终态口径漂移。
   // ---------------------------------------------------------------------------
   const TASK_RETRY_BACKOFF_MS = 30_000 // 第 n 次重试前等 n×30s（给上游限流一点恢复时间）
   // 守卫正在管的任务（安排退避重试后登记「到期时间」）：S35 巡检见到未到期的不再插手，
@@ -1394,7 +1398,8 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         fields: { taskId: ev.taskId, outcome, error: String(err) },
       })
     }
-    if (outcome !== 'error') return
+    // 2026-12-10：只有「叫停 / 跑通」不进失败闭环；模型报错与输出截断都要退避重投喂。
+    if (!shouldRetryTaskTurn(ev.markerKind)) return
     // ② 只有「仍是这条任务、仍是这个负责人、仍在进行中」才动它（可能已被验收/驳回/换人）。
     const task = await board.get(ev.taskId).catch(() => undefined)
     if (task === undefined || task.status !== 'in_progress' || task.ownerId !== ev.employeeId) return
@@ -1440,7 +1445,9 @@ export async function apply(ctx: ModuleRpcContext): Promise<() => Promise<void>>
         senderKind: 'human',
         senderId: SYSTEM_SENDER_ID,
         senderName: '任务看板',
-        content: `任务「${task.title}」本轮执行失败（${reason ?? '未知原因'}），属于模型/网络等临时问题，**已保留负责人不收回**，安排第 ${execCount} 次延迟重试（${Math.round(delayMs / 1000)}s 后重新投喂，累计上限 ${MAX_TASK_RETRY} 次）。`,
+        content: ev.markerKind === 'reply-truncated'
+          ? `任务「${task.title}」本轮模型输出撞上限被截断（思考过长、正文为空），属于模型侧临时问题，**已保留负责人不收回**，安排第 ${execCount} 次延迟重试（${Math.round(delayMs / 1000)}s 后重新投喂，累计上限 ${MAX_TASK_RETRY} 次）。若反复截断，建议给该员工换响应更快 / 非推理模型。`
+          : `任务「${task.title}」本轮执行失败（${reason ?? '未知原因'}），属于模型/网络等临时问题，**已保留负责人不收回**，安排第 ${execCount} 次延迟重试（${Math.round(delayMs / 1000)}s 后重新投喂，累计上限 ${MAX_TASK_RETRY} 次）。`,
       })
       setTimeout(() => {
         void (async () => {

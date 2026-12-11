@@ -1,74 +1,1036 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>DASEP — 本地优先的 AI 业务工作台</title>
-  <meta name="description" content="DASEP 是本地优先的 AI 业务工作台。基于 DSH 二次封装的通用底座，以模块化插件开发对话、表单、审批与系统连接，数据不出本机。">
-  <meta name="theme-color" content="#ffffff">
+  <title>DASEP — 企业 AI 智能化底座 · 云端管控，本地执行</title>
+  <meta name="description" content="DASEP（Digital AI Smart Execution Pivot）是面向中大型企业的企业 AI 智能化底座：文档解析、OCR、向量化、Agent 编排与业务系统对接全部在企业本地执行。本地客户端已可用，云端管控平台开发中。原始数据不出内网。">
+  <meta name="theme-color" content="#05070a">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="DASEP — 本地优先的 AI 业务工作台">
-  <meta property="og:description" content="基于通用底座，以模块化插件开发业务能力。对话、表单、审批与系统连接，数据始终留在本机。">
+  <meta property="og:title" content="DASEP — 企业 AI 智能化底座">
+  <meta property="og:description" content="本地执行已可用，云端管控开发中。让企业 AI 跑在自己的内网里。">
   <meta property="og:locale" content="zh_CN">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
   <script>
-    (function () {
-      document.documentElement.classList.add('js');
-      try {
-        var saved = localStorage.getItem('dasep-theme');
-        var theme = saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.setAttribute('data-theme', theme);
-      } catch (e) {}
-    })();
+    document.documentElement.classList.add('js');
   </script>
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "DASEP",
+    "alternateName": "Digital AI Smart Execution Pivot",
     "applicationCategory": "BusinessApplication",
-    "operatingSystem": "Windows, macOS, Linux",
-    "description": "基于 DSH 二次封装通用底座的本地优先 AI 业务工作台，以模块化插件整合对话、表单、审批与业务系统。",
+    "operatingSystem": "Windows",
+    "description": "企业 AI 智能化底座：云端统一管控 + 企业本地全量执行，文档解析、OCR、向量化、Agent 编排与业务系统对接近本地完成。",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" }
   }
   </script>
+  <style>
+    /* ============ tokens ============ */
+    :root {
+      --bg: #05070a;
+      --bg-soft: #080b11;
+      --panel: rgba(255, 255, 255, 0.026);
+      --panel-2: rgba(255, 255, 255, 0.045);
+      --line: rgba(255, 255, 255, 0.085);
+      --line-soft: rgba(255, 255, 255, 0.05);
+      --text: #e9eef7;
+      --text-2: #b6c2d4;
+      --muted: #8593a8;
+      --accent: #35e0e0;
+      --accent-2: #7c8cf8;
+      --accent-soft: rgba(53, 224, 224, 0.12);
+      --warn: #f6c177;
+      --ok: #5ee9a8;
+      --radius: 16px;
+      --radius-sm: 10px;
+      --max: 1200px;
+      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* ============ base ============ */
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 16px;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+      opacity: 0.035;
+      mix-blend-mode: screen;
+    }
+    a { color: inherit; text-decoration: none; }
+    img, svg { display: block; max-width: 100%; }
+    figure { margin: 0; }
+    h1, h2, h3, h4 { margin: 0; font-weight: 600; letter-spacing: -0.02em; line-height: 1.18; }
+    p { margin: 0; }
+    ul, ol { margin: 0; padding: 0; list-style: none; }
+    button { font: inherit; color: inherit; }
+    ::selection { background: rgba(53, 224, 224, 0.25); color: #fff; }
+
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+    }
+    .skip-link {
+      position: fixed; top: 10px; left: 50%; transform: translate(-50%, -160%);
+      z-index: 200; padding: 10px 18px; border-radius: 999px;
+      background: var(--accent); color: #04212a; font-weight: 600; font-size: 14px;
+      transition: transform 0.25s var(--ease);
+    }
+    .skip-link:focus { transform: translate(-50%, 0); }
+
+    .wrap { width: min(var(--max), 100% - 48px); margin-inline: auto; }
+    .mono { font-family: var(--mono); }
+
+    /* ============ header ============ */
+    .site-header {
+      position: fixed; inset: 0 0 auto 0; z-index: 100;
+      border-bottom: 1px solid transparent;
+      transition: background 0.3s, border-color 0.3s, backdrop-filter 0.3s;
+    }
+    .site-header.is-scrolled {
+      background: rgba(5, 7, 10, 0.78);
+      border-bottom-color: var(--line-soft);
+      backdrop-filter: blur(16px) saturate(160%);
+    }
+    .nav-bar { display: flex; align-items: center; gap: 28px; height: 68px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+    .brand-mark { width: 26px; height: 26px; color: var(--accent); }
+    .brand-name {
+      font-size: 17px; font-weight: 600; letter-spacing: 0.02em;
+    }
+    .brand-name::after {
+      content: "®"; font-size: 9px; vertical-align: super; margin-left: 2px;
+      color: var(--muted); font-weight: 400;
+    }
+    .nav-links { display: flex; align-items: center; gap: 26px; margin-left: 8px; }
+    .nav-links a {
+      position: relative; font-size: 14px; color: var(--muted);
+      transition: color 0.2s;
+    }
+    .nav-links a::after {
+      content: ""; position: absolute; left: 0; right: 0; bottom: -6px; height: 1px;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transform: scaleX(0); transform-origin: left; transition: transform 0.3s var(--ease);
+    }
+    .nav-links a:hover, .nav-links a.is-active { color: var(--text); }
+    .nav-links a:hover::after, .nav-links a.is-active::after { transform: scaleX(1); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+    .icon-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 36px; height: 36px; border-radius: 9px;
+      border: 1px solid var(--line); background: transparent;
+      color: var(--text-2); cursor: pointer; transition: 0.2s;
+    }
+    .icon-btn:hover { color: var(--text); border-color: rgba(53, 224, 224, 0.45); background: var(--accent-soft); }
+    .icon-btn svg { width: 17px; height: 17px; }
+    .menu-toggle { display: none; }
+
+    /* ============ buttons ============ */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      height: 46px; padding: 0 22px; border-radius: 10px;
+      font-size: 14.5px; font-weight: 600; letter-spacing: 0.01em;
+      border: 1px solid transparent; cursor: pointer; white-space: nowrap;
+      transition: transform 0.2s var(--ease), box-shadow 0.3s, background 0.25s, border-color 0.25s;
+    }
+    .btn svg { width: 15px; height: 15px; }
+    .btn-primary {
+      color: #032027;
+      background: linear-gradient(180deg, #6ef0ee 0%, #2fd3d8 100%);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 10px 30px -12px rgba(53, 224, 224, 0.65);
+    }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6) inset, 0 16px 36px -14px rgba(53, 224, 224, 0.8); }
+    .btn-secondary {
+      color: var(--text); border-color: var(--line);
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .btn-secondary:hover { border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.06); }
+    .btn-sm { height: 36px; padding: 0 15px; font-size: 13.5px; border-radius: 9px; }
+    .btn-block { width: 100%; }
+
+    .text-link {
+      display: inline-flex; align-items: center; gap: 7px;
+      font-size: 14px; color: var(--accent);
+    }
+    .text-link svg { width: 14px; height: 14px; transition: transform 0.25s var(--ease); }
+    .text-link:hover svg { transform: translateX(4px); }
+
+    /* ============ shared section bits ============ */
+    main { position: relative; z-index: 1; }
+    .section { padding: clamp(76px, 9vw, 128px) 0; position: relative; scroll-margin-top: 90px; }
+    .section + .section { border-top: 1px solid var(--line-soft); }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 12px;
+      font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.18em;
+      text-transform: uppercase; color: var(--muted); margin-bottom: 22px;
+    }
+    .eyebrow::before {
+      content: ""; width: 26px; height: 1px;
+      background: linear-gradient(90deg, var(--accent), transparent);
+    }
+    .eyebrow em { color: var(--accent); font-style: normal; }
+    .h2 { font-size: clamp(30px, 4vw, 48px); font-weight: 600; }
+    .section-head { max-width: 780px; margin-bottom: clamp(44px, 6vw, 72px); }
+    .section-head p { margin-top: 20px; color: var(--muted); font-size: 16.5px; max-width: 640px; }
+    .market-status { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 16px; font-size: 12.5px; color: var(--muted); }
+    .grad {
+      background: linear-gradient(100deg, #ffffff 6%, #a8f8f4 42%, #b7befb 78%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .status-dot {
+      display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+      background: var(--ok); box-shadow: 0 0 0 3px rgba(94, 233, 168, 0.12);
+    }
+
+    /* reveal */
+    .js .reveal { opacity: 0; transform: translateY(22px); }
+    .js .reveal.is-visible {
+      opacity: 1; transform: none;
+      transition: opacity 0.85s var(--ease) var(--reveal-delay, 0ms), transform 0.85s var(--ease) var(--reveal-delay, 0ms);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .js .reveal { opacity: 1; transform: none; }
+      html { scroll-behavior: auto; }
+      * { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
+    }
+
+    /* ============ hero ============ */
+    .hero {
+      position: relative; padding: clamp(132px, 15vw, 176px) 0 clamp(70px, 8vw, 104px);
+      overflow: hidden;
+    }
+    .hero-bg { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+    .hero-grid-bg {
+      position: absolute; inset: -10% -10% 0;
+      background-image: linear-gradient(to right, rgba(255, 255, 255, 0.055) 1px, transparent 1px),
+                        linear-gradient(to bottom, rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+      background-size: 68px 68px;
+      mask-image: radial-gradient(100% 78% at 50% 8%, #000 0%, rgba(0, 0, 0, 0.55) 46%, transparent 78%);
+      -webkit-mask-image: radial-gradient(100% 78% at 50% 8%, #000 0%, rgba(0, 0, 0, 0.55) 46%, transparent 78%);
+    }
+    .hero-glow {
+      position: absolute; width: 900px; height: 620px; left: 50%; top: -220px;
+      transform: translateX(-50%);
+      background: radial-gradient(closest-side, rgba(53, 224, 224, 0.18), rgba(124, 140, 248, 0.1) 55%, transparent 78%);
+      filter: blur(20px);
+    }
+    .hero-glow-2 {
+      position: absolute; width: 620px; height: 620px; right: -180px; top: 180px;
+      background: radial-gradient(closest-side, rgba(124, 140, 248, 0.16), transparent 70%);
+      filter: blur(30px);
+    }
+    .hero-inner { position: relative; display: grid; grid-template-columns: 1.02fr 1fr; gap: clamp(32px, 5vw, 64px); align-items: center; }
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 9px;
+      padding: 6px 13px 6px 11px; border-radius: 999px;
+      border: 1px solid rgba(53, 224, 224, 0.28);
+      background: rgba(53, 224, 224, 0.06);
+      font-size: 12.5px; color: #b8f4f4; margin-bottom: 26px;
+    }
+    .hero-badge span { display: inline-flex; align-items: center; gap: 7px; }
+    .hero-badge i {
+      width: 5px; height: 5px; border-radius: 50%; background: var(--accent);
+      box-shadow: 0 0 8px var(--accent); animation: blink 2.4s infinite;
+    }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .hero h1 {
+      font-size: clamp(38px, 5.4vw, 68px); font-weight: 600;
+      letter-spacing: -0.035em; line-height: 1.1;
+    }
+    .hero-sub {
+      margin-top: 24px; max-width: 520px;
+      font-size: clamp(15px, 1.25vw, 17px); color: var(--text-2); line-height: 1.75;
+    }
+    .hero-sub b { color: var(--text); font-weight: 600; }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 34px; }
+    .hero-meta {
+      display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 30px;
+      font-size: 12.5px; color: var(--muted);
+    }
+    .hero-meta li { display: flex; align-items: center; gap: 7px; }
+    .hero-meta li::before {
+      content: ""; width: 5px; height: 5px; border-radius: 50%;
+      background: var(--line); border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+    .hero-stats {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px; margin-top: 44px;
+      border: 1px solid var(--line-soft); border-radius: 12px; overflow: hidden;
+      background: var(--line-soft);
+    }
+    .hero-stats div { background: rgba(8, 11, 17, 0.86); padding: 14px 16px; }
+    .hero-stats b {
+      display: block; font-family: var(--mono); font-size: 20px; font-weight: 500;
+      color: var(--text); letter-spacing: -0.01em;
+    }
+    .hero-stats b em { font-style: normal; color: var(--accent); font-size: 13px; margin-left: 2px; }
+    .hero-stats span { font-size: 11.5px; color: var(--muted); letter-spacing: 0.04em; }
+
+    /* ============ product mock ============ */
+    .mock-wrap { position: relative; }
+    .mock-glow {
+      position: absolute; inset: -12% -8%; z-index: 0;
+      background: radial-gradient(60% 60% at 60% 30%, rgba(53, 224, 224, 0.14), transparent 72%);
+      filter: blur(12px);
+    }
+    .window {
+      position: relative; z-index: 1; border-radius: 14px; overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: linear-gradient(180deg, #0c1118 0%, #080b11 100%);
+      box-shadow: 0 40px 90px -40px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(0, 0, 0, 0.4);
+      font-size: 12px;
+    }
+    .window-bar {
+      display: flex; align-items: center; gap: 9px;
+      padding: 8px 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      background: rgba(255, 255, 255, 0.022);
+    }
+    .traffic { display: flex; gap: 5px; flex: none; }
+    .traffic i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, 0.16); }
+    .win-brand { display: flex; align-items: center; gap: 7px; margin-left: 2px; }
+    .win-logo {
+      width: 24px; height: 24px; border-radius: 7px; flex: none;
+      background: linear-gradient(140deg, #7d8cf7, #49d7d9);
+      color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center;
+    }
+    .win-brand-text { display: flex; flex-direction: column; line-height: 1.25; }
+    .win-brand-text b { font-size: 11px; font-weight: 500; color: var(--text); letter-spacing: 0.01em; }
+    .win-brand-text small { font-size: 8.5px; color: rgba(255, 255, 255, 0.38); letter-spacing: 0.04em; }
+    .win-actions { margin-left: auto; display: flex; align-items: center; gap: 9px; }
+    .win-pill {
+      display: inline-flex; align-items: center; gap: 5px; flex: none;
+      padding: 2px 8px; border-radius: 999px;
+      border: 1px solid rgba(246, 193, 119, 0.26); background: rgba(246, 193, 119, 0.08);
+      color: var(--warn); font-size: 9px; letter-spacing: 0.02em;
+    }
+    .win-pill em { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+    .win-act { font-size: 9.5px; color: var(--muted); }
+    .win-avatar {
+      width: 18px; height: 18px; border-radius: 50%; flex: none;
+      display: grid; place-items: center; font-size: 9px; color: var(--text-2);
+      background: rgba(255, 255, 255, 0.09); border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .window-body { display: grid; grid-template-columns: 146px minmax(0, 1fr); min-height: 404px; }
+    .app-menu {
+      display: flex; flex-direction: column; gap: 1px;
+      padding: 12px 9px; border-right: 1px solid rgba(255, 255, 255, 0.06);
+      background: rgba(0, 0, 0, 0.24);
+    }
+    .menu-item {
+      display: flex; align-items: center; gap: 8px;
+      padding: 7px 9px; border-radius: 7px;
+      font-size: 11px; color: var(--muted); white-space: nowrap;
+    }
+    .menu-item svg { width: 14px; height: 14px; flex: none; color: rgba(255, 255, 255, 0.38); }
+    .menu-item.on { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+    .menu-item.on svg { color: var(--accent); }
+    .menu-sep { height: 1px; margin: 9px 8px; background: rgba(255, 255, 255, 0.06); }
+    .menu-foot {
+      margin-top: auto; display: flex; align-items: center; gap: 7px;
+      padding: 8px 9px; font-size: 9.5px; color: rgba(255, 255, 255, 0.4);
+    }
+    .menu-foot .ava {
+      width: 17px; height: 17px; border-radius: 50%; flex: none;
+      display: grid; place-items: center; font-size: 8.5px; font-weight: 700; color: #04212a;
+      background: linear-gradient(140deg, #5be9e6, #7c8cf8);
+    }
+    .pane-chat { display: flex; flex-direction: column; min-width: 0; }
+    .chat-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .chat-top b { display: block; font-size: 12px; font-weight: 500; }
+    .chat-top span.s { font-size: 10px; color: var(--muted); }
+    .live { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--ok); }
+    .live em { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); }
+    .chat-flow { padding: 14px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+    .bubble.user {
+      align-self: flex-end; max-width: 84%;
+      padding: 9px 11px; border-radius: 10px 10px 3px 10px;
+      background: rgba(53, 224, 224, 0.12); border: 1px solid rgba(53, 224, 224, 0.2);
+      color: #d8f6f6; font-size: 11.5px; line-height: 1.65;
+    }
+    .mention { color: var(--accent); }
+    .bubble.ai { font-size: 11.5px; color: var(--text-2); }
+    .ai-meta { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; font-size: 10.5px; color: var(--text); }
+    .ai-ava {
+      width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center;
+      background: linear-gradient(140deg, #5be9e6, #6f7ff6); color: #04212a;
+      font-size: 9px; font-weight: 700;
+    }
+    .ai-meta .tag {
+      font-size: 9px; padding: 1px 5px; border-radius: 4px; color: var(--muted);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .bubble.ai p { line-height: 1.7; }
+    .bubble.ai b { color: var(--text); font-weight: 600; }
+    .mini-form {
+      margin-top: 10px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 9px;
+      background: rgba(255, 255, 255, 0.028); overflow: hidden;
+    }
+    .mf-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 10.5px; color: var(--text);
+    }
+    .mf-head em {
+      font-style: normal; font-size: 9px; padding: 1px 6px; border-radius: 999px;
+      color: var(--warn); background: rgba(246, 193, 119, 0.12);
+      border: 1px solid rgba(246, 193, 119, 0.24);
+    }
+    .mf-rows { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: rgba(255, 255, 255, 0.06); }
+    .mf-rows div {
+      background: #0a0e14; padding: 7px 9px;
+      display: flex; justify-content: space-between; gap: 6px; font-size: 9.5px; white-space: nowrap;
+    }
+    .mf-rows span { color: var(--muted); }
+    .mf-rows b { color: var(--text); font-weight: 500; font-family: var(--mono); font-size: 9px; }
+    .mf-rows b.warn { color: var(--warn); }
+    .mf-route {
+      display: flex; align-items: center; gap: 6px; padding: 7px 11px;
+      font-size: 10px; color: var(--muted); border-top: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .mf-route b { color: var(--text-2); font-weight: 500; }
+    .mf-route i { font-style: normal; color: rgba(255, 255, 255, 0.25); }
+    .mf-actions { display: flex; gap: 6px; padding: 8px 11px 10px; }
+    .mini-btn {
+      padding: 4px 10px; border-radius: 5px; font-size: 10px;
+      background: linear-gradient(180deg, #6ef0ee, #2fd3d8); color: #032027;
+    }
+    .mini-btn.ghost { background: transparent; color: var(--text-2); border: 1px solid rgba(255, 255, 255, 0.14); }
+    .ai-foot {
+      display: flex; align-items: center; gap: 5px; margin-top: 7px;
+      font-size: 9.5px; color: rgba(255, 255, 255, 0.36);
+    }
+    .ai-foot svg { width: 10px; height: 10px; }
+    .composer {
+      display: flex; align-items: center; gap: 8px; margin: 0 12px 12px;
+      padding: 8px 10px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03); font-size: 10.5px; color: rgba(255, 255, 255, 0.3);
+    }
+    .composer .slash { color: var(--accent); }
+    .composer .ph { flex: 1; }
+    .composer .send {
+      width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center;
+      background: rgba(53, 224, 224, 0.16); color: var(--accent); font-size: 10px;
+    }
+    .float-card {
+      position: absolute; z-index: 2; display: flex; align-items: center; gap: 9px;
+      padding: 9px 13px; border-radius: 10px;
+      background: rgba(13, 18, 26, 0.92); border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.9);
+      font-size: 10.5px; backdrop-filter: blur(10px);
+    }
+    .float-card b { display: block; font-size: 11px; font-weight: 500; color: var(--text); }
+    .float-card span { color: var(--muted); font-size: 9.5px; }
+    .float-card .ic {
+      width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center;
+      background: rgba(94, 233, 168, 0.12); color: var(--ok);
+    }
+    .float-card .ic svg { width: 13px; height: 13px; }
+    .float-card .pulse {
+      width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+      box-shadow: 0 0 0 0 rgba(53, 224, 224, 0.5); animation: pulse 2.4s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(53, 224, 224, 0.45); }
+      70% { box-shadow: 0 0 0 9px rgba(53, 224, 224, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(53, 224, 224, 0); }
+    }
+    .float-a { left: -26px; bottom: -20px; }
+    .float-b { right: 0; top: -56px; }
+
+    /* ============ stripes / problem ============ */
+    .band {
+      border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent);
+    }
+    .band-inner {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 16px 40px;
+      padding: 18px 0; font-family: var(--mono); font-size: 11.5px;
+      letter-spacing: 0.1em; color: var(--muted); text-transform: uppercase;
+    }
+    .band-inner b { color: var(--text-2); font-weight: 400; }
+    .band-inner .sep { width: 3px; height: 3px; border-radius: 50%; background: rgba(255, 255, 255, 0.2); }
+
+    .problem-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: var(--radius); overflow: hidden; }
+    .problem {
+      position: relative; padding: clamp(24px, 3vw, 34px);
+      background: #070a10; transition: background 0.35s;
+    }
+    .problem:hover { background: #0a0e15; }
+    .problem-num {
+      font-family: var(--mono); font-size: 11px; color: rgba(255, 255, 255, 0.28);
+      letter-spacing: 0.16em; margin-bottom: 18px;
+    }
+    .problem h3 { font-size: 18px; font-weight: 500; margin-bottom: 10px; }
+    .problem h3 s {
+      display: block; font-size: 12px; line-height: 1.55; letter-spacing: 0;
+      color: rgba(255, 255, 255, 0.4);
+      text-decoration-color: rgba(255, 255, 255, 0.24); margin-bottom: 8px; font-weight: 400;
+    }
+    .problem p { color: var(--muted); font-size: 14px; line-height: 1.75; }
+    .problem p b { color: var(--accent); font-weight: 500; }
+
+    /* ============ capabilities ============ */
+    .cap-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+    .cap {
+      position: relative; grid-column: span 4;
+      padding: 26px; border-radius: var(--radius);
+      border: 1px solid var(--line); background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+      overflow: hidden; transition: border-color 0.35s, transform 0.35s var(--ease), background 0.35s;
+    }
+    .cap::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: radial-gradient(340px 180px at var(--mx, 50%) var(--my, 0%), rgba(53, 224, 224, 0.1), transparent 70%);
+      opacity: 0; transition: opacity 0.4s;
+    }
+    .cap:hover { border-color: rgba(53, 224, 224, 0.3); transform: translateY(-3px); }
+    .cap:hover::after { opacity: 1; }
+    .cap-lg { grid-column: span 6; }
+    .cap-wide { grid-column: span 8; }
+    .cap-half { grid-column: span 4; }
+    .cap-icon {
+      width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+      border: 1px solid rgba(53, 224, 224, 0.22); background: rgba(53, 224, 224, 0.07);
+      color: var(--accent); margin-bottom: 18px;
+    }
+    .cap-icon svg { width: 17px; height: 17px; }
+    .cap h3 { font-size: 17px; font-weight: 500; margin-bottom: 9px; }
+    .cap p { font-size: 13.5px; color: var(--muted); line-height: 1.75; }
+    .cap-tag {
+      display: inline-block; margin-top: 16px; font-family: var(--mono);
+      font-size: 10.5px; letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.36);
+    }
+    .cap-tag i { color: var(--accent); font-style: normal; }
+
+    /* flow mini diagram */
+    .flow { display: flex; align-items: center; gap: 8px; margin-top: 22px; }
+    .flow-node {
+      flex: 1; padding: 10px 12px; border-radius: 9px;
+      border: 1px solid var(--line); background: rgba(0, 0, 0, 0.3);
+      font-size: 11px; color: var(--text-2); text-align: center; line-height: 1.5;
+    }
+    .flow-node small { display: block; font-size: 9.5px; color: rgba(255, 255, 255, 0.3); margin-top: 2px; }
+    .flow-node.hot { border-color: rgba(53, 224, 224, 0.28); color: #bff4f4; background: rgba(53, 224, 224, 0.06); }
+    .flow-arrow { width: 16px; height: 1px; background: rgba(255, 255, 255, 0.18); position: relative; flex: none; }
+    .flow-arrow::after {
+      content: ""; position: absolute; right: 0; top: -2px;
+      border-left: 4px solid rgba(255, 255, 255, 0.3); border-top: 2.5px solid transparent; border-bottom: 2.5px solid transparent;
+    }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+    .chips span {
+      padding: 5px 11px; border-radius: 999px; font-size: 11.5px; color: var(--text-2);
+      border: 1px solid var(--line); background: rgba(255, 255, 255, 0.028);
+    }
+    .chips span.on { color: #bff4f4; border-color: rgba(53, 224, 224, 0.28); background: rgba(53, 224, 224, 0.07); }
+
+    .term {
+      margin: 18px 0 0; padding: 14px 16px; border-radius: 10px;
+      border: 1px solid var(--line); background: rgba(0, 0, 0, 0.42);
+      font-family: var(--mono); font-size: 11.5px; line-height: 1.85; color: var(--text-2);
+      overflow-x: auto;
+    }
+    .term .c { color: rgba(255, 255, 255, 0.3); }
+    .term .g { color: var(--ok); }
+    .term .a { color: var(--accent); }
+
+    /* ============ architecture ============ */
+    .arch-grid { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: clamp(36px, 6vw, 72px); align-items: start; }
+    .arch-copy p { color: var(--muted); margin-top: 20px; font-size: 15.5px; line-height: 1.8; }
+    .arch-copy p + p { margin-top: 14px; }
+    .principle-list { margin-top: 28px; display: grid; gap: 14px; }
+    .principle-list li { display: flex; gap: 12px; font-size: 14px; color: var(--text-2); }
+    .principle-list b { color: var(--text); font-weight: 500; }
+    .principle-list .mk {
+      flex: none; width: 18px; height: 18px; margin-top: 3px; border-radius: 5px;
+      border: 1px solid rgba(53, 224, 224, 0.35); color: var(--accent);
+      display: grid; place-items: center; font-size: 10px;
+    }
+    .arch-stack { display: flex; flex-direction: column; gap: 0; }
+    .arch-layer {
+      position: relative; border: 1px solid var(--line); border-radius: 12px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015));
+      padding: 16px 18px;
+    }
+    .arch-layer-head {
+      display: flex; align-items: center; gap: 10px; margin-bottom: 12px;
+      font-size: 12.5px; color: var(--text);
+    }
+    .arch-layer-head .no {
+      font-family: var(--mono); font-size: 10px; color: var(--accent);
+      border: 1px solid rgba(53, 224, 224, 0.3); border-radius: 4px; padding: 1px 5px;
+    }
+    .arch-layer-head small { margin-left: auto; font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.3); }
+    .arch-layer ul { display: flex; flex-wrap: wrap; gap: 6px; }
+    .arch-layer ul li {
+      font-size: 11px; color: var(--text-2); padding: 3px 8px;
+      border-radius: 5px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .arch-layer.eco { border-style: dashed; }
+    .arch-layer.cloud { border-color: rgba(124, 140, 248, 0.28); background: linear-gradient(180deg, rgba(124, 140, 248, 0.09), rgba(255, 255, 255, 0.012)); }
+    .arch-layer.cloud .arch-layer-head .no { color: #b7befb; border-color: rgba(124, 140, 248, 0.4); }
+    .arch-link {
+      display: flex; align-items: center; justify-content: center; gap: 18px;
+      height: 42px; position: relative; font-family: var(--mono); font-size: 9.5px;
+      letter-spacing: 0.1em; color: rgba(255, 255, 255, 0.34);
+    }
+    .arch-link::before {
+      content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.05));
+    }
+    .arch-link span { background: #05070a; padding: 2px 8px; position: relative; z-index: 1; border-radius: 4px; }
+    .intranet {
+      position: relative; padding: 16px 16px 18px; border-radius: 14px;
+      border: 1px dashed rgba(53, 224, 224, 0.32);
+      background: radial-gradient(120% 120% at 50% 0%, rgba(53, 224, 224, 0.06), transparent 70%);
+    }
+    .intranet-label {
+      position: absolute; top: -9px; left: 16px; padding: 0 8px; background: var(--bg);
+      font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.14em; color: var(--accent);
+    }
+    .intranet .arch-layer + .arch-layer { margin-top: 10px; }
+    .arch-layer.sys { background: rgba(0, 0, 0, 0.3); }
+    .arch-foot {
+      display: flex; align-items: center; gap: 8px; margin-top: 14px;
+      font-size: 11px; color: var(--muted); font-family: var(--mono); letter-spacing: 0.04em;
+    }
+
+    /* ============ status ============ */
+    .section-tint { background: linear-gradient(180deg, rgba(255, 255, 255, 0.022), transparent 72%); }
+    .status-head {
+      display: grid; grid-template-columns: 1.05fr 0.95fr; gap: clamp(24px, 4vw, 56px);
+      align-items: end; margin-bottom: clamp(32px, 4vw, 48px);
+    }
+    .status-head p { font-size: 15px; color: var(--muted); line-height: 1.8; }
+    .status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .status-card {
+      --st: #5ee9a8;
+      position: relative; display: flex; flex-direction: column;
+      padding: 24px 24px 22px; overflow: hidden;
+      border: 1px solid var(--line); border-radius: var(--radius);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.038), rgba(255, 255, 255, 0.012));
+    }
+    .status-card::before {
+      content: ""; position: absolute; inset: 0 0 auto; height: 2px;
+      background: linear-gradient(90deg, var(--st), transparent 78%);
+      opacity: 0.85;
+    }
+    .status-card.is-wip { --st: #f6c177; }
+    .status-card.is-plan { --st: #8f9bb3; }
+    .status-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 18px; }
+    .status-name {
+      font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em;
+      color: rgba(255, 255, 255, 0.34); text-transform: uppercase;
+    }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 6px; flex: none;
+      padding: 3px 9px; border-radius: 999px;
+      font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em;
+      color: var(--st); border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .status-pill i {
+      width: 5px; height: 5px; border-radius: 50%; background: var(--st);
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.05);
+    }
+    .status-card h3 { font-size: 17px; font-weight: 500; margin-bottom: 6px; }
+    .status-card > p { font-size: 13px; color: var(--muted); line-height: 1.7; min-height: 44px; }
+    .status-card ul { margin-top: 16px; display: grid; gap: 7px; }
+    .status-card li {
+      display: flex; gap: 8px; font-size: 12.5px; color: var(--text-2); line-height: 1.6;
+    }
+    .status-card li::before {
+      content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%;
+      margin-top: 7px; background: var(--st); opacity: 0.75;
+    }
+    .status-card.is-plan li::before { background: transparent; box-shadow: inset 0 0 0 1px var(--st); opacity: 0.6; }
+    .status-note {
+      margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line-soft);
+      font-size: 11.5px; color: rgba(255, 255, 255, 0.4); line-height: 1.65;
+    }
+    .status-note b { color: var(--text-2); font-weight: 500; }
+    .layer-flag {
+      flex: none; font-family: var(--mono); font-size: 9px; letter-spacing: 0.06em;
+      padding: 1px 6px; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.14);
+      color: rgba(255, 255, 255, 0.45);
+    }
+    .layer-flag.is-ready { color: var(--ok); border-color: rgba(94, 233, 168, 0.35); background: rgba(94, 233, 168, 0.07); }
+    .layer-flag.is-wip { color: var(--warn); border-color: rgba(246, 193, 119, 0.35); background: rgba(246, 193, 119, 0.07); }
+    .layer-flag.is-plan { color: rgba(255, 255, 255, 0.45); border-style: dashed; }
+
+    /* ============ deploy ============ */
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; counter-reset: step; }
+    .step {
+      position: relative; padding: 26px 24px 24px; border-radius: var(--radius);
+      border: 1px solid var(--line); background: rgba(255, 255, 255, 0.022);
+    }
+    .step::before {
+      counter-increment: step; content: "0" counter(step);
+      font-family: var(--mono); font-size: 11px; color: var(--accent); letter-spacing: 0.1em;
+    }
+    .step h3 { margin: 14px 0 9px; font-size: 16px; font-weight: 500; }
+    .step p { font-size: 13.5px; color: var(--muted); line-height: 1.75; }
+    .deploy-note {
+      display: grid; grid-template-columns: 1fr auto; gap: 20px; align-items: center;
+      margin-top: 16px; padding: 20px 24px; border-radius: 12px;
+      border: 1px solid var(--line-soft); background: rgba(255, 255, 255, 0.018);
+      font-size: 13.5px; color: var(--muted);
+    }
+    .deploy-note b { color: var(--text-2); font-weight: 500; }
+    .deploy-note .mono { font-size: 11px; color: rgba(255, 255, 255, 0.35); letter-spacing: 0.08em; }
+
+    /* ============ security ============ */
+    .sec-grid { display: grid; grid-template-columns: 0.95fr 1.05fr; gap: clamp(36px, 6vw, 80px); align-items: center; }
+    .stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-bottom: 56px; background: var(--line-soft); border: 1px solid var(--line-soft); border-radius: 12px; overflow: hidden; }
+    .stat-row div { background: #070a10; padding: 22px 20px; }
+    .stat-row b { display: block; font-family: var(--mono); font-size: clamp(24px, 3vw, 34px); font-weight: 500; letter-spacing: -0.02em; }
+    .stat-row b em { font-style: normal; font-size: 14px; color: var(--accent); margin-left: 2px; }
+    .stat-row span { font-size: 12px; color: var(--muted); }
+    .sec-list { display: grid; gap: 2px; }
+    .sec-item {
+      display: flex; gap: 14px; padding: 18px 0;
+      border-top: 1px solid var(--line-soft);
+    }
+    .sec-item:last-child { border-bottom: 1px solid var(--line-soft); }
+    .sec-item .mk {
+      flex: none; width: 22px; height: 22px; border-radius: 6px; margin-top: 2px;
+      display: grid; place-items: center; color: var(--accent);
+      background: rgba(53, 224, 224, 0.08); border: 1px solid rgba(53, 224, 224, 0.2);
+    }
+    .sec-item .mk svg { width: 12px; height: 12px; }
+    .sec-item b { display: block; font-size: 14.5px; font-weight: 500; margin-bottom: 4px; }
+    .sec-item p { font-size: 13px; color: var(--muted); line-height: 1.7; }
+    .boundary { margin-top: 30px; border-top: 1px solid var(--line-soft); }
+    .boundary div {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+      padding: 12px 0; border-bottom: 1px solid var(--line-soft);
+      font-size: 13px; color: var(--muted);
+    }
+    .boundary b {
+      font-family: var(--mono); font-size: 11.5px; font-weight: 500;
+      letter-spacing: 0.04em; color: var(--accent); white-space: nowrap;
+    }
+
+    /* ============ market ============ */
+    .market-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .market-card {
+      position: relative; padding: 26px 24px; border-radius: var(--radius);
+      border: 1px solid var(--line);
+      background: linear-gradient(165deg, rgba(124, 140, 248, 0.08), rgba(255, 255, 255, 0.015) 45%);
+      overflow: hidden;
+    }
+    .market-card .idx { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.14em; color: rgba(255, 255, 255, 0.3); }
+    .market-card h3 { margin: 12px 0 8px; font-size: 17px; font-weight: 500; }
+    .market-card > p { font-size: 13px; color: var(--muted); line-height: 1.75; min-height: 66px; }
+    .market-card ul { margin-top: 14px; display: grid; gap: 6px; }
+    .market-card ul li { font-size: 12px; color: var(--text-2); display: flex; gap: 8px; }
+    .market-card ul li::before { content: "—"; color: rgba(53, 224, 224, 0.5); }
+    .roles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 20px; }
+    .role { padding: 18px 20px; border-radius: 10px; border: 1px solid var(--line-soft); }
+    .role b { font-size: 13.5px; font-weight: 500; }
+    .role span { display: block; font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.65; }
+
+    /* ============ repo ============ */
+    .repo-card {
+      position: relative; border-radius: 20px; overflow: hidden;
+      border: 1px solid rgba(53, 224, 224, 0.22);
+      background: radial-gradient(90% 130% at 8% 0%, rgba(53, 224, 224, 0.12), transparent 55%), linear-gradient(180deg, #0a1016, #070a10);
+      display: grid; grid-template-columns: 1.05fr 0.95fr;
+    }
+    .repo-copy { padding: clamp(30px, 4vw, 52px); }
+    .repo-copy .h2 { font-size: clamp(28px, 3.4vw, 42px); }
+    .repo-copy p { margin-top: 18px; color: var(--muted); font-size: 15px; line-height: 1.8; max-width: 460px; }
+    .repo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 28px; }
+    .repo-url {
+      display: inline-flex; align-items: center; gap: 8px; margin-top: 20px;
+      font-family: var(--mono); font-size: 12.5px; color: var(--text-2);
+      padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line);
+      background: rgba(0, 0, 0, 0.3);
+    }
+    .repo-url svg { width: 14px; height: 14px; color: var(--muted); flex: none; }
+    .repo-code {
+      position: relative; padding: clamp(26px, 4vw, 44px);
+      border-left: 1px solid var(--line-soft);
+      display: flex; flex-direction: column; justify-content: center;
+      background: rgba(0, 0, 0, 0.24);
+    }
+    .repo-code .term { margin: 0; }
+    .repo-code .label {
+      font-family: var(--mono); font-size: 10px; letter-spacing: 0.14em;
+      color: rgba(255, 255, 255, 0.3); margin-bottom: 12px; text-transform: uppercase;
+    }
+    .repo-code .copy-btn {
+      position: absolute; top: 14px; right: 14px;
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 6px; cursor: pointer;
+      border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04);
+      font-size: 10.5px; color: var(--muted);
+    }
+    .repo-code .copy-btn:hover { color: var(--text); border-color: rgba(53, 224, 224, 0.35); }
+    .repo-code .copy-btn svg { width: 12px; height: 12px; }
+    .repo-code .copy-btn .check { display: none; color: var(--ok); }
+    .repo-code .copy-btn.is-done .check { display: block; }
+    .repo-code .copy-btn.is-done .ico { display: none; }
+
+    /* ============ faq ============ */
+    .faq-grid { display: grid; grid-template-columns: 0.72fr 1.28fr; gap: clamp(32px, 5vw, 72px); align-items: start; }
+    .faq-list details {
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .faq-list details:first-child { border-top: 1px solid var(--line-soft); }
+    .faq-list summary {
+      display: flex; align-items: center; justify-content: space-between; gap: 20px;
+      padding: 22px 2px; cursor: pointer; list-style: none;
+      font-size: 15.5px; font-weight: 500; color: var(--text-2);
+      transition: color 0.25s;
+    }
+    .faq-list summary::-webkit-details-marker { display: none; }
+    .faq-list summary:hover { color: var(--text); }
+    .faq-icon { position: relative; flex: none; width: 14px; height: 14px; }
+    .faq-icon::before, .faq-icon::after {
+      content: ""; position: absolute; inset: 50% 0 auto; height: 1px;
+      background: currentColor; transition: transform 0.3s var(--ease);
+    }
+    .faq-icon::after { transform: rotate(90deg); }
+    details[open] .faq-icon::after { transform: rotate(0deg); }
+    details[open] summary { color: var(--text); }
+    .faq-body { padding: 0 40px 24px 2px; color: var(--muted); font-size: 14px; line-height: 1.8; }
+    .faq-body code {
+      font-family: var(--mono); font-size: 12px; padding: 1px 6px; border-radius: 4px;
+      background: rgba(255, 255, 255, 0.06); color: #bff4f4;
+    }
+
+    /* ============ final cta ============ */
+    .final {
+      position: relative; text-align: center; overflow: hidden;
+      padding: clamp(64px, 8vw, 96px) 24px; border-radius: 22px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: radial-gradient(80% 120% at 50% 0%, rgba(53, 224, 224, 0.14), transparent 62%), linear-gradient(180deg, #0b1017, #06080d);
+    }
+    .final::before {
+      content: ""; position: absolute; inset: 0;
+      background-image: linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+                        linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+      background-size: 54px 54px;
+      mask-image: radial-gradient(60% 80% at 50% 40%, #000, transparent 75%);
+      -webkit-mask-image: radial-gradient(60% 80% at 50% 40%, #000, transparent 75%);
+      opacity: 0.5; pointer-events: none;
+    }
+    .final > * { position: relative; }
+    .final h2 { font-size: clamp(30px, 4.4vw, 52px); letter-spacing: -0.03em; }
+    .final p { margin: 18px auto 0; max-width: 520px; color: var(--muted); font-size: 15.5px; }
+    .final .hero-actions { justify-content: center; margin-top: 32px; }
+    .final .note { margin-top: 22px; font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.32); text-transform: uppercase; }
+
+    /* ============ footer ============ */
+    .site-footer { border-top: 1px solid var(--line-soft); padding: 64px 0 28px; margin-top: clamp(40px, 5vw, 64px); }
+    .footer-grid { display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 40px; }
+    .footer-brand p { margin-top: 16px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+    .footer-qr { display: flex; align-items: center; gap: 14px; margin-top: 22px; }
+    .footer-qr .qr-tile {
+      width: 92px; height: 92px; padding: 6px; flex: none; border-radius: 10px; background: #fff;
+      box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    }
+    .footer-qr .qr-tile img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .footer-qr .qr-text { font-size: 11.5px; color: rgba(255, 255, 255, 0.34); line-height: 1.7; }
+    .footer-qr .qr-text b {
+      display: block; margin-bottom: 2px; font-size: 12.5px; font-weight: 500;
+      color: var(--text-2); letter-spacing: 0.02em;
+    }
+    .footer-col h3 {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.16em;
+      text-transform: uppercase; color: rgba(255, 255, 255, 0.35); margin-bottom: 16px; font-weight: 400;
+    }
+    .footer-col a { display: block; font-size: 13.5px; color: var(--text-2); padding: 5px 0; transition: color 0.2s; }
+    .footer-col a:hover { color: var(--accent); }
+    .footer-bottom {
+      display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center;
+      margin-top: 48px; padding-top: 22px; border-top: 1px solid var(--line-soft);
+      font-size: 11.5px; color: rgba(255, 255, 255, 0.32); font-family: var(--mono);
+    }
+    .footer-bottom .local { margin-left: auto; display: inline-flex; align-items: center; gap: 7px; }
+
+    /* ============ contact ============ */
+    .contact-grid {
+      display: grid; grid-template-columns: 0.85fr 1.15fr;
+      gap: clamp(32px, 5vw, 76px); align-items: start;
+    }
+    .contact-list { margin-top: 30px; display: grid; gap: 14px; }
+    .contact-list li { display: flex; gap: 12px; font-size: 13.5px; color: var(--muted); line-height: 1.7; }
+    .contact-list b {
+      flex: none; min-width: 64px; color: var(--text-2); font-weight: 500; font-size: 12.5px;
+      letter-spacing: 0.02em;
+    }
+    .contact-hint {
+      margin-top: 26px; padding: 12px 14px; border-left: 2px solid rgba(53, 224, 224, 0.4);
+      background: rgba(53, 224, 224, 0.04); border-radius: 0 8px 8px 0;
+      font-size: 12.5px; color: var(--muted); line-height: 1.75;
+    }
+    .contact-hint a { color: var(--accent); text-decoration: none; }
+    .form-card {
+      padding: clamp(20px, 2.4vw, 30px); border-radius: var(--radius);
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0.012) 100%);
+      box-shadow: 0 30px 70px -50px rgba(0, 0, 0, 0.9);
+    }
+    .field { display: flex; flex-direction: column; gap: 8px; }
+    .field + .field, .field-row + .field { margin-top: 16px; }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+    .field-row .field + .field { margin-top: 0; }
+    .field label {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.12em;
+      text-transform: uppercase; color: rgba(255, 255, 255, 0.38);
+    }
+    .field label em { font-style: normal; color: var(--accent); margin-left: 3px; }
+    .field input, .field select, .field textarea {
+      width: 100%; padding: 11px 13px; border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.032);
+      color: var(--text); font-size: 13.5px; font-family: inherit; line-height: 1.5;
+      transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
+    }
+    .field textarea { min-height: 104px; resize: vertical; }
+    .field input::placeholder, .field textarea::placeholder { color: rgba(255, 255, 255, 0.24); }
+    .field input:focus, .field select:focus, .field textarea:focus {
+      outline: none; border-color: rgba(53, 224, 224, 0.5);
+      background: rgba(53, 224, 224, 0.045); box-shadow: 0 0 0 3px rgba(53, 224, 224, 0.09);
+    }
+    .field select {
+      appearance: none; -webkit-appearance: none; padding-right: 36px; cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.6 6 6.4l5-4.8' fill='none' stroke='%238593a8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 13px center; background-size: 11px 8px;
+    }
+    .field select option { background: #0b1016; color: var(--text); }
+    .form-foot {
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+      margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line-soft);
+    }
+    .form-note { font-size: 11.5px; color: rgba(255, 255, 255, 0.3); line-height: 1.6; }
+
+    /* ============ responsive ============ */
+    @media (max-width: 1080px) {
+      .nav-links { gap: 18px; }
+      .nav-links a { font-size: 13px; }
+      .hero-inner { grid-template-columns: 1fr; gap: 56px; }
+      .hero-sub { max-width: 640px; }
+      .mock-wrap { max-width: 760px; margin-inline: auto; }
+      .arch-grid, .sec-grid { grid-template-columns: 1fr; }
+      .repo-card { grid-template-columns: 1fr; }
+      .repo-code { border-left: 0; border-top: 1px solid var(--line-soft); }
+      .faq-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 900px) {
+      .nav-links {
+        position: fixed; inset: 68px 0 auto; display: none; flex-direction: column;
+        align-items: stretch; gap: 0; margin: 0; padding: 8px 24px 24px;
+        background: rgba(6, 9, 13, 0.98); border-bottom: 1px solid var(--line);
+        backdrop-filter: blur(20px);
+      }
+      .nav-links.is-open { display: flex; }
+      .nav-links a { padding: 13px 0; font-size: 15px; border-bottom: 1px solid var(--line-soft); }
+      .nav-links a::after { display: none; }
+      .menu-toggle { display: inline-flex; }
+      .nav-cta { display: none; }
+      .cap { grid-column: span 6; }
+      .cap-lg, .cap-wide, .cap-half { grid-column: span 6; }
+      .problem-grid { grid-template-columns: 1fr; }
+      .steps, .market-grid, .roles { grid-template-columns: 1fr; }
+      .status-head { grid-template-columns: 1fr; align-items: start; }
+      .status-grid { grid-template-columns: 1fr; }
+      .status-card > p { min-height: 0; }
+      .contact-grid { grid-template-columns: 1fr; }
+      .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .footer-grid { grid-template-columns: 1fr 1fr; gap: 32px; }
+      .float-a { left: -8px; bottom: -14px; }
+      .float-b { right: 0; top: -46px; }
+      body.is-locked { overflow: hidden; }
+    }
+    @media (max-width: 640px) {
+      .wrap { width: calc(100% - 36px); }
+      .hero { padding-top: 112px; }
+      .hero-stats { grid-template-columns: 1fr; }
+      .hero-stats div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px; }
+      .hero-stats b { font-size: 18px; }
+      .cap, .cap-lg, .cap-wide, .cap-half { grid-column: span 12; }
+      .window-body { grid-template-columns: 44px minmax(0, 1fr); }
+      .app-menu { padding: 10px 5px; }
+      .menu-item { justify-content: center; padding: 8px 0; }
+      .menu-item span, .menu-foot .name, .win-act, .win-brand-text small { display: none; }
+      .menu-foot { justify-content: center; padding: 8px 0; }
+      .win-pill { padding: 2px 6px; }
+      .float-card { display: none; }
+      .mf-rows { grid-template-columns: 1fr; }
+      .band-inner { gap: 8px 16px; font-size: 10.5px; }
+      .band-inner .sep { display: none; }
+      .deploy-note { grid-template-columns: 1fr; }
+      .repo-url { font-size: 11px; }
+      .field-row { grid-template-columns: 1fr; }
+      .field input, .field select, .field textarea { font-size: 16px; }
+      .footer-grid { grid-template-columns: 1fr; }
+      .footer-bottom .local { margin-left: 0; }
+      .final .note { font-size: 9px; letter-spacing: 0.08em; }
+      .flow { flex-direction: column; align-items: stretch; }
+      .flow-arrow { width: 1px; height: 14px; align-self: center; }
+      .flow-arrow::after {
+        top: auto; bottom: 0; right: -2px;
+        border-top: 4px solid rgba(255, 255, 255, 0.3); border-left: 2.5px solid transparent; border-right: 2.5px solid transparent;
+        border-bottom: 0;
+      }
+    }
+  </style>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
 
   <header class="site-header" id="top">
-    <div class="container nav-bar">
+    <div class="wrap nav-bar">
       <a class="brand" href="#top" aria-label="DASEP 首页">
         <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
-          <rect width="24" height="24" rx="6" fill="currentColor"/>
-          <path d="M7.5 6.5h4.6a5.5 5.5 0 0 1 0 11H7.5v-11Zm3 3v5h1.6a2.5 2.5 0 0 0 0-5h-1.6Z" fill="var(--bg)"/>
+          <rect width="24" height="24" rx="6" fill="currentColor" opacity="0.16"/>
+          <rect x="0.6" y="0.6" width="22.8" height="22.8" rx="5.6" fill="none" stroke="currentColor" stroke-width="1.2"/>
+          <path d="M7.5 6.5h4.4a5.5 5.5 0 0 1 0 11H7.5v-11Zm2.6 2.6v5.8h1.8a2.9 2.9 0 0 0 0-5.8h-1.8Z" fill="currentColor"/>
         </svg>
         <span class="brand-name">dasep</span>
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="主导航">
-        <a href="#foundation">底座</a>
-        <a href="#features">能力</a>
+        <a href="#platform">平台</a>
+        <a href="#capabilities">能力</a>
         <a href="#architecture">架构</a>
-        <a href="#ecosystem">生态</a>
-        <a href="#start">开始使用</a>
-        <a href="#faq">常见问题</a>
+        <a href="#status">状态</a>
+        <a href="#deploy">部署</a>
+        <a href="#security">安全</a>
+        <a href="#market">市场</a>
+        <a href="#repo">仓库</a>
         <a href="#contact">联系</a>
       </nav>
 
       <div class="nav-actions">
-        <a class="icon-btn gh-link" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer" aria-label="打开 DASEP 仓库">
+        <a class="icon-btn" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer" aria-label="打开 DASEP 代码仓库">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.4 9.4 0 0 1 12 6.84c.85 0 1.71.12 2.51.34 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>
         </a>
-        <button class="icon-btn theme-toggle" type="button" aria-label="切换到深色模式" aria-pressed="false">
-          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.5v2.2M12 19.3v2.2M21.5 12h-2.2M4.7 12H2.5M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6M18.7 18.7l-1.6-1.6M6.9 6.9 5.3 5.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.4A8.3 8.3 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-        </button>
-        <a class="btn btn-primary btn-sm nav-cta" href="#start">开始使用</a>
+        <a class="btn btn-primary btn-sm nav-cta" href="#repo">获取源码</a>
         <button class="icon-btn menu-toggle" type="button" aria-label="打开导航菜单" aria-expanded="false" aria-controls="nav-links">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
@@ -77,652 +1039,849 @@
   </header>
 
   <main id="main">
-    <section class="foundation" id="foundation" aria-labelledby="foundation-title">
-      <div class="foundation-bg" aria-hidden="true"></div>
-      <div class="container foundation-grid">
-        <div class="foundation-copy">
-          <span class="foundation-eyebrow reveal">
-            <span class="eyebrow-index">01</span>
-            通用底座
-            <span class="eyebrow-en">FOUNDATION</span>
-          </span>
-          <h1 class="reveal" id="foundation-title">把复杂能力，<br>沉进通用底座</h1>
-          <p class="foundation-sub reveal">DASEP 对 DSH 做二次封装，把桌面运行、上下文记忆、本地知识、安全边界、审批与插件机制沉淀为可复用的底座能力。上层业务模块无需重复搭建基础设施，接入底座即可组合成可交付的产品。</p>
-          <div class="foundation-actions reveal">
-            <a class="btn btn-primary" href="#hero">
-              看模块化插件开发
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </a>
-            <a class="btn btn-secondary" href="#architecture">了解技术架构</a>
-          </div>
-          <ul class="foundation-meta reveal">
-            <li><strong>17</strong><span>项底座能力</span></li>
-            <li><strong>5</strong><span>层封装</span></li>
-            <li><strong>1</strong><span>套插件机制</span></li>
-          </ul>
-        </div>
-
-        <figure class="foundation-visual reveal">
-          <div class="foundation-panel">
-            <div class="panel-top">
-              <span class="panel-dot" aria-hidden="true"></span>
-              <span>DASEP / FOUNDATION</span>
-              <span class="panel-state">READY</span>
-            </div>
-
-            <div class="base-modules" aria-label="底座之上的业务形态">
-              <span class="base-label">ON TOP</span>
-              <span>业务模块</span>
-              <span>行业插件</span>
-              <span>企业应用</span>
-            </div>
-
-            <div class="layer-stack">
-              <div class="layer-row">
-                <div class="layer-label"><span class="layer-num">05</span><b>治理与交付</b><small>GOVERNANCE</small></div>
-                <div class="layer-chips">
-                  <span>提示词 / 技能 / 连接器审核</span>
-                  <span>审计与用量</span>
-                  <span>MCP/API 动态表单</span>
-                </div>
-              </div>
-              <div class="layer-row">
-                <div class="layer-label"><span class="layer-num">04</span><b>插件与业务</b><small>PLUGINS</small></div>
-                <div class="layer-chips">
-                  <span>基础插件扩展</span>
-                  <span>模块插件封装</span>
-                  <span>AI 聊天与业务表单</span>
-                  <span>聊天历史扩展</span>
-                </div>
-              </div>
-              <div class="layer-row">
-                <div class="layer-label"><span class="layer-num">03</span><b>集成与安全</b><small>INTEGRATION</small></div>
-                <div class="layer-chips">
-                  <span>MCP-UI 集成</span>
-                  <span class="is-stacked">本地沙箱增强<small>权限可配置 · 风险加固</small></span>
-                  <span>HITL 与业务审批</span>
-                </div>
-              </div>
-              <div class="layer-row">
-                <div class="layer-label"><span class="layer-num">02</span><b>体验与推理</b><small>EXPERIENCE</small></div>
-                <div class="layer-chips">
-                  <span>办公套件增强</span>
-                  <span>推理增强</span>
-                  <span>会话删除扩展</span>
-                </div>
-              </div>
-              <div class="layer-row">
-                <div class="layer-label"><span class="layer-num">01</span><b>运行与桌面</b><small>RUNTIME</small></div>
-                <div class="layer-chips">
-                  <span>桌面版封装</span>
-                  <span>个人偏好</span>
-                  <span>跨会话记忆</span>
-                  <span>本地知识库</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="layer-kernel">
-              <b>DSH 内核</b>
-              <span>桌面运行时 / 数据 / 模型接入</span>
-            </div>
-            <div class="panel-foot">能力向下沉淀，业务向上生长</div>
-          </div>
-          <figcaption class="sr-only">通用底座按运行与桌面、体验与推理、集成与安全、插件与业务、治理与交付五层封装，共 17 项能力。</figcaption>
-        </figure>
+    <!-- ================= HERO ================= -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-bg" aria-hidden="true">
+        <div class="hero-grid-bg"></div>
+        <div class="hero-glow"></div>
+        <div class="hero-glow-2"></div>
       </div>
-    </section>
 
-    <section class="hero" id="hero" aria-labelledby="hero-title">
-      <div class="hero-bg" aria-hidden="true"></div>
-      <div class="container hero-grid">
+      <div class="wrap hero-inner">
         <div class="hero-copy">
-          <div class="hero-step reveal">
-            <span class="step-num">02</span>
-            <span>基于通用底座</span>
-            <span class="step-sep" aria-hidden="true"></span>
-            <span>模块化插件开发</span>
-          </div>
-          <a class="badge reveal" href="#architecture">
-            <span class="badge-dot" aria-hidden="true"></span>
-            开源 · 本地优先 · MCP-UI
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </a>
-          <h2 class="hero-title reveal" id="hero-title">本地优先的<br>AI 业务工作台</h2>
-          <p class="hero-sub reveal">在通用底座之上，DASEP 把对话、表单、审批与系统连接封装成模块化插件。按需组合成业务应用，数据始终留在本机。</p>
+          <span class="hero-badge reveal">
+            <span><i></i>Digital AI Smart Execution Pivot</span>
+          </span>
+          <h1 class="reveal" id="hero-title">企业 AI 智能化，<br><span class="grad">跑在自己的内网里</span></h1>
+          <p class="hero-sub reveal">DASEP 把文档解析、OCR、切片、向量化、Agent 编排与业务系统对接<b>全部下沉到企业本地</b>；云端只负责租户、权限、资产与元数据。原始数据不出内网，AI 能力却随手可用。</p>
+
           <div class="hero-actions reveal">
-            <a class="btn btn-primary" href="#start">
-              开始使用
+            <a class="btn btn-primary" href="#repo">
+              开始部署
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </a>
-            <a class="btn btn-secondary" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">阅读文档</a>
+            <a class="btn btn-secondary" href="#capabilities">看看它能做什么</a>
           </div>
+
           <ul class="hero-meta reveal">
-            <li>Windows / macOS / Linux</li>
-            <li>数据不出设备</li>
+            <li>Windows 客户端 · 已可用</li>
+            <li>云端管控 · 开发中</li>
             <li>开源可审计</li>
           </ul>
+
+          <div class="hero-stats reveal">
+            <div><b>3<em>层</em></b><span>管控 / 执行 / 生态</span></div>
+            <div><b>4<em>级</em></b><span>租户到用户权限</span></div>
+            <div><b>0<em>份</em></b><span>原始文件上云</span></div>
+          </div>
         </div>
 
-        <figure class="hero-visual reveal">
-          <div class="app-window" aria-hidden="true">
-            <div class="app-titlebar">
-              <div class="traffic" aria-hidden="true"><span></span><span></span><span></span></div>
-              <div class="app-title">
-                <svg class="mini-mark" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor"/><path d="M7.5 6.5h4.6a5.5 5.5 0 0 1 0 11H7.5v-11Zm3 3v5h1.6a2.5 2.5 0 0 0 0-5h-1.6Z" fill="var(--surface-strong)"/></svg>
-                <span>DASEP</span>
-                <span class="app-title-sep">/</span>
-                <span>企业审批</span>
-              </div>
-              <div class="app-status"><span class="status-dot" aria-hidden="true"></span>本地运行</div>
+        <figure class="mock-wrap reveal">
+          <div class="mock-glow" aria-hidden="true"></div>
+          <div class="window" role="img" aria-label="DASEP 客户端界面预览：在企业业务模块中解析合同、比对 ERP 订单并发起审批">
+            <div class="window-bar">
+              <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="win-brand">
+                <span class="win-logo">D</span>
+                <span class="win-brand-text"><b>未来科技</b><small>市场一部</small></span>
+              </span>
+              <span class="win-actions">
+                <span class="win-pill"><em></em>未连云</span>
+                <span class="win-act">工作空间</span>
+                <span class="win-act">设置</span>
+                <span class="win-avatar">张</span>
+              </span>
             </div>
 
-            <div class="app-body">
-              <aside class="app-rail" aria-hidden="true">
-                <div class="rail-brand">D</div>
-                <div class="rail-item is-active">
-                  <svg viewBox="0 0 24 24"><path d="M4.5 5.5h15v10h-8l-4 3v-3h-3v-10Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-                </div>
-                <div class="rail-item">
-                  <svg viewBox="0 0 24 24"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Zm-8 9 8 4.5 8-4.5M4 16.5 12 21l8-4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-                </div>
-                <div class="rail-item">
-                  <svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4v13H6v-17Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M14 3.5v4h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-                </div>
-                <div class="rail-item">
-                  <svg viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.2 2.7 7.5 7 9.5 4.3-2 7-5.3 7-9.5V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m9.2 12 1.9 1.9 3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </div>
-                <div class="rail-spacer"></div>
-                <div class="rail-avatar">张</div>
+            <div class="window-body">
+              <aside class="app-menu" aria-hidden="true">
+                <span class="menu-item">
+                  <svg viewBox="0 0 24 24"><path d="M4 19.5h4L19 8.6a2.1 2.1 0 0 0-2.9-3L5 16.4v3.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+                  <span>新建任务</span>
+                </span>
+                <span class="menu-item">
+                  <svg viewBox="0 0 24 24"><path d="M4 9.5h16l-1.1 9.5H5.1L4 9.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M4.6 9.5 6 4.5h12l1.4 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+                  <span>市场</span>
+                </span>
+                <span class="menu-item">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 19.5c0-3.4 3-5.3 7-5.3s7 1.9 7 5.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  <span>数字员工</span>
+                </span>
+                <span class="menu-item">
+                  <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="6" height="6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="14.5" y="14.5" width="6" height="6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.5 6.5h5.5v8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <span>自动化</span>
+                </span>
+                <span class="menu-item">
+                  <svg viewBox="0 0 24 24"><path d="M4.5 5.4c3-1.3 5-1.3 7.5 0v13.2c-2.5-1.3-4.5-1.3-7.5 0V5.4Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M19.5 5.4c-3-1.3-5-1.3-7.5 0v13.2c2.5-1.3 4.5-1.3 7.5 0V5.4Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+                  <span>知识库</span>
+                </span>
+                <span class="menu-item on">
+                  <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6.4" rx="7" ry="2.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 6.4v11.2c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8V6.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 12c0 1.5 3.1 2.8 7 2.8s7-1.3 7-2.8" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+                  <span>业务系统</span>
+                </span>
+                <span class="menu-foot"><span class="ava">张</span><span class="name">张明</span></span>
               </aside>
 
-              <div class="app-main">
-                <div class="app-sidebar" aria-hidden="true">
-                  <div class="new-chat"><span>+</span> 新会话</div>
-                  <div class="sidebar-label">最近</div>
-                  <div class="conv is-active">差旅报销审批 <span>刚刚</span></div>
-                  <div class="conv">Q3 预算汇总 <span>10:02</span></div>
-                  <div class="conv">合同预审 <span>昨天</span></div>
-                  <div class="sidebar-label">工作区</div>
-                  <div class="workspace"><span class="ws-dot"></span> 产品研发</div>
+              <div class="pane-chat">
+                <div class="chat-top">
+                  <div><b>采购合同核对</b><span class="s">业务系统 · MCP-UI</span></div>
+                  <span class="live"><em></em>已连接</span>
                 </div>
 
-                <div class="app-chat">
-                  <div class="chat-head">
-                    <div>
-                      <div class="chat-title">差旅报销审批</div>
-                      <div class="chat-sub">企业业务 · MCP-UI</div>
-                    </div>
-                    <span class="chip-live"><span></span>已连接</span>
-                  </div>
+                <div class="chat-flow" aria-hidden="true">
+                  <div class="bubble user">把 <span class="mention">@采购合同.pdf</span> 和 ERP 里的订单核一下，金额对不上就发起审批。</div>
 
-                  <div class="chat-scroll">
-                    <div class="msg msg-user">
-                      <p>帮我提交上周的差旅报销，发票在 <span class="mention">@发票.pdf</span> 里。</p>
-                      <span class="msg-time">10:24</span>
-                    </div>
+                  <div class="bubble ai">
+                    <div class="ai-meta"><span class="ai-ava">D</span>DASEP<span class="tag">本地</span></div>
+                    <p>已解析合同 12 页，识别 3 处关键条款，并与 ERP <b>PO-88213</b> 完成比对：金额一致，付款条件存在 <b>15 天</b>差异。</p>
 
-                    <div class="msg msg-ai">
-                      <div class="ai-head"><span class="ai-avatar">D</span><span>DASEP</span><span class="ai-tag">本地</span></div>
-                      <p>已读取 3 张发票，合计 <strong>¥2,486.00</strong>。已生成报销单，请确认后提交。</p>
-
-                      <div class="form-card">
-                        <div class="form-head"><span>差旅报销单</span><span class="form-badge">待确认</span></div>
-                        <div class="form-grid">
-                          <div><span class="form-label">申请人</span><span class="form-value">张明</span></div>
-                          <div><span class="form-label">部门</span><span class="form-value">产品研发</span></div>
-                          <div><span class="form-label">金额</span><span class="form-value">¥2,486.00</span></div>
-                          <div><span class="form-label">发票</span><span class="form-value">3 张 · 已核验</span></div>
-                        </div>
-                        <div class="form-route"><span>审批流</span><b>直属主管</b><i>→</i><b>财务</b></div>
-                        <div class="form-actions"><span class="mini-btn primary">提交审批</span><span class="mini-btn">修改</span></div>
+                    <div class="mini-form">
+                      <div class="mf-head"><span>合同差异审批单</span><em>待确认</em></div>
+                      <div class="mf-rows">
+                        <div><span>合同编号</span><b>CT-2026-0412</b></div>
+                        <div><span>ERP 订单</span><b>PO-88213</b></div>
+                        <div><span>合同金额</span><b>¥1,286,000</b></div>
+                        <div><span>差异项</span><b class="warn">付款条件 15 天</b></div>
                       </div>
+                      <div class="mf-route"><span>审批流</span><b>采购主管</b><i>→</i><b>财务</b></div>
+                      <div class="mf-actions"><span class="mini-btn">提交审批</span><span class="mini-btn ghost">查看条款</span></div>
+                    </div>
 
-                      <div class="ai-foot">
-                        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.5a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
-                        数据仅在本机处理 · 未上传云端
-                      </div>
+                    <div class="ai-foot">
+                      <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.5a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+                      数据仅在本机处理 · 未上传云端
                     </div>
                   </div>
+                </div>
 
-                  <div class="chat-input" aria-hidden="true">
-                    <span class="slash">/</span>
-                    <span class="placeholder">输入消息，或输入 / 调用办公技能</span>
-                    <span class="send">↑</span>
-                  </div>
+                <div class="composer">
+                  <span class="slash">/</span>
+                  <span class="ph">输入消息，或 / 调用业务技能</span>
+                  <span class="send">↑</span>
                 </div>
               </div>
             </div>
           </div>
 
           <div class="float-card float-a" aria-hidden="true">
-            <span class="float-check"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <div><strong>审批已通过</strong><span>财务 · 2 分钟前</span></div>
+            <span class="ic"><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div><b>审批已通过</b><span>财务 · 2 分钟前</span></div>
           </div>
           <div class="float-card float-b" aria-hidden="true">
-            <span class="float-pulse"></span>
-            <div><strong>MCP 已连接</strong><span>ERP · OA · 财务</span></div>
+            <span class="pulse"></span>
+            <div><b>向量索引已更新</b><span>本地 · 128 页</span></div>
           </div>
-
-          <figcaption class="sr-only">DASEP 桌面端界面预览：在对话中读取发票、生成报销单并直接提交审批。</figcaption>
         </figure>
       </div>
     </section>
 
-    <section class="section" id="features" aria-labelledby="features-title">
-      <div class="container">
+    <div class="band">
+      <div class="wrap band-inner">
+        <b>云端管控</b><span class="sep"></span>
+        <b>本地执行</b><span class="sep"></span>
+        <b>分布式部署</b><span class="sep"></span>
+        <b>资产生态化</b><span class="sep"></span>
+        <b>数据私有化</b>
+      </div>
+    </div>
+
+    <!-- ================= 01 PLATFORM ================= -->
+    <section class="section" id="platform" aria-labelledby="platform-title">
+      <div class="wrap">
         <div class="section-head">
-          <h2 class="reveal" id="features-title">不只是聊天，<br>是业务入口</h2>
-          <p class="reveal">把对话、表单、审批与系统连接收进同一个界面。每一步都在本地完成，每一次扩展都通过插件完成。</p>
+          <span class="eyebrow reveal"><em>01</em> / WHY DASEP</span>
+          <h2 class="h2 reveal" id="platform-title">云端的 AI 很好用，<br>但企业的数据不敢给。</h2>
+          <p class="reveal">公有云 AI 要求原始文档上传，私有化 AI 又要买服务器、配运维。DASEP 换了个方向：算力留在企业，管控上到云端。</p>
         </div>
 
-        <div class="bento">
-          <article class="bento-card card-conversation reveal">
-            <div class="card-copy">
-              <h3>在对话里，完成业务</h3>
-              <p>从一句需求到一张审批单。DASEP 读取上下文、调用模块、生成表单，不用切换系统。</p>
+        <div class="problem-grid">
+          <article class="problem reveal">
+            <div class="problem-num">/ 01 数据风险</div>
+            <h3><s>合同、票据、台账必须上传厂商服务器</s>原始数据不出企业内网</h3>
+            <p>解析、OCR、切片、向量化全部在本机完成。只有<b>向量切片</b>按需进入云端主库，原始文件与业务凭证留在内网。</p>
+          </article>
+          <article class="problem reveal">
+            <div class="problem-num">/ 02 部署成本</div>
+            <h3><s>采购 GPU 服务器，配备专职运维</s>复用部门办公 PC</h3>
+            <p>每台办公电脑装一个客户端即为执行节点，<b>按部门分布式部署</b>，天然隔离；单点故障不影响其他部门。</p>
+          </article>
+          <article class="problem reveal">
+            <div class="problem-num">/ 03 系统孤岛</div>
+            <h3><s>ERP / MES / OA 各一套账号与入口</s>一个对话入口访问全部</h3>
+            <p>本地 HTTP 连接器由客户端发起请求，对接内网系统与外网 SaaS，<b>无需内网穿透</b>；写操作先审批、后落地。</p>
+          </article>
+          <article class="problem reveal">
+            <div class="problem-num">/ 04 资产沉淀</div>
+            <h3><s>行业提示词、工作流散落在项目里</s>资产市场分发与变现</h3>
+            <p>提示词包、Skill 工作流、连接器模板上架市场，企业采购后<b>下发到本地执行</b>，服务商也能拿到分成。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 02 CAPABILITIES ================= -->
+    <section class="section" id="capabilities" aria-labelledby="cap-title">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow reveal"><em>02</em> / CAPABILITIES</span>
+          <h2 class="h2 reveal" id="cap-title">不是又一个聊天框，<br>是企业的 AI 执行中枢。</h2>
+          <p class="reveal">对话是入口，表单是界面，审批是闸门，连接器是手脚。业务在同一个窗口里闭环。</p>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap cap-lg reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 19h19" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m9.5 9.3 2 2 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </div>
+            <h3>本地全量执行</h3>
+            <p>文档解析、票据 OCR、文本切片、Embedding、Agent 多步执行都在客户端完成。云端不做 AI 计算，只发指令、收元数据。</p>
             <div class="flow" aria-hidden="true">
-              <div class="flow-step">
-                <span class="flow-icon">
-                  <svg viewBox="0 0 20 20"><path d="M4 5h12v7.5H9l-3.5 2.5v-2.5H4V5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
-                </span>
-                <div><b>发起请求</b><span>“提交上周差旅报销”</span></div>
-              </div>
-              <div class="flow-arrow" aria-hidden="true"></div>
-              <div class="flow-step">
-                <span class="flow-icon">
-                  <svg viewBox="0 0 20 20"><path d="M5 3.5h7l3 3v10H5v-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M12 3.5v3h3M7.5 10h5M7.5 12.8h3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                </span>
-                <div><b>生成表单</b><span>字段已预填，金额已核验</span></div>
-              </div>
-              <div class="flow-arrow" aria-hidden="true"></div>
-              <div class="flow-step">
-                <span class="flow-icon is-accent">
-                  <svg viewBox="0 0 20 20"><path d="m10 2.5 6 2.6v4.7c0 3.6-2.3 6.3-6 7.7-3.7-1.4-6-4.1-6-7.7V5.1l6-2.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="m7.3 9.8 1.7 1.7 3.6-3.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </span>
-                <div><b>提交审批</b><span>回到对话，等待结果</span></div>
-              </div>
+              <div class="flow-node">本地文件<small>PDF · Word · 图片</small></div>
+              <span class="flow-arrow"></span>
+              <div class="flow-node">解析 · OCR<small>结构感知切片</small></div>
+              <span class="flow-arrow"></span>
+              <div class="flow-node hot">向量化<small>本机生成</small></div>
+              <span class="flow-arrow"></span>
+              <div class="flow-node">检索 · 推理<small>本地组装 Prompt</small></div>
             </div>
-            <div class="flow-foot"><span class="status-dot"></span>全程在本机完成 · 无需切换系统</div>
+            <span class="cap-tag">RUNTIME <i>/</i> 客户端为执行主体</span>
           </article>
 
-          <article class="bento-card card-local reveal">
-            <div class="card-copy">
-              <h3>数据留在本机</h3>
-              <p>对话、文件、索引与审批记录全部在本地运行。没有云端依赖，敏感数据不必离开设备。</p>
+          <article class="cap cap-lg reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v9.5h-9l-4.5 3.5v-3.5H4V5.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 10h8M8 12.6h5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             </div>
-            <div class="local-map" aria-hidden="true">
-              <div class="local-orbit"></div>
-              <div class="local-core">
-                <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 19h19" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m9.5 9.5 2 2 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                <span>本机</span>
-              </div>
-              <span class="local-node n1">对话</span>
-              <span class="local-node n2">文件</span>
-              <span class="local-node n3">审批</span>
-              <span class="local-node n4">索引</span>
+            <h3>对话即业务入口 · MCP-UI</h3>
+            <p>业务系统通过 MCP 接入，列表、详情、表单直接渲染在聊天窗口里。填完就提交，不用跳转到另一个系统。</p>
+            <div class="chips" aria-hidden="true">
+              <span class="on">列表</span><span class="on">详情</span><span class="on">SchemaForm</span><span>导出 CSV</span><span>引用提问</span>
             </div>
-            <div class="local-foot"><span class="status-dot"></span>本地服务已就绪 · 0 次云端上传</div>
+            <span class="cap-tag">MCP <i>/</i> 表单在对话内就地完成</span>
           </article>
 
-          <article class="bento-card card-plugins reveal">
-            <div class="card-copy">
-              <h3>像积木一样扩展</h3>
-              <p>能力插件提供原子能力，模块插件编排业务。装上一个模块，命令、技能与界面同时出现。</p>
+          <article class="cap reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6v5H4V6Zm10 0h6v5h-6V6ZM4 13h6v5H4v-5Zm10 0h6v5h-6v-5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
             </div>
-            <div class="layer-stack" aria-hidden="true">
-              <div class="layer layer-top"><span>模块插件</span><small>资料库 · 审批 · 工作流</small></div>
-              <div class="layer"><span>能力插件</span><small>模型 · 授权 · 可观测</small></div>
-              <div class="layer layer-core"><span>DSH 内核</span><small>会话 · 工具 · 上下文</small></div>
-            </div>
+            <h3>全域数映</h3>
+            <p>左树「系统 → 模块 → 表单」，右栏按契约渲染。一个入口看清所有业务数据。</p>
+            <span class="cap-tag">REFLECT <i>/</i> 统一数据视图</span>
           </article>
 
-          <article class="bento-card card-code reveal">
-            <div class="card-copy">
-              <h3>MCP-UI，表单就在对话里</h3>
-              <p>业务系统通过 MCP 接入，表单与审批在聊天窗口中直接渲染，不用再打开另一个系统。</p>
+          <article class="cap reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 19c0-3 2.5-4.7 5.5-4.7s5.5 1.7 5.5 4.7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M16 6.2a3 3 0 0 1 0 5.6M17.5 14.6c2 .6 3 2 3 4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
             </div>
-            <div class="code-wrap">
-              <button class="copy-btn" type="button" aria-label="复制代码示例" data-copy="ctx.dasepCommands.register({ id: 'expense.submit', title: '提交报销', mode: 'intercept' })">
-                <svg class="copy-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
-                <svg class="check-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </button>
-              <pre class="code-block"><code><span class="tok-fn">ctx</span>.dasepCommands.<span class="tok-fn">register</span>({
-  <span class="tok-key">id</span>: <span class="tok-str">'expense.submit'</span>,
-  <span class="tok-key">title</span>: <span class="tok-str">'提交报销'</span>,
-  <span class="tok-key">mode</span>: <span class="tok-str">'intercept'</span>,
-})</code></pre>
-            </div>
-            <div class="command-row" aria-hidden="true">
-              <span><i>/</i> 摘要</span><span><i>/</i> PPT</span><span><i>/</i> 报销</span><span><i>/</i> 会议纪要</span>
-            </div>
+            <h3>数字员工</h3>
+            <p>把人配成可调度的持久 Agent：员工、团队、任务板、会议与长期记忆，真人全程可介入。</p>
+            <span class="cap-tag">EMPLOYEE <i>/</i> 团队协作与人机同岗</span>
           </article>
 
-          <article class="bento-card card-unified reveal">
-            <div class="card-copy">
-              <h3>一个入口，所有系统</h3>
-              <p>通过云端连接器与 MCP 连接器，把分散的业务系统汇入同一次对话。</p>
+          <article class="cap reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6.5v5c0 4.5 3 7.8 7.5 9.5 4.5-1.7 7.5-5 7.5-9.5v-5L12 3Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m9 11.8 2 2 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </div>
-            <div class="system-chips" aria-hidden="true">
-              <span>ERP</span><span>CRM</span><span>OA</span><span>财务</span><span>工单</span><span>知识库</span><span class="chip-accent">+ MCP</span>
-            </div>
-            <div class="card-note"><span class="status-dot"></span>统一权限 · 本地审计</div>
+            <h3>业务审批闸门</h3>
+            <p>页面按钮、对话内工具、MCP 客户端三个入口共用同一条审批链：授权、策略、挂起，通过后原路恢复执行。</p>
+            <span class="cap-tag">HITL <i>/</i> 写操作一律先审批</span>
           </article>
 
-          <article class="bento-card card-approval reveal">
-            <div class="card-copy">
-              <h3>审批，上下行都通</h3>
-              <p>发起、待办、处理、列表贯通聊天与审批，状态回到对话里。</p>
+          <article class="cap reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-4 5 4 5M16 7l4 5-4 5M13.5 4.5l-3 15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </div>
-            <ol class="timeline" aria-label="审批流程示例">
-              <li class="is-done"><span class="tl-dot"></span><div><b>发起</b><small>张明 · 10:24</small></div></li>
-              <li class="is-done"><span class="tl-dot"></span><div><b>主管审批</b><small>李静 · 10:31</small></div></li>
-              <li class="is-done"><span class="tl-dot"></span><div><b>财务复核</b><small>王珂 · 10:42</small></div></li>
-              <li class="is-current"><span class="tl-dot"></span><div><b>已通过</b><small>结果已同步到对话</small></div></li>
-            </ol>
+            <h3>契约生成</h3>
+            <p>只给一个系统地址：有 OpenAPI 就编译，没有就用浏览器录制逆向，产出可评审的 3.x 契约。</p>
+            <span class="cap-tag">OPENAPI-FORGE <i>/</i> 录制只读</span>
           </article>
 
-          <article class="bento-card card-oss reveal">
-            <div class="card-copy">
-              <h3>开源，可审计</h3>
-              <p>每一行代码都可以检查，每一个模块都可以替换。你的工作台由你掌控。</p>
+          <article class="cap reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5 12 4l8 4.5v7L12 20l-8-4.5v-7Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M4 8.5 12 13l8-4.5M12 13v7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
             </div>
-            <pre class="terminal" aria-label="启动命令示例"><code><span class="term-prompt">$</span> pnpm dev:all
-<span class="term-ok">host</span>     ready   :4100
-<span class="term-ok">dsh</span>      running
-<span class="term-ok">desktop</span>  connected</code></pre>
+            <h3>本地连接器</h3>
+            <p>客户端本地发起 HTTP 请求，凭证加密存在本机。内网 ERP、外网 SaaS 一套模板搞定。</p>
+            <span class="cap-tag">CONNECTOR <i>/</i> 无需公网映射</span>
+          </article>
+
+          <article class="cap reveal">
+            <div class="cap-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.35"/><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 3"/></svg>
+            </div>
+            <h3>四级权限</h3>
+            <p>租户、部门、客户端实例、用户逐级收窄：谁能录入、谁能调 API、谁能用哪些技能，都由云端配置。</p>
+            <span class="cap-tag">RBAC <i>/</i> 权限最小化</span>
           </article>
         </div>
       </div>
     </section>
 
-    <section class="section section-alt" id="architecture" aria-labelledby="architecture-title">
-      <div class="container arch-grid">
+    <!-- ================= 03 ARCHITECTURE ================= -->
+    <section class="section" id="architecture" aria-labelledby="arch-title">
+      <div class="wrap arch-grid">
         <div class="arch-copy">
-          <h2 class="reveal" id="architecture-title">两层插件，<br>一套本地内核</h2>
-          <p class="reveal">DASEP 复用 DeepSeek Harness 作为对话与工具内核，在宿主中装配能力插件与模块插件。桌面壳只负责界面，业务能力按需生长。</p>
-          <ul class="check-list reveal">
-            <li><span class="check-mark" aria-hidden="true"></span><div><b>能力插件</b>提供模型、授权、可观测等原子能力。</div></li>
-            <li><span class="check-mark" aria-hidden="true"></span><div><b>模块插件</b>前后端一体，自带命令、技能与界面。</div></li>
-            <li><span class="check-mark" aria-hidden="true"></span><div><b>本地宿主</b>统一装配 ctx 服务与全部插件。</div></li>
+          <span class="eyebrow reveal"><em>03</em> / ARCHITECTURE</span>
+          <h2 class="h2 reveal" id="arch-title">云端管控，<br>本地执行。</h2>
+          <p class="reveal">三层结构，各管一段。云端不发算力，客户端不存主库，生态只提供模板。边界清楚了，数据才敢留在内网。</p>
+          <ul class="principle-list reveal">
+            <li><span class="mk">1</span><div><b>云端只做管控</b>：租户、权限、全局向量主库、资产分发、审计与升级。</div></li>
+            <li><span class="mk">2</span><div><b>客户端做全部执行</b>：解析、向量化、Agent、连接器、密钥保管。</div></li>
+            <li><span class="mk">3</span><div><b>生态只给模板</b>：资产在云端交易，在本地运行，逻辑不上云。</div></li>
           </ul>
-          <div class="tech-chips reveal" aria-label="技术栈">
-            <span>React 19</span><span>Vite</span><span>Tauri v2</span><span>TypeScript</span><span>Node.js</span><span>MCP</span>
+          <div class="chips reveal" aria-label="技术栈">
+            <span>Tauri v2</span><span>React 19</span><span>Node.js ≥ 24</span><span>SQLite</span><span>MCP</span><span>OpenAPI 3.x</span><span>DeepSeek Harness</span>
           </div>
-          <a class="text-link reveal" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">阅读架构文档
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </a>
         </div>
 
-        <div class="arch-visual reveal" aria-hidden="true">
-          <div class="arch-connectors">
-            <div class="arch-side">
-              <div class="side-card"><span class="side-dot"></span>云端连接器<small>API · 数据库 · 业务系统</small></div>
-              <div class="side-card"><span class="side-dot is-blue"></span>MCP 连接器<small>工具 · 资源 · 表单</small></div>
+        <div class="arch-visual reveal">
+          <div class="arch-stack" role="img" aria-label="DASEP 三层架构：生态层、云端管控平台、企业内网客户端与业务系统">
+            <div class="arch-layer eco">
+              <div class="arch-layer-head"><span class="no">03</span>生态层 · 企业 AI 资产市场<span class="layer-flag is-plan">规划中</span><small>ECOSYSTEM</small></div>
+              <ul><li>提示词包</li><li>Skill 工作流</li><li>连接器模板</li><li>服务商入驻</li></ul>
             </div>
-            <div class="arch-flow">
-              <div class="arch-layer layer-desktop">
-                <span class="layer-tag">UI</span>
-                <div><b>桌面壳</b><small>Tauri v2 · React 19</small></div>
+
+            <div class="arch-link" aria-hidden="true"><span>模板下发 ↓</span><span>↑ 用量与版本</span></div>
+
+            <div class="arch-layer cloud">
+              <div class="arch-layer-head"><span class="no">02</span>云端管控平台<span class="layer-flag is-wip">开发中</span><small>DASEP CLOUD</small></div>
+              <ul><li>多租户 / 部门 / 实例</li><li>RBAC 四级权限</li><li>全局向量主库</li><li>审计与合规</li><li>版本下发与更新</li></ul>
+            </div>
+
+            <div class="arch-link" aria-hidden="true"><span>管控指令 ↓</span><span>↑ 向量切片（非原文）</span></div>
+
+            <div class="intranet">
+              <span class="intranet-label">企业内网 · 数据不出边界</span>
+              <div class="arch-layer">
+                <div class="arch-layer-head"><span class="no">01</span>DASEP Client · 本地执行<span class="layer-flag is-ready">已可用</span><small>LOCAL</small></div>
+                <ul><li>文档解析 · OCR</li><li>切片 · 向量化</li><li>Skill 引擎</li><li>HTTP 连接器</li><li>加密密钥库</li><li>本地缓存与队列</li></ul>
               </div>
-              <div class="arch-link"><span></span></div>
-              <div class="arch-layer layer-host">
-                <span class="layer-tag">HOST</span>
-                <div><b>DASEP Host</b><small>ctx 服务 · 插件装配 · 配置</small></div>
-              </div>
-              <div class="arch-link"><span></span></div>
-              <div class="arch-split">
-                <div class="arch-layer"><span class="layer-tag">CAP</span><div><b>能力插件</b><small>cordis 插件</small></div></div>
-                <div class="arch-layer"><span class="layer-tag">MOD</span><div><b>模块插件</b><small>frontend + backend</small></div></div>
-              </div>
-              <div class="arch-link"><span></span></div>
-              <div class="arch-layer layer-kernel">
-                <span class="layer-tag">CORE</span>
-                <div><b>DSH 内核</b><small>对话 · 工具 · 会话</small></div>
+              <div class="arch-layer sys">
+                <div class="arch-layer-head"><span class="no">00</span>企业业务系统<small>ON-PREM / SAAS</small></div>
+                <ul><li>ERP</li><li>MES</li><li>OA</li><li>CRM</li><li>财务</li><li>外网 SaaS</li></ul>
               </div>
             </div>
-          </div>
-          <div class="arch-caption"><span class="status-dot"></span>全部运行在你的设备上</div>
-        </div>
-      </div>
-    </section>
 
-    <section class="section ecosystem" id="ecosystem" aria-labelledby="ecosystem-title">
-      <div class="container">
-        <div class="ecosystem-head">
-          <h2 class="reveal" id="ecosystem-title">构建于开放生态</h2>
-          <p class="reveal">不重复造轮子。把成熟的标准、协议与工具，连接到你的业务里。</p>
-        </div>
-        <div class="logo-wall reveal" aria-label="DASEP 使用的开放技术与生态">
-          <div class="logo-item logo-deepseek"><span class="logo-glyph" aria-hidden="true"></span>DeepSeek</div>
-          <div class="logo-item logo-mcp"><span class="logo-glyph" aria-hidden="true"></span>MCP</div>
-          <div class="logo-item logo-react"><span class="logo-glyph" aria-hidden="true"></span>React</div>
-          <div class="logo-item logo-tauri"><span class="logo-glyph" aria-hidden="true"></span>Tauri</div>
-          <div class="logo-item logo-vite"><span class="logo-glyph" aria-hidden="true"></span>Vite</div>
-          <div class="logo-item logo-node"><span class="logo-glyph" aria-hidden="true"></span>Node.js</div>
-          <div class="logo-item logo-ts"><span class="logo-glyph" aria-hidden="true"></span>TypeScript</div>
-          <div class="logo-item logo-cordis"><span class="logo-glyph" aria-hidden="true"></span>cordis</div>
-        </div>
-        <p class="ecosystem-note reveal">开放的协议，开放的插件，开放的源码。</p>
-      </div>
-    </section>
-
-    <section class="section manifesto section-alt" aria-labelledby="manifesto-title">
-      <div class="container">
-        <h2 class="sr-only" id="manifesto-title">DASEP 的设计原则</h2>
-        <blockquote class="reveal">
-          <p>“对话、资料、业务、内容，<br>全部在本地运行。”</p>
-          <footer>DASEP 设计原则</footer>
-        </blockquote>
-        <div class="principles">
-          <div class="principle reveal">
-            <h3>本地优先</h3>
-            <p>计算与数据默认留在设备上。云端是连接，不是前提。</p>
-          </div>
-          <div class="principle reveal">
-            <h3>开放连接</h3>
-            <p>用 MCP 与标准协议接入已有系统，不替换你的工作方式。</p>
-          </div>
-          <div class="principle reveal">
-            <h3>可插拔</h3>
-            <p>每个模块都能独立装配、替换与移除，能力随业务生长。</p>
+            <div class="arch-foot"><span class="status-dot"></span>原始文档与凭证不出内网 · 中继只转发副本</div>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="start" aria-labelledby="start-title">
-      <div class="container">
+    <!-- ================= 04 STATUS ================= -->
+    <section class="section section-tint" id="status" aria-labelledby="status-title">
+      <div class="wrap">
+        <div class="status-head">
+          <div>
+            <span class="eyebrow reveal"><em>04</em> / STATUS</span>
+            <h2 class="h2 reveal" id="status-title">三层架构，<br>一步一步来。</h2>
+          </div>
+          <p class="reveal">云端管控平台还在开发中。当前版本先把执行层做实：本地能跑通的，全部在本地跑通；云端与市场保留位置，能力就绪后再点亮。</p>
+        </div>
+
+        <div class="status-grid">
+          <article class="status-card reveal">
+            <div class="status-top">
+              <span class="status-name">01 / CLIENT</span>
+              <span class="status-pill"><i></i>已可用</span>
+            </div>
+            <h3>本地执行层</h3>
+            <p>Windows 客户端装机即用，单机即可跑通从解析到审批的完整链路。</p>
+            <ul>
+              <li>文档解析 · 票据 OCR · 结构切片</li>
+              <li>本地向量化与检索</li>
+              <li>对话、MCP-UI 表单、业务审批</li>
+              <li>数字员工、团队任务与会议</li>
+            </ul>
+            <div class="status-note"><b>当前形态：</b>源码构建，本地单机运行。</div>
+          </article>
+
+          <article class="status-card is-wip reveal">
+            <div class="status-top">
+              <span class="status-name">02 / CLOUD</span>
+              <span class="status-pill"><i></i>开发中</span>
+            </div>
+            <h3>云端管控平台</h3>
+            <p>负责多租户、权限与分发，不做业务计算。控制台与接口仍在开发。</p>
+            <ul>
+              <li>多租户 · 部门 · 实例管理</li>
+              <li>RBAC 四级权限</li>
+              <li>全局向量主库</li>
+              <li>版本下发与审计上报</li>
+            </ul>
+            <div class="status-note"><b>当前替代：</b>用本地权限矩阵与配置文件完成授权。</div>
+          </article>
+
+          <article class="status-card is-plan reveal">
+            <div class="status-top">
+              <span class="status-name">03 / MARKET</span>
+              <span class="status-pill"><i></i>规划中</span>
+            </div>
+            <h3>企业 AI 资产市场</h3>
+            <p>提示词、Skill 与连接器模板的交易与分发，依赖云端能力先行落地。</p>
+            <ul>
+              <li>资产上架与版本管理</li>
+              <li>订单、分佣与服务商入驻</li>
+              <li>租户绑定与第三方开关</li>
+            </ul>
+            <div class="status-note"><b>当前替代：</b>模板随仓库发布，人工分发与本地导入。</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 05 DEPLOY ================= -->
+    <section class="section" id="deploy" aria-labelledby="deploy-title">
+      <div class="wrap">
         <div class="section-head">
-          <h2 class="reveal" id="start-title">三种方式，<br>开始使用 DASEP</h2>
-          <p class="reveal">从桌面版开始体验，或用源码构建属于你的工作台。企业集成也可以从现有系统开始。</p>
+          <span class="eyebrow reveal"><em>05</em> / DEPLOY</span>
+          <h2 class="h2 reveal" id="deploy-title">不用买服务器，<br>装在一台台办公电脑上。</h2>
+          <p class="reveal">按部门做分布式部署，每台电脑就是一个执行节点。员工用网页问答，计算留在有权限的那台机器上。</p>
         </div>
 
-        <div class="start-grid">
-          <article class="start-card is-featured reveal">
-            <div class="start-top">
-              <span class="start-label">推荐</span>
-              <h3>桌面版</h3>
-              <p>下载安装，开箱即用。对话、文件与审批都在本地。</p>
-            </div>
-            <ul class="start-list">
-              <li>Windows / macOS / Linux</li>
-              <li>内置对话与办公技能</li>
-              <li>本地数据与索引</li>
-            </ul>
-            <a class="btn btn-primary btn-block" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">获取桌面版</a>
+        <div class="steps">
+          <article class="step reveal">
+            <h3>安装客户端</h3>
+            <p>在部门办公 PC 上安装 DASEP Client，指定工作目录与可用模型。原始文件始终在这台机器上。</p>
           </article>
+          <article class="step reveal">
+            <h3>配置实例权限</h3>
+            <p>在客户端权限矩阵里划定可录入、可调用 API 的范围。云端控制台开发中，上线后改为集中授权，客户端无需重装。</p>
+          </article>
+          <article class="step reveal">
+            <h3>下发资产与模板</h3>
+            <p>领用提示词包、Skill 与连接器模板，下发生效。员工打开网页就能用，业务改动无需重装。</p>
+          </article>
+        </div>
 
-          <article class="start-card reveal">
-            <div class="start-top">
-              <span class="start-label">开发者</span>
-              <h3>源码构建</h3>
-              <p>从仓库开始，完全掌控每一层。适合二次开发与深度定制。</p>
-            </div>
-            <pre class="start-code" aria-label="源码构建命令"><code><span class="term-prompt">$</span> pnpm install
-<span class="term-prompt">$</span> pnpm dev:all</code></pre>
-            <a class="btn btn-secondary btn-block" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">克隆仓库</a>
-          </article>
-
-          <article class="start-card reveal">
-            <div class="start-top">
-              <span class="start-label">企业</span>
-              <h3>接入现有系统</h3>
-              <p>通过 MCP 与模块插件，把审批、表单与业务能力接进对话。</p>
-            </div>
-            <ul class="start-list">
-              <li>连接 ERP / OA / 财务</li>
-              <li>自定义业务模块</li>
-              <li>本地部署与审计</li>
-            </ul>
-            <a class="btn btn-secondary btn-block" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">了解接入</a>
-          </article>
+        <div class="deploy-note reveal">
+          <div><b>可选：内网中继节点。</b>面向多客户端的中大型企业，由管理员手动指定一台客户端做中继，只在局域网内转发向量缓存副本与模板，降低外网带宽；原始文档与密钥不经过中继，中继停机后自动降级访问云端。</div>
+          <span class="mono">RELAY / OFF BY DEFAULT</span>
         </div>
       </div>
     </section>
 
-    <section class="section section-alt" id="faq" aria-labelledby="faq-title">
-      <div class="container faq-grid">
-        <div class="faq-intro">
-          <h2 class="reveal" id="faq-title">常见问题</h2>
-          <p class="reveal">关于本地运行、数据安全与扩展方式。</p>
-          <a class="text-link reveal" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">查看全部文档
+    <!-- ================= 05 SECURITY ================= -->
+    <section class="section" id="security" aria-labelledby="sec-title">
+      <div class="wrap">
+        <div class="stat-row reveal">
+          <div><b>100<em>%</em></b><span>原始文件留在内网</span></div>
+          <div><b>0<em>明文</em></b><span>密钥与 Token 上云</span></div>
+          <div><b>4<em>级</em></b><span>租户 / 部门 / 实例 / 用户</span></div>
+          <div><b>2<em>模式</em></b><span>审计上云或仅本地留存</span></div>
+        </div>
+
+        <div class="sec-grid">
+          <div>
+            <span class="eyebrow reveal"><em>06</em> / SECURITY</span>
+            <h2 class="h2 reveal" id="sec-title">安全不是承诺，<br>是架构的默认值。</h2>
+            <p class="reveal" style="margin-top:20px;color:var(--muted);font-size:15.5px;line-height:1.8;">边界画在“数据是否离开内网”这一层：能不出去的不出去，必须出去的只出去最小切片。每一份第三方资产还要再过一遍企业自己的授权。</p>
+            <div class="boundary reveal">
+              <div><span>原始文档 / 票据 / 台账</span><b>留在本地</b></div>
+              <div><span>向量与文本切片</span><b>按需上云</b></div>
+              <div><span>业务 Token / 模型密钥</span><b>加密本机</b></div>
+            </div>
+          </div>
+
+          <div class="sec-list">
+            <div class="sec-item reveal">
+              <span class="mk"><svg viewBox="0 0 16 16"><path d="M8 2.2 3.5 4v4.2c0 3 1.9 5 4.5 6 2.6-1 4.5-3 4.5-6V4L8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m6 8 1.5 1.5L10.3 6.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></span>
+              <div><b>原始数据不出内网</b><p>文档、票据、台账、接口响应都留在企业本地；进入云端的只有向量与文本切片，且可审计。</p></div>
+            </div>
+            <div class="sec-item reveal">
+              <span class="mk"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 7V5.3a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></span>
+              <div><b>凭证本地加密保管</b><p>业务系统 Token 与大模型密钥存在客户端加密库，云端无明文，内网中继也不转发。</p></div>
+            </div>
+            <div class="sec-item reveal">
+              <span class="mk"><svg viewBox="0 0 16 16"><path d="M8 1.8 3 3.7v4.5c0 3.2 2 5.4 5 6.4 3-1 5-3.2 5-6.4V3.7L8 1.8Z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.8 7.6h4.4M8 5.4v4.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></span>
+              <div><b>Skill 沙箱与二次授权</b><p>每份 Skill 声明所需能力，先过静态扫描与人工审核，再由企业租户逐项确认，第三方资产不默认全开。</p></div>
+            </div>
+            <div class="sec-item reveal">
+              <span class="mk"><svg viewBox="0 0 16 16"><path d="M3 13V7M8 13V3M13 13v-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+              <div><b>审计双模式</b><p>append-only 审计链默认本地留存；云端上报通道随管控平台一起开发中。未授权实例无法接入。</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 06 MARKET ================= -->
+    <section class="section" id="market" aria-labelledby="market-title">
+      <div class="wrap">
+        <div class="section-head">
+          <span class="eyebrow reveal"><em>07</em> / ECOSYSTEM</span>
+          <h2 class="h2 reveal" id="market-title">把行业经验，<br>变成可交付的资产。</h2>
+          <p class="reveal">财务顾问的提示词、制造服务商的工作流、ERP 实施商的接口模板，都能上架成商品。企业买的是模板，跑的是自己的环境。</p>
+          <p class="market-status reveal"><span class="layer-flag is-plan">规划中</span>市场能力依赖云端管控平台，当前以仓库模板与本地导入过渡。</p>
+        </div>
+
+        <div class="market-grid">
+          <article class="market-card reveal">
+            <span class="idx">01 / PROMPT</span>
+            <h3>企业提示词市场</h3>
+            <p>面向财务、生产、采购、人事、法务的成套提示词包，领取后本地执行，企业自持模型密钥。</p>
+            <ul>
+              <li>成套行业提示词包</li>
+              <li>变量可配置，场景可标注</li>
+              <li>官方 / 第三方标签区分</li>
+            </ul>
+          </article>
+          <article class="market-card reveal">
+            <span class="idx">02 / SKILL</span>
+            <h3>企业 Skill 市场</h3>
+            <p>多步骤 Agent 业务工作流模板，采购后下发本地引擎执行，工具调用全部留在企业侧。</p>
+            <ul>
+              <li>声明式权限清单</li>
+              <li>沙箱运行 + 租户二次授权</li>
+              <li>版本迭代与灰度推送</li>
+            </ul>
+          </article>
+          <article class="market-card reveal">
+            <span class="idx">03 / CONNECTOR</span>
+            <h3>通用连接器市场</h3>
+            <p>用友、金蝶、MES、OA、CRM 及各类 SaaS 的接口适配模板，导入即用，Token 不出本地。</p>
+            <ul>
+              <li>社区适配模板，可自助微调</li>
+              <li>覆盖内网与公网系统</li>
+              <li>替代内网穿透方案</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="roles">
+          <div class="role reveal"><b>平台方</b><span>准入审核、安全扫描、类目与佣金规则、版本管理。</span></div>
+          <div class="role reveal"><b>服务商</b><span>上架提示词 / Skill / 连接器，维护版本，获取销售分成。</span></div>
+          <div class="role reveal"><b>企业租户</b><span>领用或采购资产，绑定到实例，可二次修改但不可对外发布。</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 07 REPO ================= -->
+    <section class="section" id="repo" aria-labelledby="repo-title">
+      <div class="wrap">
+        <div class="repo-card reveal">
+          <div class="repo-copy">
+            <span class="eyebrow"><em>08</em> / OPEN SOURCE</span>
+            <h2 class="h2" id="repo-title">源码在 CNB，<br>欢迎一起把它做完。</h2>
+            <p>宿主、插件、模块、桌面壳全部开放。每一行代码都能审，每一个模块都能换。跑起来只需要 Node.js 与一条命令。</p>
+            <div class="repo-actions">
+              <a class="btn btn-primary" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">
+                打开代码仓库
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M6 4h6v6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </a>
+              <a class="btn btn-secondary" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">阅读架构文档</a>
+            </div>
+            <a class="repo-url" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.25c0 4.53 2.87 8.37 6.84 9.73.5.1.68-.22.68-.49 0-.24-.01-.87-.01-1.71-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.05 1.53 1.05.89 1.57 2.34 1.12 2.91.86.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.06 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05A9.4 9.4 0 0 1 12 6.84c.85 0 1.71.12 2.51.34 1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.93-2.34 4.8-4.57 5.05.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.69.49A10.02 10.02 0 0 0 22 12.25C22 6.58 17.52 2 12 2Z"/></svg>
+              cnb.cool/terryxl/dasep
+            </a>
+          </div>
+
+          <div class="repo-code">
+            <button class="copy-btn" type="button" aria-label="复制启动命令" data-copy="pnpm install&#10;pnpm dev:all">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 5.5V3.8c0-.7-.6-1.3-1.3-1.3H3.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+              <svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              复制
+            </button>
+            <div class="label">快速开始 / QUICK START</div>
+            <pre class="term"><code><span class="c"># Node.js ≥ 24 · pnpm</span>
+<span class="a">$</span> pnpm install
+<span class="a">$</span> pnpm dev:all
+<span class="g">host</span>      ready    :4100
+<span class="g">dsh</span>       running  :18818
+<span class="g">desktop</span>   connected</code></pre>
+            <div class="label" style="margin:16px 0 0;">仓库结构</div>
+            <pre class="term" style="margin-top:10px;"><code><span class="c">dasep-core</span>    宿主运行时
+<span class="c">dasep-plugins</span> 能力插件（8 层职责）
+<span class="c">dasep-modules</span> 功能模块（7 个）
+<span class="c">dasep-desktop</span> Tauri 桌面壳</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CONTACT ================= -->
+    <section class="section" id="contact" aria-labelledby="contact-title">
+      <div class="wrap contact-grid">
+        <div>
+          <span class="eyebrow reveal"><em>09</em> / CONTACT</span>
+          <h2 class="h2 reveal" id="contact-title">有问题，<br>直接说。</h2>
+          <p class="reveal" style="margin-top:18px;color:var(--muted);font-size:14.5px;line-height:1.8;">部署咨询、系统对接、模块共建，都可以直接找我们。描述得越具体，回复越有用。</p>
+          <ul class="contact-list reveal">
+            <li><b>问题反馈</b><span>Bug、异常与文档错误，附上报错信息和复现步骤即可。</span></li>
+            <li><b>技术支持</b><span>内网部署、模型接入、ERP / MES / OA 联调。</span></li>
+            <li><b>商务洽谈</b><span>私有化授权、行业方案与定制开发。</span></li>
+          </ul>
+          <p class="contact-hint reveal">想直接聊？页脚有微信二维码，扫码备注来意即可。</p>
+        </div>
+
+        <form class="form-card reveal" novalidate onsubmit="return false">
+          <div class="field">
+            <label for="c-name">称呼<em>*</em></label>
+            <input id="c-name" name="name" type="text" placeholder="怎么称呼你" autocomplete="name">
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="c-type">类型</label>
+              <select id="c-type" name="type">
+                <option>问题反馈</option>
+                <option>商务洽谈</option>
+                <option>技术支持</option>
+                <option>合作共建</option>
+                <option>其他</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="c-contact">联系方式<em>*</em></label>
+              <input id="c-contact" name="contact" type="text" placeholder="手机号 / 微信 / 邮箱">
+            </div>
+          </div>
+          <div class="field">
+            <label for="c-desc">描述</label>
+            <textarea id="c-desc" name="desc" placeholder="说说你的场景、系统环境，或遇到的问题"></textarea>
+          </div>
+          <div class="form-foot">
+            <button class="btn btn-primary" type="submit">提交</button>
+            <span class="form-note">当前为静态表单，提交接口尚未接入；急事可扫码或直接去仓库提 Issue。</span>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ================= FAQ ================= -->
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <div>
+          <span class="eyebrow reveal"><em>10</em> / FAQ</span>
+          <h2 class="h2 reveal" id="faq-title">常见问题</h2>
+          <p class="reveal" style="margin-top:18px;color:var(--muted);font-size:14.5px;line-height:1.8;">关于数据边界、部署成本与接入方式。</p>
+          <a class="text-link reveal" style="margin-top:22px;" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">查看全部文档
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </a>
         </div>
 
         <div class="faq-list reveal">
           <details open>
-            <summary>DASEP 会把数据上传到云端吗？<span class="faq-icon" aria-hidden="true"></span></summary>
-            <div class="faq-body"><p>默认不。对话、文件、索引与审批记录都在本机运行。只有在你主动配置云端连接器或外部模型时，才会按你的配置发送必要的数据。</p></div>
+            <summary>数据真的完全不出去吗？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>原始文件、票据、业务凭证不出内网。当前版本向量与索引都在本机；按设计，跨部门检索依赖云端全局向量主库（开发中），届时只同步切片而非原文。</p></div>
           </details>
           <details>
-            <summary>支持哪些模型和业务系统？<span class="faq-icon" aria-hidden="true"></span></summary>
-            <div class="faq-body"><p>内核基于 DeepSeek Harness，可通过能力插件接入不同模型。业务系统通过云端连接器与 MCP 连接器接入，已经在对接 ERP、OA、财务与工单类系统。</p></div>
+            <summary>云端管控平台现在可以用吗？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>还不能。当前版本以本地客户端为主：单机即可完成解析、对话、表单与审批，权限由本地权限矩阵配置。多租户管控、全局向量主库与版本下发正在开发，接口与数据契约已经预留，上线后客户端无需重装即可接入。</p></div>
           </details>
           <details>
-            <summary>如何扩展自己的业务模块？<span class="faq-icon" aria-hidden="true"></span></summary>
-            <div class="faq-body"><p>按模块插件规范创建 <code>plugin.manifest.yml</code>，即可注册命令、技能、前后端能力与界面。装上一个模块，聊天输入框与工作台会同步出现新能力。</p></div>
+            <summary>需要采购 GPU 服务器吗？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>不需要。默认部署复用部门办公 PC，每台安装客户端即成为执行节点，按部门分布式运行，单点故障不影响其他部门。模型可以接企业自有 API，也可以接本地部署的模型服务。</p></div>
           </details>
           <details>
-            <summary>现在可以用于企业生产环境吗？<span class="faq-icon" aria-hidden="true"></span></summary>
-            <div class="faq-body"><p>DASEP 仍处于早期开发阶段，部分能力还在打磨。当前更适合技术交流、验证与二次开发，建议在评估与加固之后再用于生产环境。</p></div>
+            <summary>能接哪些业务系统？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>内网侧覆盖 ERP、MES、OA、CRM、财务系统，外网侧通过本地 HTTP 连接器对接各类 SaaS。已有 OpenAPI 的可以直接编译契约；没有的用宿主侧浏览器录制逆向生成，再由人工确认导入。</p></div>
           </details>
           <details>
-            <summary>桌面版支持哪些操作系统？<span class="faq-icon" aria-hidden="true"></span></summary>
-            <div class="faq-body"><p>桌面壳基于 Tauri v2，目标覆盖 Windows、macOS 与 Linux。具体安装包与构建方式以仓库发布页为准。</p></div>
+            <summary>和直接用大模型对话有什么不同？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>差别在“能落地”。DASEP 把权限、表单、审批和写操作串成一条链：模型可以查数据、填单子，但真正写入业务系统前必须走审批闸门，并留下可追溯的执行记录。</p></div>
+          </details>
+          <details>
+            <summary>现在可以用于生产环境吗？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>DASEP 仍在早期开发阶段，部分能力还在打磨，现阶段更适合技术交流、方案验证与二次开发。计划上生产前，建议先做安全评估与权限加固。</p></div>
+          </details>
+          <details>
+            <summary>怎么参与共建？<span class="faq-icon" aria-hidden="true"></span></summary>
+            <div class="faq-body"><p>代码托管在 <a class="text-link" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">cnb.cool/terryxl/dasep</a>，可以提 Issue、提交模块插件，或者把行业资产做成模板上架市场。</p></div>
           </details>
         </div>
       </div>
     </section>
 
-    <section class="section final-cta-section" aria-labelledby="cta-title">
-      <div class="container">
-        <div class="final-cta reveal">
-          <div class="cta-bg" aria-hidden="true"></div>
-          <h2 id="cta-title">把 AI 放回你的桌面。</h2>
-          <p>从 DASEP 开始，让对话、资料与审批回到同一个窗口。</p>
-          <div class="cta-actions">
-            <a class="btn btn-primary btn-on-dark" href="#start">开始使用</a>
-            <a class="btn btn-ghost-on-dark" href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">阅读文档</a>
+    <!-- ================= CTA ================= -->
+    <section class="section" aria-labelledby="cta-title" style="padding-top:0;padding-bottom:0;">
+      <div class="wrap">
+        <div class="final reveal">
+          <h2 id="cta-title">让 AI 回到企业的内网。</h2>
+          <p>从一台办公电脑开始，把对话、资料、审批和业务系统装进同一个窗口。</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">
+              获取源码部署
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </a>
+            <a class="btn btn-secondary" href="#architecture">先看架构</a>
           </div>
-          <span class="cta-note">开源 · 本地优先 · 数据不出设备</span>
-        </div>
-      </div>
-    </section>
-
-    <section class="section contact-section" id="contact" aria-labelledby="contact-title">
-      <div class="container">
-        <div class="contact-card reveal">
-          <div class="contact-intro">
-            <h2 id="contact-title">联系我们</h2>
-            <p>告诉我们你的场景。产品咨询、企业集成或参与共建，都欢迎。</p>
-            <ul class="contact-topics">
-              <li><span class="status-dot"></span>产品咨询</li>
-              <li><span class="status-dot"></span>企业集成</li>
-              <li><span class="status-dot"></span>参与共建</li>
-            </ul>
-            <div class="contact-alt">
-              <span>也可以直接到仓库反馈</span>
-              <a class="text-link" href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">CNB 仓库
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              </a>
-            </div>
-          </div>
-
-          <form class="contact-form" id="contact-form" novalidate>
-            <div class="field-row">
-              <div class="field">
-                <label for="contact-name">称呼</label>
-                <input id="contact-name" name="name" type="text" autocomplete="name" placeholder="怎么称呼你" aria-describedby="error-name" required>
-                <span class="field-error" id="error-name" aria-live="polite"></span>
-              </div>
-              <div class="field">
-                <label for="contact-phone">联系电话</label>
-                <input id="contact-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="手机号或座机" aria-describedby="error-phone" required>
-                <span class="field-error" id="error-phone" aria-live="polite"></span>
-              </div>
-            </div>
-            <div class="field">
-              <label for="contact-need">诉求</label>
-              <textarea id="contact-need" name="need" rows="4" placeholder="想了解什么，或希望接入哪些系统？" aria-describedby="error-need" required></textarea>
-              <span class="field-error" id="error-need" aria-live="polite"></span>
-            </div>
-            <div class="contact-submit">
-              <button class="btn btn-primary" type="submit">提交诉求</button>
-              <p class="form-note" id="contact-status" role="status" aria-live="polite">信息仅用于本次联系。</p>
-            </div>
-          </form>
+          <div class="note">Cloud control · Local execution · Data stays inside</div>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
-    <div class="container">
+    <div class="wrap">
       <div class="footer-grid">
         <div class="footer-brand">
           <a class="brand" href="#top" aria-label="DASEP 首页">
             <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
-              <rect width="24" height="24" rx="6" fill="currentColor"/>
-              <path d="M7.5 6.5h4.6a5.5 5.5 0 0 1 0 11H7.5v-11Zm3 3v5h1.6a2.5 2.5 0 0 0 0-5h-1.6Z" fill="var(--bg)"/>
+              <rect width="24" height="24" rx="6" fill="currentColor" opacity="0.16"/>
+              <rect x="0.6" y="0.6" width="22.8" height="22.8" rx="5.6" fill="none" stroke="currentColor" stroke-width="1.2"/>
+              <path d="M7.5 6.5h4.4a5.5 5.5 0 0 1 0 11H7.5v-11Zm2.6 2.6v5.8h1.8a2.9 2.9 0 0 0 0-5.8h-1.8Z" fill="currentColor"/>
             </svg>
             <span class="brand-name">dasep</span>
           </a>
-          <p>本地优先的 AI 业务工作台。<br>对话、资料、审批，都在你的设备上。</p>
+          <p>Digital AI Smart Execution Pivot<br>企业 AI 智能化底座 · 云端管控，本地执行。</p>
+          <div class="footer-qr">
+            <span class="qr-tile">
+              <img src="data:image/webp;base64,UklGRnoOAABXRUJQVlA4WAoAAAAgAAAArgEApAEASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDhMjAwAAC+uAWkADzD/8z//8x94sOWAkiPJTTebmKJs/9IMtnWE/ZQZbOsocwPNn+hrFvTkIXQTqRZ7AOkEYtF/Tsm3sMUORLwXkZHZ1SMvRPQfkiNJUiQ/IDUimRrIvZIPiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIhI//9w2KxWq9VqNdQtcbfixR0DVm4ldWzd2g4Gi6+i9d9KN9PifjxB7kDX34winVvblKK/lY5W2L04golW/nCwp1dm75mrWLu1jUuDVnhmh1CsHhlkO9MKrw6Qm2ldr445VEH4j85V2rWeWH1DWDVr0YdEzzmF6ST+2eF2c6R/aN5f366Pu4fDbQ10CdYxrDaz4+e3axX7x4K/xNFMjJY278fbNew6idq6KVu9nkB1C6itm7eqZwd/EQPtvpXV3E/DZnv16ijdEaYgu1fHAY9qJGAhKeihX7z4cJDNkV7I9uE1vxawTWMv2EOvEX8opOawGBbwo+UlYwuggpvu8sZwN/rxxDeqoU67TkX1D0RBsx31kH7lw6abe7WaajFaycq8sYust+vnDvuhKfzvrjdzPddJFns4MRqPIrqYrDfgGz2Ob7Q99uOTs9LJequR7nIS2fzwxzfDuvv+j5GrmKNtcKPuRfD8i9e36833KVcxqsVynO+h5PPLfL+I996JSFESe/FmWG8iMcSXcqTQ/NGiEunkZ7J9dBDpdo8O4zvb3ZuTyPYoAp1EcqgR8DS5R55n+6P8LciRsZK7Xz+bn1ZAp2V9Me8HO438zSwOC7ysjdGQXV8cFLtRlPXp37knqb3Ec+HAAgskMkwCLh5iVBHsWOxV9flBhpnIZqu0K8qBF0Q/ysYeB3wjbtMd97SQSa2mBr7kuJvIe/e3mr/RyzxuWwHvHSElMvVRDVof1RD+KBJVVZm6rwat4MK6L3yb8FiFH5bt0AMmMa0WvVZElal/VHu+EUclutHkFqKvylem515xI6dC+QqDuRmsqmWPqjlVJZr1cWEDNFxzJUt/pxIth+4FFnlaSxSmJFYP6giUr1j4YRRxUalwo/PUSVgSgit1OSzakmlptV6q0zsKv+Z6vV3DjCmQA0R2zvqingDzEOXgvY9ekqYodj0oWTEydH27XuwMPQ/HUNnTk+tdEUULgW/sJ3mHM+ft1TRK92AmnEs97sgw9q5gw0KuzQ8HKQzSOpRo3z+k0DqCgKzatff5zzFaDi6O6wxafbQ45GhxaH2J3igSQxSzG/motJ378bFsr26QyBzOSyfjHz/kMIklaD3FC+mHNeWlPgE/IIX5obrYkAsEctga8jcs5PlDrz0fn/VNwmkdUv5/kFiCEkGvKhbjlTGhN9iGNzq6hYzvULcTRQwvBN5Ak9wzjUrUmHNW480Ij7aDkaxpZVSc0coi7+3xnQT3QvgPocZHQ4hDdwrtCdwzLOB0WmxTKfa4Mw3gSPGEF0ALeWcLnXwHS3jS7a40haGVnaW/cqbFGQsvhOpZ8tujszXnhxP+yiJ7AFWL7O2dXcPnkze4n0lf4vgRkxA7hlxNstZq0YnB/2gTlH3+eWlXpP+iYdLlKoNGJa6Fo4fkV+ZK8MjWKJXnisD8cIm1PmU0/rWOo1u2AhYas/zDEhlczXIxV/4o3Ui9EVeLFpUa3KhmU9RtnTbVSSvlg03QqqjERgKbGFCWW7MhaJrgkt7n26WoRI0eNAG17uPqXvEtAFyi1s0WireV45pAQyJoN+Af44pgwfiGSJma0/sQO51H3ZNj9ASKwgcnVoxK26tJ3ukevEr17CFGoxLfCFHpncqoFJPQyZPDSbZZEoJrEapnR8llLApvEU0wyBKu7ltfwHubWGOQD9yfNBKjejYpRmmK6R0lKCVohYdJut3blrHU6iQ5j2qddHmxla+0T/pI9R9dO+3oOf3npwALke6BNlriaMvtPPLDl7A1PCeyNfbDwXZBqtJx+4kKNxq9hQagjqiCG7qngHLFVtg+qYd8ePuDpacmWL4kk7FQW5n3SR3aFgUuKtGNKGOp0q5B/tDPu6R2VTLuD1ki34ioNDy2qIjaapb9alTMRUZWQxWvUHEWe2/t/FCZR3MjAaGFIuBrQ6genD4BE0zuJED/20N5xrzOEUcl62hxo9zEHE/VRp33Rvbryd0IUzRHxx/0lPM8GGfYwivVZSwAO1pmbY11Ei5kfzRrq4TyLLYaq1wUcjywNtga7aFvNCUpWw17ZW/XB+ZXZG2uN4VEhi00heaKEb/FahqDx3i3P36hC0Bvqi3f7OcnKWpOmw9h+vCHriyPEyMv97f98Yu+LFbw3pSrUqT47B3TSfKof+rlbwALmZ500h9EbOO0JiqR9/4TzK2xTlpm2QJq53EspRiN+BKiLX8nSplYjKsIhhDYrrfrqAZIUjy059u/nYRX1QRaUbjkRaAqXY/LR3zG8gL7HIhh6ykUq9GTIMNprl2WfcAb1KKez/JnHqsKsiN4HsTN7eWrI3VlrStX6NXT5oFW95g3iyAvB79tcwVBB7ABzqPSNAL1EhsxtYdTt/a4bdMvWqEpqsNtnGYuSdxoHd3IZ6VrutEDF5X4Rmdas7C/5C0986gF3ASIte4SGQv2BaIQXoRejmVxFtn/oRGKASemvY42YtzLlD2WgZhjUamAm6Kh9ida44vQyd+I6PBMBvjVu+Mz+fSXInJHiyud5orEmjWlngBN0VC0TfQ6GPQEyiAJ0GkTiuzc60ih45tVcCchfyj1VZpR7OG0JO4XJSjaNfrBOsEIeJiCwwXEbrxYqZ79gHSy2715+ExkH6oy6fejw/TUMhbX6zh9Txstzr/TCn73yS/Ki9MmHGvt9KUgcy7XYtgASPT32NaCYQGlWPfRP53pJZLLpmzn/qfRJX7T0Q+zJsWsH+o4q054XFUd9zYpwbt1blt0Lu3y806Pbo4VvbefKEB1j9dSnCgg7227xlVgF/Jep+B5/KSEdn5Y7ODEfD2b4dtniBSWYWPu8e73z0T6u2+xiE9ZG9+4wwoRJo7PFqBdNr7pbOUzNLAm6WhiZwun9gHVR6LdMyzE43fw9Hmz5yGv6RJw7OO4WgxdXM6pih1jtlBtEFfMPCB/qyAxvXC+tD6NvTCQF8N8RVaMNLORdiF5CBZwes/D+y2IgDQ0o0GIhmawX+8Cnh/+ndF7DWpn7O1Edbo6UBoxx2wAB9dwNoBGycLI7tFtA6T5+2GFOQR+IfEcAj6lCokODVjUYblEN/L9IohRa8NmVGIxxH4WO999UvpsDJ+LjEK7ddqERQh9bFs0fgqUBn9oz85f4obS8GkKZekKjKrHzLkuhOdvKRPjrK9EWBHgNZqJc51IzULKFZtiB0/rwzLIXQJqLyneiD7UEd6h7lI3uhnpRuepkzoOSHv4tKnvGt88+6HNTRS4NjDoJkDIrjKziAqHZArG1A2g6l7Fgo+idmVoWIGxfMBjkyqLIPljuYfijKV9osNiNDDHRGIXFpXg0c7P8/h1RBM771gQwoDOUeQdy1g4nNIgj4WpLLQXBhV0p01JaXlubHCdhXaaMKdKYu5lwodzo3GVRXea7hOWdZo64YGYGnqdmJ//HxtpV+IbgUZkvkfgnhu3UdzGqfeeNOkHZ5n59sH6e8EomfsewVmjftZAU4XW4U/RO8jnU1oRUJxgjGr5+f6FLmkC34jbXu67GO/R0GfGTlPqe5822hXBSnY6NCqVWvOkpIibZDWUsYw5uPh3BIMGDMXo5DdTTDi5xJBd35u0u0S/3AkuKYnpPio6eatZjZ+2RdkFuLkF1Bg8S/E5dbQitMlmfc1m2pWhFIRom+2zD2gh1llDPVtA/Zz5ODodzZA7I0Gurgm4z1jmFHDW3k3DQt1oknlvH9mbQF1EqwvOlnanm+CC0ODFrIVMTQKIcT2boJF2LQn7OoO252m0Vw2oPAeOrnvutHbCydZc4V6eOUeHPwc6xkj9Md2qlObb7ZWmuT4xGhIWdWh7+oV6qBN+AxW8jMXCQf5z10kLrsUNfHxSZu1vWgvtpGpVlSM1mEA1vA/d6odzdl3G7Fo7iiHq83OHxXKyH0Wfn75E69k8mplaVgpvULgRZSyJGxUjYDPtWgzUr4gGiK35go0dtxDfnknCwyi+3Mc2F8TQEOLI3gbdejoRw3mTyDAdBTFs+rnls1gim22lJ8vBvgRRNaK8xaKSK3BpYse6nRyVdN6vDEclrta32tYNijMzpsCjar5dBt7bknhq/3XcQja7po5x4L0zuT0iRQFkAmVS9VEKa0s0RJdVQabu09Mtf+hmqt/DZrG+TuxkvY7/NNMD" width="431" height="421" alt="DASEP 微信二维码，扫码交流与反馈" decoding="async">
+            </span>
+            <span class="qr-text"><b>微信扫码</b>部署咨询 · 问题反馈<br>也可以直接找作者聊需求</span>
+          </div>
         </div>
 
         <nav class="footer-col" aria-label="产品">
           <h3>产品</h3>
-          <a href="#foundation">通用底座</a>
-          <a href="#features">能力</a>
-          <a href="#architecture">架构</a>
-          <a href="#start">开始使用</a>
+          <a href="#platform">平台定位</a>
+          <a href="#capabilities">核心能力</a>
+          <a href="#architecture">技术架构</a>
+          <a href="#deploy">部署方式</a>
         </nav>
         <nav class="footer-col" aria-label="资源">
           <h3>资源</h3>
-          <a href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">文档</a>
           <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">代码仓库</a>
+          <a href="https://cnb.cool/terryxl/dasep/tree/master/docs/dasep" target="_blank" rel="noopener noreferrer">架构文档</a>
           <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">更新记录</a>
+          <a href="#faq">常见问题</a>
         </nav>
-        <nav class="footer-col" aria-label="社区">
-          <h3>社区</h3>
-          <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">CNB 仓库</a>
-          <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">问题反馈</a>
-          <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">贡献指南</a>
+        <nav class="footer-col" aria-label="生态">
+          <h3>生态</h3>
+          <a href="#market">资产市场</a>
+          <a href="#security">安全与权限</a>
           <a href="#contact">联系我们</a>
+          <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">参与共建</a>
+          <a href="https://cnb.cool/terryxl/dasep" target="_blank" rel="noopener noreferrer">问题反馈</a>
         </nav>
       </div>
 
       <div class="footer-bottom">
         <span>© 2026 DASEP · 开源项目</span>
-        <span class="footer-icp">粤ICP备XXXXXXXX号</span>
-        <span class="footer-local"><span class="status-dot"></span>本地优先</span>
+        <span>粤ICP备XXXXXXXX号</span>
+        <span class="local"><span class="status-dot"></span>LOCAL FIRST</span>
       </div>
     </div>
   </footer>
 
-  <script src="app.js" defer></script>
+  <script>
+    (function () {
+      "use strict";
+
+      var header = document.querySelector(".site-header");
+      var menuToggle = document.querySelector(".menu-toggle");
+      var navLinks = document.getElementById("nav-links");
+
+      function onScroll() {
+        if (header) header.classList.toggle("is-scrolled", window.scrollY > 8);
+      }
+      onScroll();
+      window.addEventListener("scroll", onScroll, { passive: true });
+
+      if (menuToggle && navLinks) {
+        var closeMenu = function () {
+          navLinks.classList.remove("is-open");
+          menuToggle.setAttribute("aria-expanded", "false");
+          menuToggle.setAttribute("aria-label", "打开导航菜单");
+          document.body.classList.remove("is-locked");
+        };
+        menuToggle.addEventListener("click", function () {
+          var open = navLinks.classList.toggle("is-open");
+          menuToggle.setAttribute("aria-expanded", open ? "true" : "false");
+          menuToggle.setAttribute("aria-label", open ? "关闭导航菜单" : "打开导航菜单");
+          document.body.classList.toggle("is-locked", open);
+        });
+        navLinks.addEventListener("click", function (e) {
+          if (e.target.closest("a")) closeMenu();
+        });
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape" && navLinks.classList.contains("is-open")) {
+            closeMenu();
+            menuToggle.focus();
+          }
+        });
+        window.addEventListener("resize", function () {
+          if (window.innerWidth > 900) closeMenu();
+        });
+      }
+
+      /* reveal on scroll */
+      var items = Array.prototype.slice.call(document.querySelectorAll(".reveal"));
+      if (!("IntersectionObserver" in window)) {
+        items.forEach(function (el) { el.classList.add("is-visible"); });
+      } else {
+        var io = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            var el = entry.target;
+            var parent = el.parentElement;
+            if (parent) {
+              var sibs = Array.prototype.slice.call(parent.querySelectorAll(":scope > .reveal"));
+              var i = sibs.indexOf(el);
+              if (i >= 0) el.style.setProperty("--reveal-delay", Math.min(i, 4) * 70 + "ms");
+            }
+            el.classList.add("is-visible");
+            io.unobserve(el);
+          });
+        }, { rootMargin: "0px 0px -6% 0px", threshold: 0.08 });
+        items.forEach(function (el) { io.observe(el); });
+      }
+
+      /* active nav */
+      var links = Array.prototype.slice.call(document.querySelectorAll('#nav-links a[href^="#"]'));
+      var sections = links.map(function (l) {
+        return document.getElementById(l.getAttribute("href").slice(1));
+      }).filter(Boolean);
+
+      if ("IntersectionObserver" in window && sections.length) {
+        var navIo = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            links.forEach(function (l) {
+              var active = l.getAttribute("href") === "#" + entry.target.id;
+              l.classList.toggle("is-active", active);
+              if (active) l.setAttribute("aria-current", "location");
+              else l.removeAttribute("aria-current");
+            });
+          });
+        }, { rootMargin: "-45% 0px -50% 0px", threshold: 0 });
+        sections.forEach(function (s) { navIo.observe(s); });
+      }
+
+      /* pointer glow on capability cards */
+      Array.prototype.slice.call(document.querySelectorAll(".cap")).forEach(function (card) {
+        card.addEventListener("pointermove", function (e) {
+          var r = card.getBoundingClientRect();
+          card.style.setProperty("--mx", (e.clientX - r.left) + "px");
+          card.style.setProperty("--my", (e.clientY - r.top) + "px");
+        });
+      });
+
+      /* copy button */
+      var copyBtn = document.querySelector(".copy-btn");
+      if (copyBtn) {
+        copyBtn.addEventListener("click", function () {
+          var text = copyBtn.getAttribute("data-copy") || "";
+          var done = function () {
+            copyBtn.classList.add("is-done");
+            copyBtn.querySelector(".check") && copyBtn.setAttribute("aria-label", "已复制");
+            window.setTimeout(function () { copyBtn.classList.remove("is-done"); }, 1800);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done, function () {});
+          } else {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); done(); } catch (e) {}
+            document.body.removeChild(ta);
+          }
+        });
+      }
+    })();
+  </script>
 </body>
 </html>

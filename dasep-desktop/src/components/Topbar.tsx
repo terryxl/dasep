@@ -68,9 +68,12 @@ function WindowControls() {
 }
 
 /** 顶部导航（居中分段胶囊）：业务页签，由 dasep-business 装配后经 registry 注入
- *  （App 计算 businessNav = registry.workspaces() 的 biz.* workspace）。 */
+ *  （App 计算 businessNav = registry.workspaces() 的 biz.* workspace）。
+ *  2026-12-11：业务系统入口已挪到左侧菜单，businessNav 恒空 → 整个胶囊容器不再渲染，
+ *  避免顶部留一块空的拖拽区；保留组件与 prop 链，将来要给别的业务页恢复页签时填回即可。 */
 function TopbarNav({ businessNav }: { businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[] }) {
   const [active, setActive] = useState("");
+  if (businessNav.length === 0) return null;
   return (
     <div className={shell.tbCenter} data-tauri-drag-region>
       <nav className={shell.tbTabs}>

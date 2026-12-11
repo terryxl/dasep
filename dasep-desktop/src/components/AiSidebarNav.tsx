@@ -52,6 +52,7 @@ export default function AiSidebarNav({
   /** 模块菜单图标：按标题给常用业务模块配语义化图标，其余回落通用箭头。 */
   const moduleIcon = (title: string) => {
     if (title.includes("数字员工")) return ICONS["robot"];
+    if (title.includes("业务系统")) return ICONS["layers"];
     if (title.includes("自动化")) return ICONS["db"];
     if (title.includes("知识库")) return ICONS["book"];
     return ICONS["arrow"];

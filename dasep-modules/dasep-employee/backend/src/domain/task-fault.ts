@@ -13,6 +13,10 @@
  *   - 只有「**员工做不了**」（业务失败 / 明确拒接）才收回（留原负责人，等真人重新指派）。
  *   - 一个任务累计最多 `MAX_TASK_RETRY` 次执行（含初次），上限用尽仍失败 → 终止（死信）。
  *
+ * 2026-12-10 补：`reply-truncated`（模型输出撞 max-tokens、正文为空）也是**模型侧临时问题**，
+ *   与 `reply-error` 同口径。此前它被当成「叫停」静默丢弃（不写 last_error、不重试、不播报），
+ *   任务静默挂到 SLA 45 分钟回收、连续 3 次转死信 —— 用户看到的就是「员工回复完就再没后续动作」。
+ *
  * 分类决策：
  *   - transient：非员工问题 → 不收回，守卫/看门狗延迟重试；
  *   - blocked：被前置依赖卡住 → 挂起等待前置完成，不转死信、不烧重试次数；
@@ -41,6 +45,16 @@ export const MAX_TASK_RETRY = 3
  * 靠关键词归类会漏判成 business → 直接死信或收回。以后缀为准最可靠。
  */
 const NON_EMPLOYEE_PREFIX = /^回复失败\s*[:：]/
+
+/**
+ * 模型输出撞 max-tokens 上限被截断（turn/end reason=`max-tokens` → `reply-truncated`）。
+ *
+ * 典型表现：推理模型把输出预算全烧在 `<thinking>`，思考输出 8000+ 字符、正文 0 字符，
+ * 这一轮等于什么都没产出。它同样是**模型侧临时问题**，不是员工做不了 —— 2026-12-10 起
+ * 按 transient 处理：不收回、保留负责人、退避重投喂（累计 MAX_TASK_RETRY 次上限兜底）。
+ * 若漏判成 business，S35 巡检会抢在守卫前把任务收回甚至转死信。
+ */
+const TRUNCATED_PREFIX = /^回复被截断/
 
 /** 瞬态 / 非员工故障特征（大小写不敏感匹配 last_error 文本）。 */
 const TRANSIENT_PATTERNS: ReadonlyArray<RegExp> = [
@@ -87,6 +101,12 @@ const TRANSIENT_PATTERNS: ReadonlyArray<RegExp> = [
     /无法连接/,
     /fetch failed/i,
     /未配置/,
+    // 2026-12-10 补：输出撞上限被截断（turn-end 前缀已兜住，这里覆盖手写 / 变体文案）
+    /回复被截断/,
+    /达到模型最大输出长度/,
+    /最大输出长度/,
+    /max[\s_-]?tokens/i,
+    /输出长度上限/,
 ]
 
 /**
@@ -114,7 +134,8 @@ export function classifyTaskFault(lastError: string | null | undefined): TaskFau
     const text = (lastError ?? '').trim()
     if (text === '') return 'unknown'
     // 模型/网络等非员工问题优先级最高：turn-end 标记的统一前缀是可靠来源信号。
-    if (NON_EMPLOYEE_PREFIX.test(text)) return 'transient'
+    // 2026-12-10：截断前缀与「回复失败：」同级 —— 输出撞上限同样是模型侧问题。
+    if (NON_EMPLOYEE_PREFIX.test(text) || TRUNCATED_PREFIX.test(text)) return 'transient'
     for (const re of BLOCKED_PATTERNS) {
         if (re.test(text)) return 'blocked'
     }
@@ -128,8 +149,27 @@ export function classifyTaskFault(lastError: string | null | undefined): TaskFau
  * 是否属于「员工做不了」—— **唯一允许收回任务**的判据。
  *
  * 拒接文本（task-decline.ts）走独立钩子立即收回，不在这里判；这里只管 `last_error`
- * 里的业务失败。模型/网络/无信息一律 false（不收回，交给守卫重试）。
+ * 里的业务失败。模型/网络/截断/无信息一律 false（不收回，交给守卫重试）。
  */
 export function shouldReclaimTask(lastError: string | null | undefined): boolean {
     return classifyTaskFault(lastError) === 'business'
+}
+
+/** 任务会话一轮结束的终态标记（与 employee-reply.ts 的 AgentStatusMarker['kind'] 同形）。 */
+export type TaskTurnMarkerKind = 'reply-error' | 'reply-stopped' | 'reply-truncated' | null
+
+/**
+ * 判断一轮终态是否要走「保留负责人 + 退避重投喂」的失败闭环（2026-12-10）。
+ *
+ * 口径：
+ *  - `reply-error`（模型/网络/限流/超时）、`reply-truncated`（输出撞 max-tokens、正文为空）
+ *    → 都是**非员工问题**，绝不收回，交给守卫退避重试，累计到 MAX_TASK_RETRY 才终止；
+ *  - `reply-stopped`（真人主动叫停）、`null`（本轮跑通）→ 只收口执行历史，不重试。
+ *
+ * 历史坑：截断曾被当成「叫停」静默丢弃（不写 last_error、不重试、不播报），任务静默挂到
+ * SLA 45 分钟回收、连续 3 次后转死信/人工 —— 用户看到的就是「员工回复完就再没后续动作」。
+ * 现在已有 MAX_TASK_RETRY 累计上限 + retryGuard 退避兜底，重投喂不会死循环。
+ */
+export function shouldRetryTaskTurn(markerKind: TaskTurnMarkerKind): boolean {
+    return markerKind === 'reply-error' || markerKind === 'reply-truncated'
 }

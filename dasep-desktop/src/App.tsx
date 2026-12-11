@@ -223,11 +223,10 @@ export default function App() {
     });
   const moduleWs = registry.workspaces().find((w) => w.id === page);
 
-  // 顶部业务导航：dasep-business 装配后注入 6 个 biz.* workspace，顶栏动态渲染。
-  const businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[] = registry
-    .workspaces()
-    .filter((w) => w.module === "business")
-    .map((w) => ({ id: w.id, caption: w.caption, icon: w.icon, onClick: () => setPage(w.id) }));
+  // 顶部业务 tab 已移除（2026-12-11 用户口径）：业务系统入口统一走左侧菜单
+  // （dasep-business/frontend/index.ts 的 ctx.registerView biz.menu → biz.overview）。
+  // 保留空数组与 Layout → Topbar 的 prop 链，将来若要在顶部恢复其它 biz.* 页，恢复下面的过滤即可。
+  const businessNav: { id: string; caption: string; icon?: string; onClick: () => void }[] = [];
 
   // 预览台：只渲染视图本体，不套 Layout（避免无关依赖，也便于单独静态化）
   if (hash === "#/schema-preview") return <SchemaPreview />;

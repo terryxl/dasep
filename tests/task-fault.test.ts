@@ -3,7 +3,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { classifyTaskFault, shouldReclaimTask, MAX_TASK_RETRY } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
+import { classifyTaskFault, shouldReclaimTask, shouldRetryTaskTurn, MAX_TASK_RETRY } from '../dasep-modules/dasep-employee/backend/dist/domain/index.js'
 
 test('classifyTaskFault：瞬态故障识别', () => {
     assert.equal(classifyTaskFault('connection timeout'), 'transient')
@@ -55,6 +55,29 @@ test('shouldReclaimTask：只有业务失败才收回', () => {
     assert.equal(shouldReclaimTask('网络超时'), false)
     assert.equal(shouldReclaimTask('前置依赖未闭环'), false)
     assert.equal(shouldReclaimTask(null), false)
+})
+
+// 2026-12-10：模型输出撞 max-tokens（思考 8000+ 字符、正文 0 字符）被截断，
+// 「员工回复完就再没后续动作」的根因 —— 截断必须与模型报错同属非员工问题，不收回、重投喂。
+test('classifyTaskFault：回复被截断（max-tokens）→ transient（不收回）', () => {
+    const truncated = [
+        '回复被截断（达到模型最大输出长度）',
+        '回复被截断：达到模型最大输出长度',
+        '模型输出达到最大输出长度上限',
+        'max-tokens 触发，正文为空',
+        'max_tokens 输出长度上限',
+    ]
+    for (const e of truncated) {
+        assert.equal(classifyTaskFault(e), 'transient', `截断应归 transient：${e}`)
+        assert.equal(shouldReclaimTask(e), false, `截断不应收回：${e}`)
+    }
+})
+
+test('shouldRetryTaskTurn：模型报错与输出截断都走失败闭环，只有叫停/跑通不重试', () => {
+    assert.equal(shouldRetryTaskTurn('reply-error'), true)
+    assert.equal(shouldRetryTaskTurn('reply-truncated'), true)
+    assert.equal(shouldRetryTaskTurn('reply-stopped'), false)
+    assert.equal(shouldRetryTaskTurn(null), false)
 })
 
 test('MAX_TASK_RETRY = 3（累计执行次数上限，含初次）', () => {

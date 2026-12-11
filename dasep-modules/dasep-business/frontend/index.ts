@@ -21,6 +21,9 @@ export default defineBundle({
       // icon: 'layers',
       load: () => import('./workspaces/overview'),
     })
+    // 左侧栏菜单入口（2026-12-11 补回，沿用 dasep-employee 的 employee.menu 模式）：
+    // 壳按 module='business' 定位到上面第一个 workspace（biz.overview 全域数映），点击即打开。
+    ctx.registerView({ id: 'biz.menu', title: '业务系统', position: 'left', module: 'business' })
     // `#` 弹窗候选源：由本模块注入（壳合并多源）。searchViews 检索左树（=授权投影），
     // formRefs 供 `#表单名` 引用编解码 —— 树真源见 `data/reflect.ts`（真实目录优先，
     // 后端空目录时回落 mock；加载由 ReflectPage 挂载时的 loadRealCatalog() 完成）。
