@@ -3,13 +3,22 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>DASEP — 企业 AI 智能化底座 · 云端管控，本地执行</title>
-  <meta name="description" content="DASEP（Digital AI Smart Execution Pivot）是面向中大型企业的企业 AI 智能化底座：文档解析、OCR、向量化、Agent 编排与业务系统对接全部在企业本地执行。本地客户端已可用，云端管控平台开发中。原始数据不出内网。">
+  <title>企业AI智能化解决方案 · 数字员工 · 业务系统接入 — DASEP</title>
+  <meta name="description" content="DASEP 企业AI智能化解决方案：数字员工建团队、派任务、开会协作；业务系统契约化接入，对话内查数、填单、走审批。能力跑在企业本地，原始数据不出内网。">
+  <meta name="keywords" content="企业AI,企业AI智能化解决方案,AI数字员工,数字员工,业务系统接入,AI业务系统对接,MCP,私有化部署,大模型应用,智能体,DASEP">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta name="author" content="DASEP">
+  <link rel="canonical" href="https://dasep.uumachine.com/">
   <meta name="theme-color" content="#05070a">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="DASEP — 企业 AI 智能化底座">
-  <meta property="og:description" content="本地执行已可用，云端管控开发中。让企业 AI 跑在自己的内网里。">
+  <meta property="og:site_name" content="DASEP">
+  <meta property="og:url" content="https://dasep.uumachine.com/">
+  <meta property="og:title" content="企业AI智能化解决方案 · 数字员工 · 业务系统接入 — DASEP">
+  <meta property="og:description" content="数字员工建团队、派任务、开会协作；业务系统契约化接入，对话内查数、填单、走审批。能力跑在企业内网，原始数据不出内网。">
   <meta property="og:locale" content="zh_CN">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="企业AI智能化解决方案 · 数字员工 · 业务系统接入 — DASEP">
+  <meta name="twitter:description" content="数字员工 + 业务系统接入 + 本地执行的企业 AI 智能化解决方案。">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,13 +29,79 @@
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    "name": "DASEP",
-    "alternateName": "Digital AI Smart Execution Pivot",
-    "applicationCategory": "BusinessApplication",
-    "operatingSystem": "Windows",
-    "description": "企业 AI 智能化底座：云端统一管控 + 企业本地全量执行，文档解析、OCR、向量化、Agent 编排与业务系统对接近本地完成。",
-    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" }
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://dasep.uumachine.com/#org",
+        "name": "DASEP",
+        "alternateName": "Digital AI Smart Execution Pivot",
+        "url": "https://dasep.uumachine.com/",
+        "sameAs": ["https://cnb.cool/terryxl/dasep"]
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://dasep.uumachine.com/#website",
+        "url": "https://dasep.uumachine.com/",
+        "name": "DASEP — 企业 AI 智能化解决方案",
+        "inLanguage": "zh-CN",
+        "publisher": { "@id": "https://dasep.uumachine.com/#org" }
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "DASEP",
+        "alternateName": "Digital AI Smart Execution Pivot",
+        "url": "https://dasep.uumachine.com/",
+        "applicationCategory": "BusinessApplication",
+        "applicationSubCategory": "企业 AI 智能化解决方案",
+        "operatingSystem": "Windows",
+        "inLanguage": "zh-CN",
+        "description": "企业 AI 智能化解决方案：数字员工、业务系统接入与本地执行。数字员工可建团队、派任务、开会协作；业务系统契约化接入并在对话内查数、填单、走审批；文档解析、OCR、向量化与 Agent 编排全部在企业本地完成。",
+        "featureList": [
+          "企业 AI 智能化解决方案",
+          "数字员工与团队协作",
+          "业务系统接入与审批通道",
+          "本地全量执行，原始数据不出内网",
+          "四级权限与租户管控"
+        ],
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "CNY" },
+        "publisher": { "@id": "https://dasep.uumachine.com/#org" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "企业的数据真的完全不出去吗？",
+            "acceptedAnswer": { "@type": "Answer", "text": "原始文件、票据、业务凭证不出内网。当前版本向量与索引都在本机；按设计，跨部门检索依赖云端全局向量主库（开发中），届时只同步切片而非原文。" }
+          },
+          {
+            "@type": "Question",
+            "name": "数字员工能做什么？",
+            "acceptedAnswer": { "@type": "Answer", "text": "把岗位配置成可调度的持久 Agent：建员工、组团队、派任务、开会，任务按 DAG 管理，真人可随时介入发言、投票、审批与叫停，并支持定时与业务事件唤醒。" }
+          },
+          {
+            "@type": "Question",
+            "name": "能接哪些业务系统？",
+            "acceptedAnswer": { "@type": "Answer", "text": "内网侧覆盖 ERP、MES、OA、CRM、财务系统，外网侧通过本地 HTTP 连接器对接各类 SaaS。已有 OpenAPI 可直接编译契约，没有的用宿主侧浏览器录制逆向生成，再由人工确认导入。" }
+          },
+          {
+            "@type": "Question",
+            "name": "云端管控平台现在可以用吗？",
+            "acceptedAnswer": { "@type": "Answer", "text": "还不能。当前版本以本地客户端为主，权限由本地权限矩阵配置；多租户管控、全局向量主库与版本下发正在开发，客户端上线后无需重装即可接入。" }
+          },
+          {
+            "@type": "Question",
+            "name": "需要采购 GPU 服务器吗？",
+            "acceptedAnswer": { "@type": "Answer", "text": "不需要。默认部署复用部门办公 PC，每台安装客户端即成为执行节点，按部门分布式运行；模型可接企业自有 API，也可接本地部署的模型服务。" }
+          },
+          {
+            "@type": "Question",
+            "name": "和直接用大模型对话有什么不同？",
+            "acceptedAnswer": { "@type": "Answer", "text": "差别在能落地。DASEP 把权限、表单、审批和写操作串成一条链：模型可以查数据、填单子，但真正写入业务系统前必须走审批闸门，并留下可追溯的执行记录。" }
+          }
+        ]
+      }
+    ]
   }
   </script>
   <style>
@@ -1053,7 +1128,7 @@
             <span><i></i>Digital AI Smart Execution Pivot</span>
           </span>
           <h1 class="reveal" id="hero-title">企业 AI 智能化，<br><span class="grad">跑在自己的内网里</span></h1>
-          <p class="hero-sub reveal">DASEP 把文档解析、OCR、切片、向量化、Agent 编排与业务系统对接<b>全部下沉到企业本地</b>；云端只负责租户、权限、资产与元数据。原始数据不出内网，AI 能力却随手可用。</p>
+          <p class="hero-sub reveal">DASEP 是企业 AI 智能化解决方案：数字员工建团队、派任务、开会协作，业务系统契约化接入、对话内查数填单。解析、切片、向量化与 Agent 编排<b>全部下沉到企业本地</b>，原始数据不出内网。</p>
 
           <div class="hero-actions reveal">
             <a class="btn btn-primary" href="#repo">
