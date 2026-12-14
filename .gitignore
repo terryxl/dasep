@@ -73,3 +73,8 @@ vendor/deepseek-harness/
 
 # 渲染层独立预览构建产物（.workbuddy/build-schema-preview.mjs 生成）
 dasep-desktop/preview-dist/
+
+# Cloudflare wrangler 本地缓存与本地变量
+.wrangler/
+**/.wrangler/
+.dev.vars

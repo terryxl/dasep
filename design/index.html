@@ -1002,6 +1002,10 @@
       margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line-soft);
     }
     .form-note { font-size: 11.5px; color: rgba(255, 255, 255, 0.3); line-height: 1.6; }
+    .form-note.is-ok { color: var(--ok); }
+    .form-note.is-err { color: #ff8f8f; }
+    .hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+    button[aria-busy="true"] { opacity: 0.65; pointer-events: none; }
 
     /* ============ responsive ============ */
     @media (max-width: 1080px) {
@@ -1689,7 +1693,7 @@
           <p class="contact-hint reveal">想直接聊？页脚有微信二维码，扫码备注来意即可。</p>
         </div>
 
-        <form class="form-card reveal" novalidate onsubmit="return false">
+        <form class="form-card reveal" id="contact-form" novalidate>
           <div class="field">
             <label for="c-name">称呼<em>*</em></label>
             <input id="c-name" name="name" type="text" placeholder="怎么称呼你" autocomplete="name">
@@ -1714,9 +1718,13 @@
             <label for="c-desc">描述</label>
             <textarea id="c-desc" name="desc" placeholder="说说你的场景、系统环境，或遇到的问题"></textarea>
           </div>
+          <div class="hp" aria-hidden="true">
+            <label for="c-web">网站</label>
+            <input id="c-web" name="website" type="text" tabindex="-1" autocomplete="off">
+          </div>
           <div class="form-foot">
             <button class="btn btn-primary" type="submit">提交</button>
-            <span class="form-note">当前为静态表单，提交接口尚未接入；急事可扫码或直接去仓库提 Issue。</span>
+            <span class="form-note" id="form-status" role="status" aria-live="polite">提交内容仅用于回复，不用于推送；也可扫码加微信。</span>
           </div>
         </form>
       </div>
@@ -1954,6 +1962,68 @@
             try { document.execCommand("copy"); done(); } catch (e) {}
             document.body.removeChild(ta);
           }
+        });
+      }
+      /* contact form -> POST /api/contact */
+      var form = document.getElementById("contact-form");
+      if (form) {
+        var status = document.getElementById("form-status");
+        var submitBtn = form.querySelector('button[type="submit"]');
+        var setStatus = function (text, kind) {
+          if (!status) return;
+          status.textContent = text;
+          status.classList.remove("is-ok", "is-err");
+          if (kind) status.classList.add(kind);
+        };
+
+        form.addEventListener("submit", function (e) {
+          e.preventDefault();
+          var els = form.elements;
+          var data = {
+            name: (els.name.value || "").trim(),
+            type: els.type.value,
+            contact: (els.contact.value || "").trim(),
+            desc: (els.desc.value || "").trim(),
+            website: (els.website.value || "").trim()
+          };
+          if (!data.name || !data.contact) {
+            setStatus("称呼和联系方式填一下，方便我们回复你。", "is-err");
+            (!data.name ? els.name : els.contact).focus();
+            return;
+          }
+
+          var label = submitBtn.textContent;
+          submitBtn.setAttribute("aria-busy", "true");
+          submitBtn.textContent = "提交中…";
+          setStatus("正在发送…");
+
+          fetch("/api/contact", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(data)
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return { ok: false }; }).then(function (body) {
+                return { status: res.status, body: body };
+              });
+            })
+            .then(function (r) {
+              if (r.body && r.body.ok) {
+                form.reset();
+                setStatus("已收到，我们会尽快通过你留的方式回复。", "is-ok");
+              } else if (r.status === 429) {
+                setStatus("提交太频繁了，稍等几分钟再试。", "is-err");
+              } else {
+                setStatus("没发出去。可以稍后重试，或扫码加微信直接聊。", "is-err");
+              }
+            })
+            .catch(function () {
+              setStatus("网络或接口未就绪，暂时发不出去。请扫码加微信，或去仓库提 Issue。", "is-err");
+            })
+            .then(function () {
+              submitBtn.removeAttribute("aria-busy");
+              submitBtn.textContent = label;
+            });
         });
       }
     })();

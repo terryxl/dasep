@@ -1,0 +1,23 @@
+# Cloudflare Workers（静态资源 + 表单接口）部署配置
+# 用法：在仓库根目录执行
+#   npx wrangler deploy -c deploy/cloudflare/wrangler.toml
+# 首次使用前先建库并绑库：
+#   npx wrangler d1 create dasepdb          （已有则跳过，用下面的 database_id）
+#   npx wrangler d1 execute dasepdb --remote --file=./schema.sql
+
+name = "tight-paper-3a70"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+
+# 关闭预览 URL，避免同一份页面被多个域名收录
+preview_urls = false
+
+# 静态站目录（相对本文件），即 design/
+[assets]
+directory = "../../design"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dasepdb"
+database_id = "950289fe-e6d7-438b-8f82-47bb265dd682"
