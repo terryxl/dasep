@@ -1,4 +1,4 @@
-# DASEP —— 本地优先的 AI 桌面工作台
+# DASEP —— 数字化AI智能执行平台
 
 **项目主页 · 官网：[dasep.uumachine.com](https://dasep.uumachine.com/)** —— 一页看完产品定位、能力全景、三层架构、部署方式与联系方式。
 
